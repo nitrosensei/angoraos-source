@@ -1,0 +1,3 @@
+[submodule "ecosystem/nitrodrop"]
+	path = ecosystem/nitrodrop
+	url = https://github.com/nitrosensei/nitrodrop

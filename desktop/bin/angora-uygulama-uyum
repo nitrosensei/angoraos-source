@@ -1,0 +1,779 @@
+#!/usr/bin/python3
+"""Kendi pencere çerçevesini çizen uygulamaları AngoraOS pencere tasarımına uydurur (sonradan kurulanlar dahil).
+
+  Chromium ailesi (Chrome, Chromium, Edge, Brave, Vivaldi, Opera; .deb ya da Flatpak):
+      GTK görünümü + sekmeler başlık çubuğunda → pencere düğmeleri soldaki trafik ışıkları (Firefox ile aynı;
+      düğme yeri ve renkleri sistem GTK ayarından: gtk-decoration-layout ve /usr/share/angora/gtk.css)
+  ONLYOFFICE: kendi mavi başlık çubuğu kapatılır (--system-title-bar), pencereyi AngoraOS çerçevesi çizer.
+
+  Tüm araç takımları aynı görünüm (Ayarlar → Görünüm'deki koyu/açık ve vurgu rengi canlı yansır):
+    GTK 3   adw-gtk3 tabanlı kullanıcı teması + Angora renkleri (~/.local/share/themes/AngoraOS-1|2), trafik ışıkları
+    GTK 4 / libadwaita   vurgu rengi + trafik ışıkları (~/.config/gtk-4.0/gtk.css), koyu/açık portaldan canlı
+    Qt 5/6  KDE platform teması + Breeze stili, renk şeması Angora renklerinden (~/.config/kdeglobals);
+            mobilde başlık çubuğu bizim Qt Wayland çerçevemiz (desktop/qt-dekor, QT_WAYLAND_DECORATION=angora)
+    Flatpak  ana sistemin GTK CSS'i, GTK 3 temamız ve kdeglobals salt okunur açılır
+    Ayar portalı  org.freedesktop.appearance (koyu/açık, vurgu rengi, karşıtlık) bizim arka uçtan (portal komutu)
+
+Kullanım:
+  angora-uygulama-uyum kur                  (kök) kurulu uygulamaların başlatıcılarını sarar; apt her işlemden sonra çağırır
+  angora-uygulama-uyum oturum               oturum açılınca: kapalı tarayıcıların ayarları (Flatpak dahil) uydurulur
+  angora-uygulama-uyum tema                 koyu/açık + vurgu rengini GTK, Qt, Flatpak ve gsettings'e uygular
+  angora-uygulama-uyum portal               xdg-desktop-portal Settings arka ucu (D-Bus ile kendiliğinden açılır)
+  angora-uygulama-uyum calistir AD GERÇEK [ARG...]   sarılmış başlatıcı: ayarı uydurup gerçek programı açar
+Kullanıcı bir tarayıcıda görünümü kendisi değiştirirse ("Klasik"), seçimi bir kez daha zorlanmaz (işaret dosyası).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+# Sarılan başlatıcı → (tür, gerçek programın yeni adı)
+SARMALAR = {
+    "/usr/bin/google-chrome-stable": "chromium",
+    "/usr/bin/google-chrome-beta": "chromium",
+    "/usr/bin/google-chrome-unstable": "chromium",
+    "/usr/bin/chromium": "chromium",
+    "/usr/bin/microsoft-edge-stable": "chromium",
+    "/usr/bin/microsoft-edge-beta": "chromium",
+    "/usr/bin/brave-browser-stable": "chromium",
+    "/usr/bin/vivaldi-stable": "chromium",
+    "/usr/bin/opera": "chromium",
+    "/usr/bin/onlyoffice-desktopeditors": "onlyoffice",
+}
+EK = ".angora-gercek"
+ISARET = "# angora-uygulama-uyum"
+
+# Chromium ailesinin kullanıcı veri klasörleri (~ altında; Flatpak: ~/.var/app/<kimlik>/config/...)
+CHROMIUM_DIZINLERI = [
+    ".config/google-chrome", ".config/google-chrome-beta", ".config/google-chrome-unstable", ".config/chromium",
+    ".config/microsoft-edge", ".config/microsoft-edge-beta", ".config/BraveSoftware/Brave-Browser",
+    ".config/vivaldi", ".config/opera",
+    ".var/app/com.google.Chrome/config/google-chrome", ".var/app/org.chromium.Chromium/config/chromium",
+    ".var/app/com.microsoft.Edge/config/microsoft-edge",
+    ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser", ".var/app/com.vivaldi.Vivaldi/config/vivaldi",
+    ".var/app/com.opera.Opera/config/opera",
+]
+GTK_TEMA = 1          # Chromium: extensions.theme.system_theme (0 klasik, 1 GTK, 2 Qt)
+PORTAL_DOSYASI = "/usr/share/xdg-desktop-portal/portals/angora.portal"
+
+
+def _chrome_renk():
+    """Chrome'un görünüm seçimi: ayar portalımız varsa "Cihaz" (sistemi canlı izler), yoksa sabit açık/koyu."""
+    if os.path.exists(PORTAL_DOSYASI):
+        return 0
+    return 2 if _koyu_mu() else 1
+
+
+def calisiyor_mu(dizin):
+    """Tarayıcı bu profille açık mı? (Açıkken Preferences'ı kendisi yeniden yazar; dokunulmaz.)"""
+    kilit = os.path.join(dizin, "SingletonLock")
+    return os.path.islink(kilit) or os.path.exists(kilit)
+
+
+def chromium_uydur(dizin):
+    if not os.path.isdir(dizin) or calisiyor_mu(dizin):
+        return
+    isaret = os.path.join(dizin, ".angora-gorunum")
+    profiller = [os.path.join(dizin, p) for p in os.listdir(dizin)
+                 if p == "Default" or p.startswith("Profile ")]
+    for p in profiller:
+        dosya = os.path.join(p, "Preferences")
+        try:
+            with open(dosya, encoding="utf-8") as f:
+                ayar = json.load(f)
+        except (OSError, ValueError):
+            continue
+        tema = ayar.setdefault("extensions", {}).setdefault("theme", {})
+        tarayici = ayar.setdefault("browser", {})
+        degisti = False
+        # kullanıcı bilerek başka görünüm seçmişse ("Klasik") dokunulmaz
+        if not (os.path.exists(isaret) and tema.get("system_theme") not in (None, GTK_TEMA)):
+            if not (tema.get("system_theme") == GTK_TEMA and tarayici.get("custom_chrome_frame") is True):
+                tema["system_theme"] = GTK_TEMA
+                tarayici["custom_chrome_frame"] = True     # sekmeler başlık çubuğunda, düğmeler GTK'dan (sol, trafik ışığı)
+                degisti = True
+        # Açık/koyu görünüm sistemle aynı (Ayarlar → Görünüm). Ayar portalı (bizim arka uç, portal komutu) kuruluysa
+        # Chrome "Cihaz" kipinde sistemi canlı izler (0); yoksa değer doğrudan yazılır. Kullanıcı Chrome'da kendisi
+        # değiştirdiyse (son yazdığımızdan farklıysa) korunur. browser.theme.color_scheme2: 0 cihaz, 1 açık, 2 koyu
+        renk_isaret = os.path.join(p, ".angora-renk")
+        try:
+            with open(renk_isaret, encoding="utf-8") as f:
+                son = int(f.read().strip() or -1)
+        except (OSError, ValueError):
+            son = -1
+        bt = tarayici.setdefault("theme", {})
+        simdiki = bt.get("color_scheme2", 0)
+        istenen = _chrome_renk()
+        if (son < 0 and simdiki == 0) or simdiki == son:
+            if simdiki != istenen:
+                bt["color_scheme2"] = istenen
+                degisti = True
+            try:
+                with open(renk_isaret, "w", encoding="utf-8") as f:
+                    f.write(str(istenen))
+            except OSError:
+                pass
+        if not degisti:
+            continue
+        gecici = dosya + ".angora"
+        with open(gecici, "w", encoding="utf-8") as f:
+            json.dump(ayar, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(gecici, dosya)
+    if not profiller:
+        # İlk açılış: profil yok. Chromium varolan Preferences'ı ilk açılışta da okur.
+        p = os.path.join(dizin, "Default")
+        os.makedirs(p, exist_ok=True)
+        with open(os.path.join(p, "Preferences"), "w", encoding="utf-8") as f:
+            json.dump({"extensions": {"theme": {"system_theme": GTK_TEMA}},
+                       "browser": {"custom_chrome_frame": True, "theme": {"color_scheme2": _chrome_renk()}}}, f)
+        try:
+            with open(os.path.join(p, ".angora-renk"), "w", encoding="utf-8") as f:
+                f.write(str(_chrome_renk()))
+        except OSError:
+            pass
+    try:
+        open(isaret, "a").close()
+    except OSError:
+        pass
+
+
+# Pencere düğmeleri (GTK3/GTK4 CSS): soldaki kırmızı/sarı/yeşil yuvarlaklar, simge yalnız üzerine gelince.
+# Chrome başlık düğmelerini GTK'nın düğme stiliyle kendisi çizer (düğmenin arka planı + simge): renk düğmenin kendisine
+# verilir; GTK uygulamaları için simge (image) düğümü de boyanır. Tablette parmak hedefi için biraz büyük (16 px).
+# Flatpak uygulamaları ana sistemin ~/.config/gtk-3.0'ını kendiliğinden göremez: dizin salt okunur açılır
+# (flatpak_ayarla) ve tanınan tarayıcıların kendi yapılandırmasına da yazılır.
+GTK_ISARET_BAS = "/* angora-pencere: başlangıç (angora-uygulama-uyum yazar, elle düzenlemeyin) */"
+GTK_ISARET_SON = "/* angora-pencere: bitiş */"
+
+
+def _isik_css(cap):
+    return f"""windowcontrols {{ border-spacing: 0; margin: 0 4px; }}
+windowcontrols > button, headerbar button.titlebutton, .titlebar button.titlebutton {{
+  min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0 {cap // 3}px;
+  border-radius: 9999px; border: none; outline: none; background-image: none;
+  background-color: #FF5F57; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.14); color: transparent;
+}}
+windowcontrols > button.minimize, button.titlebutton.minimize {{ background-color: #FEBC2E; }}
+windowcontrols > button.maximize, button.titlebutton.maximize {{ background-color: #28C840; }}
+windowcontrols > button > image, button.titlebutton > image {{
+  min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0; -gtk-icon-size: {cap - 4}px; color: transparent;
+  background: none; box-shadow: none;
+}}
+windowcontrols > button:hover, button.titlebutton:hover,
+windowcontrols > button:hover > image, button.titlebutton:hover > image {{ color: rgba(0,0,0,0.6); }}
+windowcontrols > button:active, button.titlebutton:active {{ box-shadow: inset 0 0 0 {cap}px rgba(0,0,0,0.18); }}
+window:backdrop windowcontrols > button, window:backdrop button.titlebutton,
+headerbar:backdrop button.titlebutton {{ background-color: rgba(128,128,128,0.45); }}"""
+
+
+def _isik_css4(cap):
+    """GTK 4 / libadwaita: başlık düğmesi başlık çubuğu boyunca uzar (dikey dolgu); daire düğmenin kendisine değil
+    ortalanmış simge düğümüne çizilir, düğme saydam kalır."""
+    return f"""windowcontrols {{ border-spacing: 0; margin: 0 4px; }}
+windowcontrols > button {{
+  min-width: {cap}px; min-height: {cap}px; padding: 0 {cap // 3}px; margin: 0;
+  border: none; outline: none; box-shadow: none; background: none;
+}}
+windowcontrols > button > image {{
+  min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0; border-radius: 9999px;
+  -gtk-icon-size: {cap - 4}px; color: transparent; background-image: none;
+  background-color: #FF5F57; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.14);
+}}
+windowcontrols > button.minimize > image {{ background-color: #FEBC2E; }}
+windowcontrols > button.maximize > image {{ background-color: #28C840; }}
+windowcontrols:hover > button > image {{ color: rgba(0,0,0,0.6); }}
+windowcontrols > button:hover, windowcontrols > button:active {{ background: none; box-shadow: none; }}
+windowcontrols > button:active > image {{ box-shadow: inset 0 0 0 {cap}px rgba(0,0,0,0.18); }}
+window:backdrop windowcontrols:not(:hover) > button > image {{ background-color: rgba(128,128,128,0.45); }}"""
+
+
+# Angora renkleri: desktop/qml/Angora/Tema.qml ile aynı (kabuk ve kendi uygulamalarımız bunlarla çizilir)
+RENKLER = {
+    True: {"zemin": "#1E1E20", "gorunum": "#1E1E20", "yuzey": "#2B2B2E", "yuzey2": "#333336", "kenar": "#262628",
+           "cizgi": "#3A3A3D", "metin": "#F5F5F7", "metin2": "#A1A1A6", "acilir": "#2C2C2E", "dugme": "#3E3E41",
+           "golge": "rgba(0,0,0,0.36)"},
+    False: {"zemin": "#F5F5F7", "gorunum": "#FFFFFF", "yuzey": "#FFFFFF", "yuzey2": "#F0F0F2", "kenar": "#E8E8EB",
+            "cizgi": "#DCDCE0", "metin": "#1D1D1F", "metin2": "#6E6E73", "acilir": "#FFFFFF", "dugme": "#FFFFFF",
+            "golge": "rgba(0,0,0,0.07)"},
+}
+# Ayarlar → Görünüm vurgu renkleri ↔ GNOME accent-color adları (gsettings; libadwaita portaldan tam rengi alır)
+VURGU_ADLARI = {"#0A84FF": "blue", "#5E5CE6": "purple", "#BF5AF2": "purple", "#FF375F": "pink", "#FF453A": "red",
+                "#FF9F0A": "orange", "#FFD60A": "yellow", "#30D158": "green", "#64D2FF": "teal", "#8E8E93": "slate"}
+
+
+def _ayarlar():
+    try:
+        with open(os.path.expanduser("~/.config/angora/ayarlar.json"), encoding="utf-8") as f:
+            a = json.load(f)
+            return a if isinstance(a, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _koyu_mu():
+    return _ayarlar().get("koyu", True) is not False
+
+
+def _vurgu():
+    v = str(_ayarlar().get("vurgu") or "#0A84FF").upper()
+    return v if len(v) == 7 and v.startswith("#") else "#0A84FF"
+
+
+def _mobil():
+    return os.environ.get("ANGORA_MOBIL") == "1" or os.path.exists("/etc/angora-mobil")
+
+
+def _rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _vurgu_adi(h):
+    if h in VURGU_ADLARI:
+        return VURGU_ADLARI[h]
+    import colorsys
+    r, g, b = (x / 255 for x in _rgb(h))
+    ton, _, doy = colorsys.rgb_to_hls(r, g, b)
+    if doy < 0.15:
+        return "slate"
+    ton *= 360
+    for sinir, ad in ((15, "red"), (40, "orange"), (65, "yellow"), (160, "green"), (200, "teal"), (250, "blue"),
+                      (290, "purple"), (340, "pink"), (361, "red")):
+        if ton < sinir:
+            return ad
+    return "blue"
+
+
+def _gtk3_renk_css(koyu, vurgu):
+    """GTK 3 (adw-gtk3 ve libadwaita'nın adlı renkleri): o anki görünüme göre yazılır, değişince yeniden."""
+    r = RENKLER[koyu]
+    satirlar = {
+        "accent_bg_color": vurgu, "accent_color": vurgu, "accent_fg_color": "#FFFFFF",
+        "window_bg_color": r["zemin"], "window_fg_color": r["metin"],
+        "view_bg_color": r["gorunum"], "view_fg_color": r["metin"],
+        "headerbar_bg_color": r["zemin"], "headerbar_fg_color": r["metin"], "headerbar_border_color": r["metin"],
+        "headerbar_backdrop_color": r["zemin"], "headerbar_shade_color": r["golge"],
+        "sidebar_bg_color": r["kenar"], "sidebar_fg_color": r["metin"], "sidebar_backdrop_color": r["kenar"],
+        "card_bg_color": r["yuzey"], "card_fg_color": r["metin"],
+        "dialog_bg_color": r["yuzey"], "dialog_fg_color": r["metin"],
+        "popover_bg_color": r["acilir"], "popover_fg_color": r["metin"],
+        # Eski GTK 3 adları (adw-gtk3 dışındaki temalar ve Chrome'un GTK görünümü)
+        "theme_bg_color": r["zemin"], "theme_fg_color": r["metin"], "theme_base_color": r["gorunum"],
+        "theme_text_color": r["metin"], "theme_selected_bg_color": vurgu, "theme_selected_fg_color": "#FFFFFF",
+    }
+    return "\n".join(f"@define-color {k} {v};" for k, v in satirlar.items())
+
+
+def _gtk4_degiskenler(koyu):
+    r = RENKLER[koyu]
+    d = {"window-bg-color": r["zemin"], "window-fg-color": r["metin"], "view-bg-color": r["gorunum"],
+         "view-fg-color": r["metin"], "headerbar-bg-color": r["zemin"], "headerbar-fg-color": r["metin"],
+         "headerbar-backdrop-color": r["zemin"], "headerbar-shade-color": r["golge"],
+         "sidebar-bg-color": r["kenar"], "sidebar-fg-color": r["metin"], "sidebar-backdrop-color": r["kenar"],
+         "secondary-sidebar-bg-color": r["kenar"], "secondary-sidebar-backdrop-color": r["kenar"],
+         "card-bg-color": r["yuzey"], "card-fg-color": r["metin"], "dialog-bg-color": r["yuzey"],
+         "dialog-fg-color": r["metin"], "popover-bg-color": r["acilir"], "popover-fg-color": r["metin"]}
+    return " ".join(f"--{k}: {v};" for k, v in d.items())
+
+
+def _gtk4_renk_css(vurgu):
+    """GTK 4 / libadwaita. Koyu/açık geçişi libadwaita'da canlı (portal); bu yüzden zemin renkleri sabit yazılmaz:
+    GTK 4.18 kullanıcı CSS'ini yeniden okumuyor ve @media (prefers-color-scheme) sorgusunu henüz tanımıyor (denendi),
+    sabit koyu renkler açık kipte de koyu kalıyordu. Zemin renkleri @media ile yazılır: GTK 4.20+ tanıyınca canlı
+    uygulanır, 4.18'de libadwaita'nın neredeyse aynı gri tonları kullanılır. Vurgu rengi sabit yazılır (libadwaita
+    portaldaki rengi kendi 9 rengine yuvarlıyor); değişince açık uygulamalar yeniden açılınca alır."""
+    return (f"@define-color accent_bg_color {vurgu};\n@define-color accent_color {vurgu};\n"
+            f":root {{ --accent-bg-color: {vurgu}; --accent-color: {vurgu}; --accent-fg-color: #FFFFFF; }}\n"
+            f"@media (prefers-color-scheme: light) {{ :root {{ {_gtk4_degiskenler(False)} }} }}\n"
+            f"@media (prefers-color-scheme: dark) {{ :root {{ {_gtk4_degiskenler(True)} }} }}")
+
+
+def _gtk_css(surum, koyu, vurgu):
+    cap = 16 if _mobil() else 14
+    if surum == "gtk-3.0":
+        # Renkler GTK 3 temasında (tema_yaz): GTK 3 tema değişince canlı yeniden yükler, kullanıcı CSS'ini değil
+        return _isik_css(cap)
+    return _gtk4_renk_css(vurgu) + "\n" + _isik_css4(cap)
+
+
+# GTK 3 teması: adw-gtk3'ün kopyası + Angora renkleri, ~/.local/share/themes/AngoraOS-1|2. Her değişiklikte öteki
+# ada yazılıp gsettings gtk-theme ona çevrilir: açık GTK 3 uygulamaları (Chrome'un GTK görünümü dahil) temayı
+# hemen yeniden yükler. Flatpak uygulamaları dizini salt okunur görür (flatpak_ayarla).
+TEMA_ADLARI = ("AngoraOS-1", "AngoraOS-2")
+
+
+def tema_yaz(koyu, vurgu):
+    """Yeni GTK 3 tema adını döner (adw-gtk3 yoksa düz Adwaita adı; renkler o zaman kullanıcı CSS'ine yazılmaz)."""
+    kaynak = f"/usr/share/themes/{'adw-gtk3-dark' if koyu else 'adw-gtk3'}/gtk-3.0"
+    if not os.path.isdir(kaynak):
+        return "Adwaita-dark" if koyu else "Adwaita"
+    simdiki = _gget("org.gnome.desktop.interface", "gtk-theme")
+    ad = TEMA_ADLARI[1] if simdiki == TEMA_ADLARI[0] else TEMA_ADLARI[0]
+    kok = os.path.expanduser(f"~/.local/share/themes/{ad}")
+    hedef = os.path.join(kok, "gtk-3.0")
+    shutil.rmtree(kok, ignore_errors=True)
+    shutil.copytree(kaynak, hedef)
+    ek = (f"\n/* AngoraOS renkleri (angora-uygulama-uyum) */\n{_gtk3_renk_css(koyu, vurgu)}\n")
+    for f in ("gtk.css", "gtk-dark.css"):
+        yol = os.path.join(hedef, f)
+        if os.path.exists(yol):
+            with open(yol, "a", encoding="utf-8") as d:
+                d.write(ek)
+    with open(os.path.join(kok, "index.theme"), "w", encoding="utf-8") as d:
+        d.write(f"[Desktop Entry]\nType=X-GNOME-Metatheme\nName={ad}\nComment=AngoraOS ({'koyu' if koyu else 'açık'})\n"
+                f"[X-GNOME-Metatheme]\nGtkTheme={ad}\n")
+    return ad
+
+
+# Flatpak tarayıcıları / GTK uygulamaları: ~/.var/app/<kimlik>/config/gtk-3.0
+FLATPAK_GTK = ["com.google.Chrome", "com.google.ChromeDev", "org.chromium.Chromium", "com.microsoft.Edge",
+               "com.brave.Browser", "com.vivaldi.Vivaldi", "com.opera.Opera", "org.mozilla.firefox"]
+
+
+def _blok_yaz(yol, icerik):
+    """Dosyadaki angora-pencere bloğunu yeniler; kullanıcının (ve angora-klavye'nin) satırları korunur.
+    Eski masaüstü kurulumlarındaki /usr/share/angora/gtk.css bağlantısı gerçek dosyaya çevrilir (Flatpak
+    uygulamaları sistem dosyasına giden bağlantıyı açamaz; renkler de kullanıcıya göre yazılır)."""
+    if os.path.islink(yol):
+        hedef = os.path.realpath(yol)
+        if not hedef.startswith("/usr/share/angora/"):
+            return
+        os.remove(yol)
+    try:
+        with open(yol, encoding="utf-8") as f:
+            eski = f.read()
+    except OSError:
+        eski = ""
+    ilk = eski
+    if GTK_ISARET_BAS in eski and GTK_ISARET_SON in eski:
+        bas = eski.index(GTK_ISARET_BAS)
+        son = eski.index(GTK_ISARET_SON) + len(GTK_ISARET_SON)
+        eski = (eski[:bas] + eski[son:]).strip("\n")
+    yeni = (eski + "\n" if eski else "") + GTK_ISARET_BAS + "\n" + icerik + "\n" + GTK_ISARET_SON + "\n"
+    if yeni == ilk:
+        return False
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    gecici = yol + ".angora"
+    with open(gecici, "w", encoding="utf-8") as f:
+        f.write(yeni)
+    os.replace(gecici, yol)
+    return True
+
+
+def _ini_yaz(yol, koyu):
+    """GTK settings.ini: koyu görünüm (Flatpak içinde ayar portalı yok; GTK bu dosyadan okur)."""
+    if os.path.islink(yol):
+        return
+    satirlar = []
+    try:
+        with open(yol, encoding="utf-8") as f:
+            satirlar = [s.rstrip("\n") for s in f]
+    except OSError:
+        pass
+    anahtarlar = {"gtk-application-prefer-dark-theme": "1" if koyu else "0"}
+    if not any(s.strip() == "[Settings]" for s in satirlar):
+        satirlar = ["[Settings]"] + satirlar
+    satirlar = [s for s in satirlar if s.split("=", 1)[0].strip() not in anahtarlar]
+    i = satirlar.index("[Settings]") + 1 if "[Settings]" in satirlar else 1
+    for k, v in anahtarlar.items():
+        satirlar.insert(i, f"{k}={v}")
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    with open(yol + ".angora", "w", encoding="utf-8") as f:
+        f.write("\n".join(satirlar) + "\n")
+    os.replace(yol + ".angora", yol)
+
+
+def gtk_uydur():
+    """GTK 3/4 CSS'i (renkler + trafik ışıkları) ana sisteme ve tanınan Flatpak uygulamalarına yazar.
+    Ana sistemin CSS'i değiştiyse True (açık GTK uygulamaları temayı yeniden yükleyince alır)."""
+    ev = os.path.expanduser("~")
+    koyu, vurgu = _koyu_mu(), _vurgu()
+    yapilandirmalar = [os.path.join(ev, ".config")]
+    for k in FLATPAK_GTK:
+        d = os.path.join(ev, ".var/app", k)
+        if os.path.isdir(d):
+            yapilandirmalar.append(os.path.join(d, "config"))
+    # Flatpak'ta koyu/açık ayar portalından gelir (xdg-desktop-portal + bizim arka uç); settings.ini yedek olarak
+    degisti = False
+    for c in yapilandirmalar:
+        for v in ("gtk-3.0", "gtk-4.0"):
+            try:
+                d = _blok_yaz(os.path.join(c, v, "gtk.css"), _gtk_css(v, koyu, vurgu))
+                if c == yapilandirmalar[0] and d:
+                    degisti = True
+                if c != yapilandirmalar[0]:        # ana sistemde koyu/açık ayarı gsettings ile (tema())
+                    _ini_yaz(os.path.join(c, v, "settings.ini"), koyu)
+            except OSError as e:
+                print(f"angora-uygulama-uyum: {c}/{v}: {e}", file=sys.stderr)
+    return degisti
+
+
+def _gset(sema, anahtar, deger):
+    try:
+        subprocess.run(["gsettings", "set", sema, anahtar, deger], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _gget(sema, anahtar):
+    try:
+        return subprocess.run(["gsettings", "get", sema, anahtar], capture_output=True, text=True,
+                              timeout=5).stdout.strip().strip("'")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def gsettings_ayarla():
+    """GNOME ayarları: GTK 3 (doğrudan) ve xdg-desktop-portal-gtk (Flatpak, Chrome) bunları okur."""
+    koyu, vurgu = _koyu_mu(), _vurgu()
+    i = "org.gnome.desktop.interface"
+    _gset(i, "color-scheme", "prefer-dark" if koyu else "prefer-light")
+    _gset(i, "icon-theme", "Papirus-Dark" if koyu else "Papirus")
+    _gset(i, "accent-color", _vurgu_adi(vurgu))
+    if _gget(i, "font-name") in ("", "Cantarell 11", "Adwaita Sans 11"):
+        _gset(i, "font-name", "Inter 10")
+    _gset("org.gnome.desktop.wm.preferences", "titlebar-font", "Inter Semi-Bold 10")
+    # GTK 3 teması: aynı görünüm zaten kuruluysa dokunulmaz (her oturum açılışında tema değişmesin)
+    imza = f"{int(koyu)} {vurgu}"
+    simdiki = _gget(i, "gtk-theme")
+    try:
+        with open(os.path.expanduser(f"~/.local/share/themes/{simdiki}/.angora-imza"), encoding="utf-8") as f:
+            if simdiki in TEMA_ADLARI and f.read() == imza:
+                return
+    except OSError:
+        pass
+    ad = tema_yaz(koyu, vurgu)
+    if ad in TEMA_ADLARI:
+        with open(os.path.expanduser(f"~/.local/share/themes/{ad}/.angora-imza"), "w", encoding="utf-8") as f:
+            f.write(imza)
+    _gset(i, "gtk-theme", ad)
+
+
+# ── Qt: KDE platform teması (plasma-integration) Angora renk şemasını kdeglobals'tan okur ──
+def _qt_renk(h):
+    return ",".join(str(x) for x in _rgb(h))
+
+
+def kde_renk():
+    import configparser
+    koyu, vurgu = _koyu_mu(), _vurgu()
+    r = RENKLER[koyu]
+    yol = os.path.expanduser("~/.config/kdeglobals")
+    c = configparser.RawConfigParser(strict=False, interpolation=None)
+    c.optionxform = str
+    try:
+        c.read(yol, encoding="utf-8")
+    except configparser.Error:
+        pass
+    kaynak = configparser.RawConfigParser(strict=False, interpolation=None)
+    kaynak.optionxform = str
+    try:
+        kaynak.read(f"/usr/share/color-schemes/{'BreezeDark' if koyu else 'BreezeLight'}.colors", encoding="utf-8")
+    except configparser.Error:
+        pass
+    for bolum in kaynak.sections():               # eksiksiz şema tabanı (olumlu/olumsuz renkler vb.)
+        if bolum in ("General", "KDE"):
+            continue
+        if not c.has_section(bolum):
+            c.add_section(bolum)
+        for k, v in kaynak.items(bolum):
+            c.set(bolum, k, v)
+    beyaz = "255,255,255"
+    ozel = {
+        "Colors:Window": {"BackgroundNormal": r["zemin"], "BackgroundAlternate": r["yuzey2"],
+                          "ForegroundNormal": r["metin"], "ForegroundInactive": r["metin2"]},
+        "Colors:View": {"BackgroundNormal": r["gorunum"], "BackgroundAlternate": r["yuzey"] if koyu else r["zemin"],
+                        "ForegroundNormal": r["metin"], "ForegroundInactive": r["metin2"]},
+        "Colors:Button": {"BackgroundNormal": r["dugme"], "BackgroundAlternate": r["yuzey2"],
+                          "ForegroundNormal": r["metin"], "ForegroundInactive": r["metin2"]},
+        "Colors:Header": {"BackgroundNormal": r["zemin"], "BackgroundAlternate": r["zemin"],
+                          "ForegroundNormal": r["metin"], "ForegroundInactive": r["metin2"]},
+        "Colors:Header][Inactive": {"BackgroundNormal": r["zemin"], "BackgroundAlternate": r["zemin"],
+                                    "ForegroundNormal": r["metin2"]},
+        "Colors:Tooltip": {"BackgroundNormal": r["acilir"], "BackgroundAlternate": r["yuzey"],
+                           "ForegroundNormal": r["metin"]},
+        "Colors:Selection": {"BackgroundNormal": vurgu, "BackgroundAlternate": vurgu, "ForegroundNormal": beyaz,
+                             "ForegroundActive": beyaz, "ForegroundInactive": beyaz},
+    }
+    for bolum, degerler in ozel.items():
+        if not c.has_section(bolum):
+            c.add_section(bolum)
+        for k, v in degerler.items():
+            c.set(bolum, k, v if v == beyaz else _qt_renk(v))
+        for k in ("DecorationFocus", "DecorationHover", "ForegroundActive", "ForegroundLink"):
+            if bolum != "Colors:Selection" or k.startswith("Decoration"):
+                c.set(bolum, k, _qt_renk(vurgu))
+    for bolum, k, v in (("General", "ColorScheme", "AngoraKoyu" if koyu else "Angora"),
+                        ("General", "AccentColor", _qt_renk(vurgu)),
+                        ("General", "font", "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+                        ("General", "menuFont", "Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+                        ("General", "toolBarFont", "Inter,9,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+                        ("General", "smallestReadableFont", "Inter,8,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+                        ("WM", "activeFont", "Inter,10,-1,5,600,0,0,0,0,0,0,0,0,0,0,1"),
+                        ("WM", "activeBackground", _qt_renk(r["zemin"])),
+                        ("WM", "activeForeground", _qt_renk(r["metin"])),
+                        ("WM", "inactiveBackground", _qt_renk(r["zemin"])),
+                        ("WM", "inactiveForeground", _qt_renk(r["metin2"])),
+                        ("KDE", "widgetStyle", "Breeze"),
+                        ("Icons", "Theme", "Papirus-Dark" if koyu else "Papirus")):
+        if not c.has_section(bolum):
+            c.add_section(bolum)
+        c.set(bolum, k, v)
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    with open(yol + ".angora", "w", encoding="utf-8") as f:
+        c.write(f, space_around_delimiters=False)
+    os.replace(yol + ".angora", yol)
+    # Aynı şema adlı dosya olarak da (KWin pencere çerçevesi paleti ve KDE araçları şemayı adından arar)
+    sema = os.path.expanduser(f"~/.local/share/color-schemes/{'AngoraKoyu' if koyu else 'Angora'}.colors")
+    s = configparser.RawConfigParser(strict=False, interpolation=None)
+    s.optionxform = str
+    for bolum in c.sections():
+        if bolum.startswith(("Colors:", "ColorEffects:", "WM")):
+            s.add_section(bolum)
+            for k, v in c.items(bolum):
+                s.set(bolum, k, v)
+    s.add_section("General")
+    s.set("General", "Name", "AngoraOS Koyu" if koyu else "AngoraOS")
+    s.set("General", "ColorScheme", "AngoraKoyu" if koyu else "Angora")
+    os.makedirs(os.path.dirname(sema), exist_ok=True)
+    with open(sema, "w", encoding="utf-8") as f:
+        s.write(f, space_around_delimiters=False)
+    # Açık Qt/KDE uygulamaları (ve KWin) yeni renkleri hemen alsın
+    try:
+        subprocess.run(["dbus-send", "--session", "--type=signal", "/KGlobalSettings",
+                        "org.kde.KGlobalSettings.notifyChange", "int32:0", "int32:0"], capture_output=True, timeout=5)
+        subprocess.run(["dbus-send", "--session", "--type=signal", "/KWin", "org.kde.KWin.reloadConfig"],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+# ── Flatpak: ana sistemin GTK CSS'i ve Qt renk şeması tüm Flatpak uygulamalarına (sonradan kurulanlar dahil) ──
+FLATPAK_IZINLER = ["--filesystem=xdg-config/gtk-3.0:ro", "--filesystem=xdg-config/gtk-4.0:ro",
+                   "--filesystem=xdg-config/kdeglobals:ro", "--filesystem=xdg-data/themes:ro"]
+
+
+def flatpak_ayarla():
+    """Flatpak uygulamaları (sonradan kurulanlar dahil) ana sistemin GTK CSS'ini, GTK 3 temamızı ve Qt renk
+    şemasını salt okunur görür; koyu/açık ve tema adı ayar portalından gelir."""
+    if not shutil.which("flatpak"):
+        return
+    try:
+        with open(os.path.expanduser("~/.local/share/flatpak/overrides/global"), encoding="utf-8") as f:
+            mevcut = f.read()
+    except OSError:
+        mevcut = ""
+    if not all(i.split("=", 1)[1].rsplit(":", 1)[0] in mevcut for i in FLATPAK_IZINLER):
+        subprocess.run(["flatpak", "override", "--user", *FLATPAK_IZINLER], capture_output=True, timeout=30)
+
+
+def tema():
+    """Ayarlar → Görünüm (koyu/açık, vurgu) tüm araç takımlarına: Ayarlar değiştirince ve oturum açılınca."""
+    for ad, is_ in (("gtk", gtk_uydur), ("gsettings", gsettings_ayarla), ("kde", kde_renk)):
+        try:
+            is_()
+        except Exception as e:  # noqa: BLE001
+            print(f"angora-uygulama-uyum: {ad}: {e}", file=sys.stderr)
+
+
+def oturum():
+    ev = os.path.expanduser("~")
+    for d in CHROMIUM_DIZINLERI:
+        try:
+            chromium_uydur(os.path.join(ev, d))
+        except Exception as e:  # noqa: BLE001  (bir tarayıcının bozuk ayarı diğerlerini engellemesin)
+            print(f"angora-uygulama-uyum: {d}: {e}", file=sys.stderr)
+    # Ayar portalı arka ucumuz baştan açık olsun (vurgu/koyu değişiklikleri SettingChanged ile hemen yayılır)
+    if os.path.exists(PORTAL_DOSYASI):
+        try:
+            subprocess.run(["gdbus", "call", "--session", "--dest", PORTAL_ADI, "--object-path",
+                            "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.DBus.Peer.Ping"],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    tema()
+    try:
+        flatpak_ayarla()
+    except Exception as e:  # noqa: BLE001
+        print(f"angora-uygulama-uyum: flatpak: {e}", file=sys.stderr)
+
+
+# ── xdg-desktop-portal Settings arka ucu ──
+# xdg-desktop-portal-gtk vurgu rengini (accent-color) vermiyor ve koyu/açığı yalnız gsettings'ten okuyor. Bu arka uç
+# org.freedesktop.appearance'ı doğrudan Angora ayarlarından verir; portals.conf'ta gtk'dan önce gelir
+# (org.freedesktop.impl.portal.Settings=angora;gtk), diğer ad alanları (düğme düzeni, yazı tipi) gtk'dan gelir.
+# Okuyanlar: libadwaita (vurgu + koyu), Chrome/Electron, Qt Wayland çerçevemiz, Firefox, Flatpak uygulamaları.
+PORTAL_ADI = "org.freedesktop.impl.portal.desktop.angora"
+
+
+def _gorunum():
+    a = _ayarlar()
+    r, g, b = (x / 255 for x in _rgb(_vurgu()))
+    return {"color-scheme": 1 if a.get("koyu", True) is not False else 2,
+            "accent-color": (r, g, b),
+            "contrast": 1 if a.get("yuksek_karsitlik") is True else 0,
+            "reduced-motion": 1 if a.get("hareket_azalt") is True else 0}
+
+
+def portal():
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import Gio, GLib
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    ARAYUZ = "org.freedesktop.impl.portal.Settings"
+    AD_ALANI = "org.freedesktop.appearance"
+
+    def tipli(anahtar, deger):
+        if anahtar == "accent-color":
+            return dbus.Struct([dbus.Double(x) for x in deger], signature="ddd", variant_level=1)
+        return dbus.UInt32(deger, variant_level=1)
+
+    class Ayarlar(dbus.service.Object):
+        def __init__(self):
+            super().__init__(bus, "/org/freedesktop/portal/desktop")
+            self.durum = _gorunum()
+
+        @staticmethod
+        def _eslesir(desenler):
+            if not desenler or "" in desenler:
+                return True
+            for d in desenler:
+                if d == AD_ALANI or (d.endswith("*") and AD_ALANI.startswith(d[:-1])):
+                    return True
+            return False
+
+        @dbus.service.method(ARAYUZ, in_signature="as", out_signature="a{sa{sv}}")
+        def ReadAll(self, desenler):
+            if not self._eslesir(list(desenler)):
+                return dbus.Dictionary({}, signature="sa{sv}")
+            ic = dbus.Dictionary({k: tipli(k, v) for k, v in self.durum.items()}, signature="sv")
+            return dbus.Dictionary({AD_ALANI: ic}, signature="sa{sv}")
+
+        @dbus.service.method(ARAYUZ, in_signature="ss", out_signature="v")
+        def Read(self, ad_alani, anahtar):
+            if ad_alani == AD_ALANI and anahtar in self.durum:
+                return tipli(anahtar, self.durum[anahtar])
+            raise dbus.exceptions.DBusException("İstenen ayar bulunamadı",
+                                                name="org.freedesktop.portal.Error.NotFound")
+
+        @dbus.service.signal(ARAYUZ, signature="ssv")
+        def SettingChanged(self, ad_alani, anahtar, deger):
+            pass
+
+        @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+        def Get(self, arayuz, ad):
+            if arayuz == ARAYUZ and ad == "version":
+                return dbus.UInt32(2, variant_level=1)
+            raise dbus.exceptions.DBusException("Böyle bir özellik yok", name="org.freedesktop.DBus.Error.InvalidArgs")
+
+        @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+        def GetAll(self, arayuz):
+            if arayuz == ARAYUZ:
+                return dbus.Dictionary({"version": dbus.UInt32(2, variant_level=1)}, signature="sv")
+            return dbus.Dictionary({}, signature="sv")
+
+        def yenile(self):
+            yeni = _gorunum()
+            for k, v in yeni.items():
+                if self.durum.get(k) != v:
+                    self.durum[k] = v
+                    self.SettingChanged(AD_ALANI, k, tipli(k, v))
+            return False
+
+    nesne = Ayarlar()
+    try:
+        dbus.service.BusName(PORTAL_ADI, bus, do_not_queue=True)
+    except dbus.exceptions.NameExistsException:
+        return
+    # Ayarlar dosyası yazılınca (atomik yeniden adlandırma dahil) kısa gecikmeyle yeniden okunur
+    dizin = Gio.File.new_for_path(os.path.expanduser("~/.config/angora"))
+    izleyici = dizin.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    bekleyen = []
+
+    def degisti(_m, dosya, diger, _olay):
+        adlar = {f.get_basename() for f in (dosya, diger) if f is not None}
+        if "ayarlar.json" in adlar and not bekleyen:
+            bekleyen.append(GLib.timeout_add(150, lambda: (bekleyen.clear(), nesne.yenile())[1]))
+    izleyici.connect("changed", degisti)
+    GLib.MainLoop().run()
+
+
+def calistir(tur, gercek, argumanlar):
+    if tur == "chromium":
+        ev = os.path.expanduser("~")
+        for d in CHROMIUM_DIZINLERI:
+            if not d.startswith(".var/"):
+                try:
+                    chromium_uydur(os.path.join(ev, d))
+                except Exception:  # noqa: BLE001
+                    pass
+    elif tur == "onlyoffice":
+        if not any(a in ("--custom-title-bar", "--system-title-bar") for a in argumanlar):
+            argumanlar = ["--system-title-bar", *argumanlar]
+    os.execv(gercek, [gercek, *argumanlar])
+
+
+def kur():
+    """Kurulu uygulamaların başlatıcıları dpkg-divert ile yana alınır, yerine sarmalayıcı konur. Uygulama
+    güncellenince dpkg yeni dosyayı yana alınmış ada yazar; sarmalayıcı yerinde kalır. Kaldırılınca geri alınır."""
+    for yol, tur in SARMALAR.items():
+        gercek = yol + EK
+        sarili = os.path.exists(gercek) or os.path.islink(gercek)
+        kurulu = sarili or os.path.exists(yol)
+        if sarili and not (os.path.exists(gercek)):
+            sarili = False      # kırık bağlantı: uygulama kaldırılmış
+        if not kurulu:
+            continue
+        if not sarili:
+            if not os.path.exists(yol):
+                continue
+            r = subprocess.run(["dpkg-divert", "--quiet", "--local", "--rename", "--divert", gercek, "--add", yol],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"angora-uygulama-uyum: {yol}: {r.stderr.strip()}", file=sys.stderr)
+                continue
+        try:
+            with open(yol, encoding="utf-8") as f:
+                if ISARET in f.read(200):
+                    continue
+        except (OSError, UnicodeDecodeError):
+            pass
+        gecici = yol + ".angora-yeni"
+        with open(gecici, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\n{ISARET}: AngoraOS pencere tasarımı (bkz. /usr/lib/angora/angora-uygulama-uyum)\n"
+                    f'exec /usr/lib/angora/angora-uygulama-uyum calistir {tur} "{gercek}" "$@"\n')
+        os.chmod(gecici, 0o755)
+        os.replace(gecici, yol)
+    # Uygulaması kaldırılmış sarmalayıcılar geri alınır
+    for yol in SARMALAR:
+        gercek = yol + EK
+        if os.path.exists(yol) and not os.path.exists(gercek) and not os.path.islink(gercek):
+            try:
+                with open(yol, encoding="utf-8") as f:
+                    bizim = ISARET in f.read(200)
+            except (OSError, UnicodeDecodeError):
+                bizim = False
+            if bizim:
+                os.remove(yol)
+                subprocess.run(["dpkg-divert", "--quiet", "--local", "--rename", "--remove", yol], capture_output=True)
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["kur"]:
+        kur()
+    elif a[:1] == ["oturum"]:
+        oturum()
+    elif a[:1] == ["tema"]:
+        tema()
+    elif a[:1] == ["portal"]:
+        portal()
+    elif len(a) >= 3 and a[0] == "calistir":
+        calistir(a[1], a[2], a[3:])
+    else:
+        print(__doc__)
+        sys.exit(1)

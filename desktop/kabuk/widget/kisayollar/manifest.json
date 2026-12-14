@@ -1,0 +1,14 @@
+{
+  "id": "kisayollar",
+  "ad": "Uygulama Kısayolları",
+  "aciklama": "Sık kullandığınız uygulamalar tek dokunuşta.",
+  "kategori": "Verimlilik",
+  "simge": "F003B",
+  "renk": "#5E5CE6",
+  "sira": 240,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "uygulamalar", "tur": "uygulamalar", "baslik": "Uygulamalar", "enCok": 8, "varsayilan": [] },
+    { "ad": "adlar", "tur": "anahtar", "baslik": "Uygulama adlarını göster", "varsayilan": true }
+  ]
+}

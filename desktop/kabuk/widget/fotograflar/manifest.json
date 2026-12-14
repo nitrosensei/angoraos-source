@@ -1,0 +1,20 @@
+{
+  "id": "fotograflar",
+  "ad": "Fotoğraflar",
+  "aciklama": "Fotoğraflarınızdan öne çıkanlar, geçmiş yıllarda bugün çektikleriniz ya da seçtiğiniz bir klasör; zamanla değişir.",
+  "kategori": "Fotoğraflar",
+  "simge": "F02F9",
+  "renk": "#FF375F",
+  "sira": 100,
+  "boyutlar": ["k", "o", "b", "cb"],
+  "ayarlar": [
+    { "ad": "mod", "tur": "secim", "baslik": "Gösterilecekler", "varsayilan": "one-cikanlar",
+      "secenekler": [{ "deger": "one-cikanlar", "yazi": "Öne Çıkanlar" }, { "deger": "anilar", "yazi": "Geçmişte Bugün" },
+                     { "deger": "klasor", "yazi": "Bir Klasör" }, { "deger": "secilen", "yazi": "Seçtiğim Fotoğraflar" }] },
+    { "ad": "klasor", "tur": "klasor", "baslik": "Klasör", "kosul": { "ad": "mod", "deger": "klasor" } },
+    { "ad": "fotolar", "tur": "fotolar", "baslik": "Fotoğraflar", "varsayilan": [], "kosul": { "ad": "mod", "deger": "secilen" } },
+    { "ad": "degisim", "tur": "secim", "baslik": "Fotoğraf değişsin", "varsayilan": "saatlik",
+      "secenekler": [{ "deger": "15dk", "yazi": "15 dakikada bir" }, { "deger": "saatlik", "yazi": "Saatte bir" }, { "deger": "gunluk", "yazi": "Günde bir" }] },
+    { "ad": "tarih", "tur": "anahtar", "baslik": "Tarihi göster", "varsayilan": true }
+  ]
+}

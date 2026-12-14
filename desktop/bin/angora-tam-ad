@@ -1,0 +1,15 @@
+#!/bin/sh
+# Hoş Geldiniz yardımcısı: çağıran kullanıcının tam adını (GECOS) değiştirir. chfn kendi hesabı için bile parola
+# sorduğundan sudoers kuralıyla (kabuk-kur.sh) parolasız çalışır; yalnız SUDO_USER'ın adına dokunur.
+# Kullanım: sudo -n /usr/lib/angora/angora-tam-ad "Ad Soyad"
+set -e
+[ "$(id -u)" = 0 ] || { echo "root gerekli" >&2; exit 1; }
+k="${SUDO_USER:-}"
+case "$k" in ''|root) echo "kullanıcı yok" >&2; exit 2;; esac
+ad="$1"
+# Boş, çok uzun ya da GECOS'u bozacak karakterler (: , = denetim karakterleri) reddedilir
+[ -n "$ad" ] || exit 2
+[ "${#ad}" -le 64 ] || exit 2
+case "$ad" in *[:,=]*) exit 2;; esac
+printf '%s' "$ad" | LC_ALL=C grep -q '[[:cntrl:]]' && exit 2
+exec chfn -f "$ad" "$k"

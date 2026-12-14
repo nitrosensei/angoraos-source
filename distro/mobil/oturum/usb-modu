@@ -1,0 +1,193 @@
+#!/bin/bash
+# AngoraOS Mobile — USB bağlantı kipi ve uzaktan erişim. Kök yetkisiyle çalışır (kabuk ve Ayarlar sudo -n ile çağırır).
+#
+#   usb-modu durum                → şu anki kip: "sarj" ya da "tani" (gadget yoksa "yok")
+#   usb-modu bilgi                → anahtar=değer satırları (kabuk/Ayarlar okur):
+#                                   modu= kayitli= kablo=bilgisayar|adaptor|yok akim_ma= ip= com=ttyGS0|  kablosuz=acik|kapali wifi_ip=
+#   usb-modu sarj [--gecici]      → Yalnızca şarj: USB veri bağlantısı kapanır (bilgisayar cihazı görmez), şarj sürer;
+#                                   COM girişi durur, USB'den SSH reddedilir
+#   usb-modu tani [--gecici]      → Tanılama portu: USB ağı (RNDIS, 10.15.19.82, DHCP) + COM portu (CDC ACM, ttyGS0,
+#                                   parolalı giriş) + SSH (USB'den parolayla)
+#   usb-modu kablosuz acik|kapali → Kablosuz uzaktan erişim: Wi‑Fi'dan SSH (yalnız anahtarla; parola hiçbir zaman)
+#   usb-modu uygula               → kayıtlı ayarları uygular (açılışta angora-usb-modu.service)
+#   usb-modu yaz <kip> [kök]      → yalnız kip kaydını yazar, uygulamaz (kurtarma: bağlanmış sistem kökü için)
+#
+# --gecici: kayıt dosyası değişmez (yeniden başlatınca kayıtlı kip döner).
+# Kayıtlar: /etc/angora/usb-modu (sarj|tani, yoksa tani), /etc/angora/ssh-kablosuz (acik|kapali, yoksa kapali).
+#
+# Kip şarj akımını DEĞİŞTİRMEZ: akımı şarj yongası kablonun türüne bakarak seçer (bilgisayar portu 0,5 A, şarj
+# adaptörü 2 A; bkz. docs/mobil.md "USB ve şarj"). Gadget'ı Droidian'ın usb-tethering.service'i kurar (RNDIS); bu betik
+# ona ACM seri işlevini ekler ve gadget'ı USB denetleyicisine bağlar/ayırır (UDC), böylece her aygıtta aynı çalışır.
+set -u
+AYAR_YOLU=etc/angora/usb-modu
+AYAR=/$AYAR_YOLU
+VARSAYILAN=tani        # kayıt dosyası yoksa eski davranış (tanılama açık) sürer
+KABLOSUZ=/etc/angora/ssh-kablosuz
+SSH_KURAL=/etc/ssh/sshd_config.d/20-angora-erisim.conf
+USB_IP=10.15.19.82
+G=/sys/kernel/config/usb_gadget/g1
+ACM=acm.GS0
+
+udc_adi() { ls /sys/class/udc 2>/dev/null | grep -v dummy | head -1; }
+gecerli() { [ "$1" = sarj ] || [ "$1" = tani ]; }
+
+kayitli() {
+  local m; m=$(tr -d ' \n' 2>/dev/null < "${1:-}$AYAR")
+  gecerli "$m" && echo "$m" || echo "$VARSAYILAN"
+}
+kablosuz() { [ "$(tr -d ' \n' 2>/dev/null < "$KABLOSUZ")" = acik ] && echo acik || echo kapali; }
+
+durum() {
+  [ -d "$G" ] || [ -n "$(udc_adi)" ] || { echo yok; return; }
+  [ -n "$(cat "$G/UDC" 2>/dev/null)" ] && echo tani || echo sarj
+}
+
+# USB ağ arabirimi (Droidian: rndis0, kimi çekirdeklerde usb0)
+arabirim() { for a in rndis0 usb0; do [ -d /sys/class/net/$a ] && { echo $a; return; }; done; }
+ip4() { ip -4 -o addr show "$1" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1; }
+
+# Kablo: şarj adaptörü (Mains / usb_type DCP) mı, bilgisayar portu (SDP/CDP) mu? Aygıttan bağımsız: power_supply sınıfı.
+kablo() {
+  local p t o ut sonuc=yok
+  for p in /sys/class/power_supply/*; do
+    t=$(cat "$p/type" 2>/dev/null); o=$(cat "$p/online" 2>/dev/null)
+    [ "$o" = 1 ] || continue
+    case "$t" in
+      Mains) echo adaptor; return ;;
+      USB*)
+        ut=$(cat "$p/usb_type" 2>/dev/null)
+        case "$ut" in *"[DCP]"*|*"[PD]"*|*"[PD_PPS]"*|*"[C]"*|*"[ACA]"*|*"[Apple"*) echo adaptor; return ;; esac
+        sonuc=bilgisayar ;;
+    esac
+  done
+  echo $sonuc
+}
+
+akim_ma() {
+  local p
+  for p in /sys/class/power_supply/*; do
+    case "$(cat "$p/type" 2>/dev/null)" in USB*) ;; *) continue ;; esac
+    [ "$(cat "$p/online" 2>/dev/null)" = 1 ] || continue
+    [ -r "$p/current_max" ] && { echo $(( $(cat "$p/current_max") / 1000 )); return; }
+  done
+  echo 0
+}
+
+bilgi() {
+  local a ip="" com="" w
+  a=$(arabirim); [ -n "$a" ] && ip=$(ip4 "$a")
+  [ "$(durum)" = tani ] && [ -L "$G/configs/c.1/$ACM" ] && [ -e /dev/ttyGS0 ] && com=ttyGS0
+  w=$(for d in /sys/class/net/wlan*; do [ -e "$d" ] && ip4 "$(basename "$d")"; done | head -1)
+  echo "modu=$(durum)"
+  echo "kayitli=$(kayitli)"
+  echo "kablo=$(kablo)"
+  echo "akim_ma=$(akim_ma)"
+  echo "ip=$ip"
+  echo "com=$com"
+  echo "kablosuz=$(kablosuz)"
+  echo "wifi_ip=$w"
+}
+
+kaydet() { mkdir -p "$(dirname "$2")"; echo "$1" > "$2.yeni" && mv -f "$2.yeni" "$2"; }
+
+# ── SSH: tek sshd; kim nereden girebilir, üretilen kural dosyasıyla belirlenir ──
+# Parola kuralı 10-angora-ssh.conf'ta kalır (parola yalnız USB'den; Wi‑Fi'dan yalnız anahtar).
+# DenyUsers Match içinde birikir: USB kapalıysa USB adresine, kablosuz kapalıysa öteki adreslere gelen herkes reddedilir.
+# Kural ve sshd yalnız yeniden yükleme (HUP) ile güncellenir: açık oturumlar kopmaz.
+ssh_uygula() {
+  local usb="$1" kb; kb=$(kablosuz)
+  command -v sshd >/dev/null || return 0
+  mkdir -p "$(dirname "$SSH_KURAL")"
+  {
+    echo "# usb-modu üretir (Ayarlar > Hakkında > USB). Elle değiştirmeyin: tanılama=$usb kablosuz=$kb"
+    [ "$usb" = tani ] || printf 'Match LocalAddress %s\n    DenyUsers *\n' "$USB_IP"
+    [ "$kb" = acik ] || printf 'Match LocalAddress *,!%s,!127.0.0.1,!::1\n    DenyUsers *\n' "$USB_IP"
+    echo "Match all"
+  } > "$SSH_KURAL.yeni"
+  mv -f "$SSH_KURAL.yeni" "$SSH_KURAL"
+  # Bozuk kural sshd'yi açılışta düşürmesin: denetlenemezse silinir (eski davranış: 10-angora-ssh.conf)
+  sshd -t 2>/dev/null || { rm -f "$SSH_KURAL"; echo "usb-modu: SSH kuralı geçersiz, kaldırıldı" >&2; }
+  if [ "$usb" = tani ] || [ "$kb" = acik ]; then
+    systemctl -q is-active ssh.service && systemctl reload ssh.service || systemctl start ssh.service
+  else
+    systemctl stop ssh.service        # KillMode=process: açık oturumlar sürer, yeni bağlantı alınmaz
+  fi
+}
+
+# ── USB gadget ──
+# ACM (COM portu) RNDIS'in yanına eklenir. Birleşik aygıt sınıfı EF/02/01 (IAD): Windows RNDIS'i ve COM portunu ayrı
+# işlevler olarak tanır, kendi sürücüleriyle (rndiscmp, usbser) ek sürücü istemeden kurar.
+acm_ekle() {
+  [ -d "$G/configs/c.1" ] || return 1
+  [ -L "$G/configs/c.1/$ACM" ] && return 0
+  local u; u=$(cat "$G/UDC" 2>/dev/null)
+  [ -z "$u" ] || echo "" > "$G/UDC"
+  mkdir -p "$G/functions/$ACM" 2>/dev/null || { echo "usb-modu: ACM işlevi yok (çekirdek)" >&2; [ -z "$u" ] || echo "$u" > "$G/UDC"; return 1; }
+  echo 0xEF > "$G/bDeviceClass"; echo 0x02 > "$G/bDeviceSubClass"; echo 0x01 > "$G/bDeviceProtocol"
+  ln -s "$G/functions/$ACM" "$G/configs/c.1/$ACM"
+  [ -z "$u" ] || echo "$u" > "$G/UDC"
+}
+
+sarj_yap() {
+  systemctl stop serial-getty@ttyGS0.service 2>/dev/null
+  [ -e "$G/UDC" ] || return 0
+  [ -z "$(cat "$G/UDC" 2>/dev/null)" ] || echo "" > "$G/UDC"
+}
+
+tani_yap() {
+  local u a
+  u=$(udc_adi)
+  # Gadget hiç kurulmadıysa (usb-tethering açılışta çalışmadı/silindi): Droidian betiği baştan kurar
+  if [ ! -d "$G/configs/c.1" ] || [ -z "$(ls "$G/functions" 2>/dev/null)" ]; then
+    systemctl restart usb-tethering.service
+  fi
+  acm_ekle || true                  # COM portu olmasa da USB ağı açılır
+  [ -n "$(cat "$G/UDC" 2>/dev/null)" ] || echo "$u" > "$G/UDC" || return 1
+  a=$(arabirim)
+  if [ -z "$a" ]; then systemctl restart usb-tethering.service
+  else
+    ip link set "$a" up 2>/dev/null
+    # Adres ya da DHCP sunucusu düştüyse servis yeniden kurar
+    if ! ip -4 -o addr show "$a" | grep -q inet || ! systemctl -q is-active usb-tethering.service; then
+      systemctl restart usb-tethering.service
+    fi
+  fi
+  # COM portunda parolalı giriş (agetty + login; kök hesabı kilitli, kendiliğinden giriş yok)
+  [ -e /dev/ttyGS0 ] && systemctl start serial-getty@ttyGS0.service
+  return 0
+}
+
+uygula() {
+  case "$1" in
+    sarj) sarj_yap ;;
+    tani) tani_yap ;;
+  esac
+  ssh_uygula "$1"
+}
+
+kok_gerek() { [ "$(id -u)" = 0 ] || { echo "usb-modu: kök yetkisi gerekir" >&2; exit 1; }; }
+
+kip="${1:-durum}"
+case "$kip" in
+  durum) durum ;;
+  bilgi) bilgi ;;
+  sarj|tani)
+    kok_gerek
+    [ "${2:-}" = --gecici ] || kaydet "$kip" "$AYAR"
+    uygula "$kip" || { echo "usb-modu: $kip uygulanamadı" >&2; exit 1; }
+    durum ;;
+  kablosuz)
+    kok_gerek
+    case "${2:-}" in acik|kapali) ;; *) echo "kullanım: usb-modu kablosuz acik|kapali" >&2; exit 2 ;; esac
+    kaydet "$2" "$KABLOSUZ"
+    ssh_uygula "$(durum)"
+    kablosuz ;;
+  uygula)
+    kok_gerek
+    uygula "$(kayitli)"; durum ;;
+  yaz)
+    gecerli "${2:-}" || { echo "kullanım: usb-modu yaz sarj|tani [kök_dizin]" >&2; exit 2; }
+    k="${3:-}"; k="${k%/}"
+    mkdir -p "$k/etc/angora" && echo "$2" > "$k/$AYAR_YOLU" && echo "$2" ;;
+  *) echo "kullanım: usb-modu durum|bilgi|sarj|tani [--gecici]|kablosuz acik|kapali|uygula|yaz <kip> [kök]" >&2; exit 2 ;;
+esac

@@ -1,0 +1,32 @@
+module Angora
+singleton Tema 1.0 Tema.qml
+Pencere 1.0 Pencere.qml
+Simge 1.0 Simge.qml
+UygSimge 1.0 UygSimge.qml
+Dugme 1.0 Dugme.qml
+SimgeDugme 1.0 SimgeDugme.qml
+Anahtar 1.0 Anahtar.qml
+Kaydirici 1.0 Kaydirici.qml
+Alan 1.0 Alan.qml
+AcilirMenu 1.0 AcilirMenu.qml
+Grup 1.0 Grup.qml
+Satir 1.0 Satir.qml
+Secici 1.0 Secici.qml
+Baslik 1.0 Baslik.qml
+Kaydirma 1.0 Kaydirma.qml
+Isiklar 1.0 Isiklar.qml
+Iletisim 1.0 Iletisim.qml
+Cam 1.0 Cam.qml
+Sekmeler 1.0 Sekmeler.qml
+Memoji3B 1.0 Memoji3B.qml
+ParmakIzi 1.0 ParmakIzi.qml
+ProfilResmi 1.0 ProfilResmi.qml
+Bulanik 1.0 Bulanik.qml
+OdakHalkasi 1.0 OdakHalkasi.qml
+ErisimMenusu 1.0 ErisimMenusu.qml
+ErisimDugmesi 1.0 ErisimDugmesi.qml
+AyarKaro 1.0 AyarKaro.qml
+YuzCercevesi 1.0 YuzCercevesi.qml
+singleton Hareket 1.0 Hareket.qml
+Yay 1.0 Yay.qml
+Gecis 1.0 Gecis.qml

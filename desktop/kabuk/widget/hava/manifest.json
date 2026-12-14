@@ -1,0 +1,15 @@
+{
+  "id": "hava",
+  "ad": "Hava Durumu",
+  "aciklama": "Şimdiki hava, saatlik ve 10 günlük tahmin. Veri: Open-Meteo.",
+  "kategori": "Hava",
+  "simge": "F0595",
+  "renk": "#2F80ED",
+  "sira": 20,
+  "boyutlar": ["k", "o", "b", "cb"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Konum" },
+    { "ad": "birim", "tur": "secim", "baslik": "Sıcaklık birimi", "varsayilan": "c",
+      "secenekler": [{ "deger": "c", "yazi": "Santigrat (°C)" }, { "deger": "f", "yazi": "Fahrenhayt (°F)" }] }
+  ]
+}

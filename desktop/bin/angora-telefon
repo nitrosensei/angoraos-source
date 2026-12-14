@@ -1,0 +1,630 @@
+#!/usr/bin/python3
+"""AngoraOS telefon ve fotoğraf makinesi izleyicisi (oturum servisi; oturum-ici başlatır, Dosyalar da gerekirse açar).
+
+Kabloyla takılan iPhone, Android telefon ve fotoğraf makinelerini tanır:
+  • iPhone: usbmuxd/libimobiledevice ile eşleştirir ("Bu Bilgisayara Güven" beklenir), adını, modelini ve pilini okur;
+    fotoğraflar ve uygulama dosyaları gvfs (afc) ile Dosyalar'da görünür.
+  • Android: dosya aktarımı (MTP) ya da fotoğraf aktarımı (PTP) açılınca Dosyalar'da görünür;
+    telefon "yalnızca şarj" modundaysa nasıl açılacağını söyler.
+  • Telefondan internet (USB): ipheth / rndis_host / cdc_ncm arabirimi gelince NetworkManager bağlar; kabuğa bildirilir.
+Durum $XDG_RUNTIME_DIR/angora/aygitlar.json dosyasına yazılır; Dosyalar ve Ayarlar onu okur (angora/telefon_arka.py).
+Bu dosya Qt'ye bağımlı değildir: GLib/Gio (python3-gi) ile çalışır."""
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+CALISMA = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+DURUM = os.path.join(CALISMA, "angora", "aygitlar.json")      # angora/telefon_arka.py ile aynı kalmalı
+KILIT = os.path.join(CALISMA, "angora", "telefon.pid")
+_YEREL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "simgeler", "aygit"))
+SIMGE = (_YEREL if os.path.isdir(_YEREL) else "/usr/share/angora/aygit") + "/"
+USB = "/sys/bus/usb/devices"
+NET = "/sys/class/net"
+
+APPLE = "05ac"
+# Android telefon üreticilerinin USB satıcı kimlikleri (yalnızca "şarj modunda mı" tahmini ve ağ arabirimi eşleştirmesi için)
+ANDROID = {"18d1", "04e8", "2717", "22b8", "2a70", "12d1", "0bb4", "1004", "0fce", "22d9", "2d95", "1949", "0e8d",
+           "19d2", "2ae5", "0b05", "1ebf", "2a45", "2b0e", "1d45", "29a9", "05c6", "1bbb", "2916", "24e3", "2970"}
+TETHER = {"ipheth", "rndis_host", "cdc_ncm", "cdc_ether", "cdc_eem"}
+MODEM_SURUCU = {"option", "qmi_wwan", "cdc_mbim", "cdc_acm", "usb-storage", "uas", "usbhid", "snd-usb-audio"}
+
+# Marka işareti (simgeler/aygit/telefon-<marka>.svg): önce aygıtın bildirdiği üretici adı, sonra USB satıcı kimliği
+MARKA_ADI = [("samsung", "samsung"), ("xiaomi", "xiaomi"), ("redmi", "xiaomi"), ("poco", "xiaomi"), ("google", "google"),
+             ("pixel", "google"), ("huawei", "huawei"), ("honor", "honor"), ("oneplus", "oneplus"), ("motorola", "motorola"),
+             ("moto ", "motorola"), ("oppo", "oppo"), ("realme", "realme"), ("vivo", "vivo"), ("sony", "sony"),
+             ("xperia", "sony"), ("nothing", "nothing"), ("lge", "lg"), ("lg electronics", "lg"), ("htc", "htc"),
+             ("asus", "asus"), ("lenovo", "lenovo"), ("zte", "zte"), ("fairphone", "fairphone")]
+SATICI_MARKA = {"04e8": "samsung", "2717": "xiaomi", "22b8": "motorola", "2a70": "oneplus", "12d1": "huawei",
+                "0bb4": "htc", "1004": "lg", "0fce": "sony", "22d9": "oppo", "2d95": "vivo", "19d2": "zte",
+                "2ae5": "fairphone", "0b05": "asus", "17ef": "lenovo", "18d1": "google"}
+
+
+MARKA_GORUNEN = {"samsung": "Samsung", "xiaomi": "Xiaomi", "google": "Google", "huawei": "Huawei", "honor": "Honor",
+                 "oneplus": "OnePlus", "motorola": "Motorola", "oppo": "OPPO", "realme": "realme", "vivo": "vivo",
+                 "sony": "Sony", "nothing": "Nothing", "lg": "LG", "htc": "HTC", "asus": "ASUS", "lenovo": "Lenovo",
+                 "zte": "ZTE", "fairphone": "Fairphone"}
+
+
+def telefon_adi(ad, marka):
+    """USB'nin verdiği kaba adları ("SAMSUNG_Android", "MTP") sadeleştirir: "Samsung telefon"."""
+    ad = (ad or "").replace("_", " ").strip()
+    if not ad or re.fullmatch(r"(?i)(\w+ )?(android|mtp|ptp|adb)( device| phone| interface)?", ad):
+        return f"{MARKA_GORUNEN[marka]} telefon" if marka in MARKA_GORUNEN else "Android telefon"
+    return ad
+
+
+def marka_bul(*adlar, satici=""):
+    for ad in adlar:
+        k = (ad or "").lower() + " "
+        for anahtar, marka in MARKA_ADI:
+            if anahtar in k:
+                return marka
+    return SATICI_MARKA.get(satici, "")
+
+
+# ProductType → pazar adı (Apple'ın yayımladığı model kimlikleri); bilinmeyen kimlik "iPhone"/"iPad" olarak kalır
+IPHONE = {
+    "iPhone10,1": "iPhone 8", "iPhone10,4": "iPhone 8", "iPhone10,2": "iPhone 8 Plus", "iPhone10,5": "iPhone 8 Plus",
+    "iPhone10,3": "iPhone X", "iPhone10,6": "iPhone X", "iPhone11,2": "iPhone XS", "iPhone11,4": "iPhone XS Max",
+    "iPhone11,6": "iPhone XS Max", "iPhone11,8": "iPhone XR", "iPhone12,1": "iPhone 11", "iPhone12,3": "iPhone 11 Pro",
+    "iPhone12,5": "iPhone 11 Pro Max", "iPhone12,8": "iPhone SE", "iPhone13,1": "iPhone 12 mini",
+    "iPhone13,2": "iPhone 12", "iPhone13,3": "iPhone 12 Pro", "iPhone13,4": "iPhone 12 Pro Max",
+    "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13", "iPhone14,2": "iPhone 13 Pro",
+    "iPhone14,3": "iPhone 13 Pro Max", "iPhone14,6": "iPhone SE", "iPhone14,7": "iPhone 14",
+    "iPhone14,8": "iPhone 14 Plus", "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max",
+    "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus", "iPhone16,1": "iPhone 15 Pro",
+    "iPhone16,2": "iPhone 15 Pro Max", "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus",
+    "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max", "iPhone17,5": "iPhone 16e",
+    "iPhone18,3": "iPhone 17", "iPhone18,4": "iPhone Air", "iPhone18,1": "iPhone 17 Pro", "iPhone18,2": "iPhone 17 Pro Max",
+}
+
+
+def oku(yol, varsayilan=""):
+    try:
+        with open(yol, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return varsayilan
+
+
+def calis(komut, zaman=8):
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as h:
+        return 127, str(h)
+
+
+def var_mi(komut):
+    return any(os.access(os.path.join(d, komut), os.X_OK) for d in os.environ.get("PATH", "/usr/bin").split(":"))
+
+
+def simge_yolu(a):
+    """Aygıtın simgesi: iPhone, markalı Android, genel Android, fotoğraf makinesi (Dosyalar'daki ile aynı seçim)."""
+    if a.get("tur") == "iphone":
+        return SIMGE + "iphone.svg"
+    if a.get("tur") == "android":
+        m = a.get("marka")
+        return SIMGE + (f"telefon-{m}.svg" if m and os.path.exists(SIMGE + f"telefon-{m}.svg") else "android.svg")
+    return SIMGE + "kamera.svg"
+
+
+# ── USB aygıtları (sysfs) ────────────────────────────────────────
+def usb_tara():
+    """{sysfs adı: {satici, urun_kimligi, urun, uretici, seri, bus, dev, sinif, arayuzler[]}}"""
+    sonuc = {}
+    try:
+        adlar = os.listdir(USB)
+    except OSError:
+        return sonuc
+    for ad in adlar:
+        if ":" in ad or ad.startswith("usb"):
+            continue
+        d = os.path.join(USB, ad)
+        satici = oku(d + "/idVendor")
+        if not satici:
+            continue
+        arayuzler = []
+        for a in adlar:
+            if not a.startswith(ad + ":"):
+                continue
+            ad_ = os.path.join(USB, a)
+            surucu = os.path.basename(os.path.realpath(ad_ + "/driver")) if os.path.exists(ad_ + "/driver") else ""
+            arayuzler.append({"sinif": oku(ad_ + "/bInterfaceClass"), "alt": oku(ad_ + "/bInterfaceSubClass"),
+                              "prot": oku(ad_ + "/bInterfaceProtocol"), "ad": oku(ad_ + "/interface"), "surucu": surucu})
+        try:
+            bus, dev = int(oku(d + "/busnum", "0")), int(oku(d + "/devnum", "0"))
+        except ValueError:
+            bus = dev = 0
+        sonuc[ad] = {"satici": satici, "urun_kimligi": oku(d + "/idProduct"), "urun": oku(d + "/product"),
+                     "uretici": oku(d + "/manufacturer"), "seri": oku(d + "/serial"), "bus": bus, "dev": dev,
+                     "sinif": oku(d + "/bDeviceClass"), "arayuzler": arayuzler}
+    return sonuc
+
+
+def apple_mobil(u):
+    return u["satici"] == APPLE and (re.search(r"iPhone|iPad|iPod", u["urun"]) or u["urun_kimligi"].lower().startswith("12"))
+
+
+def veri_modunda(u):
+    """MTP / PTP arabirimi var mı (Android'de 'Dosya aktarımı' ya da 'Fotoğraf aktarımı' seçili)."""
+    return any(a["sinif"] == "06" or "MTP" in a["ad"].upper() or "PTP" in a["ad"].upper() for a in u["arayuzler"])
+
+
+def sadece_sarj(u):
+    """Android telefon takılı ama veri paylaşmıyor: yalnızca üretici arabirimi (ADB vb.) ya da hiç arabirim yok."""
+    if u["satici"] not in ANDROID or u["sinif"] == "09" or veri_modunda(u):
+        return False
+    for a in u["arayuzler"]:
+        if a["sinif"] not in ("ff", "") or a["surucu"] in MODEM_SURUCU or a["surucu"] in TETHER:
+            return False
+    return True
+
+
+def ag_tara():
+    """Telefondan internet paylaşım arabirimleri: [{aygit, surucu, usb (sysfs adı), tasiyici}]"""
+    liste = []
+    try:
+        adlar = os.listdir(NET)
+    except OSError:
+        return liste
+    for n in adlar:
+        cihaz = os.path.join(NET, n, "device")
+        if not os.path.exists(cihaz + "/driver"):
+            continue
+        surucu = os.path.basename(os.path.realpath(cihaz + "/driver"))
+        if surucu not in TETHER:
+            continue
+        usb_ad = os.path.basename(os.path.dirname(os.path.realpath(cihaz)))
+        satici = oku(os.path.join(USB, usb_ad, "idVendor"))
+        # cdc_ncm / cdc_ether USB-C yuvalarında ve kablolu ağ adaptörlerinde de kullanılır: yalnızca telefon üreticileri
+        if surucu in ("cdc_ncm", "cdc_ether", "cdc_eem") and satici not in ANDROID:
+            continue
+        liste.append({"aygit": n, "surucu": surucu, "usb": usb_ad, "tasiyici": oku(os.path.join(NET, n, "carrier"), "0") == "1"})
+    return liste
+
+
+def nm_durumu(aygit):
+    k, c = calis(["nmcli", "-t", "-g", "GENERAL.STATE", "device", "show", aygit], 4)
+    return c.strip().split(" ")[0] if k == 0 else ""
+
+
+def nm_internet_var():
+    k, c = calis(["nmcli", "-t", "-g", "CONNECTIVITY", "general"], 4)
+    return k != 0 or c.strip() == "full"       # nmcli yoksa uyarı gösterme
+
+
+# ── iPhone (libimobiledevice) ────────────────────────────────────
+def idevice_bilgi(udid, anahtar, alan=None, basit=False):
+    komut = ["ideviceinfo", "-u", udid] + (["-s"] if basit else []) + (["-q", alan] if alan else []) + ["-k", anahtar]
+    k, c = calis(komut, 6)
+    return c.strip() if k == 0 else ""
+
+
+class IPhone:
+    def __init__(self, udid):
+        self.udid = udid
+        self.guven = False
+        self.durum = "baglaniyor"       # baglaniyor | guven-bekliyor | kilitli | reddedildi | hazir
+        self.son_deneme = 0.0
+        self.son_bilgi = 0.0
+        self.ad = ""
+        self.urun_turu = idevice_bilgi(udid, "ProductType", basit=True)
+        self.sinif = idevice_bilgi(udid, "DeviceClass", basit=True) or ("iPad" if self.urun_turu.startswith("iPad") else "iPhone")
+        self.pil = -1
+        self.sarjda = False
+        self.guven_zamani = 0.0
+
+    def model(self):
+        return IPHONE.get(self.urun_turu, self.sinif)
+
+    def adim(self):
+        simdi = time.time()
+        if not self.guven:
+            if self.durum == "reddedildi" or simdi - self.son_deneme < 3:
+                return
+            self.son_deneme = simdi
+            k, c = calis(["idevicepair", "-u", self.udid, "validate"], 10)
+            if not (k == 0 and "SUCCESS" in c):
+                k, c = calis(["idevicepair", "-u", self.udid, "pair"], 15)
+                kucuk = c.lower()
+                if not (k == 0 and "success" in kucuk):
+                    self.durum = ("reddedildi" if "denied" in kucuk else "kilitli" if "passcode" in kucuk
+                                  else "guven-bekliyor")
+                    return
+            # Güvenildi: ad ve pil hemen okunur ki "hazır" bildirimi telefonun adıyla çıksın
+            self.guven, self.guven_zamani, self.son_bilgi = True, simdi, 0
+        if simdi - self.son_bilgi > 60:
+            self.son_bilgi = simdi
+            self.ad = idevice_bilgi(self.udid, "DeviceName") or self.ad
+            p = idevice_bilgi(self.udid, "BatteryCurrentCapacity", "com.apple.mobile.battery")
+            self.pil = int(p) if p.isdigit() else -1
+            self.sarjda = idevice_bilgi(self.udid, "BatteryIsCharging", "com.apple.mobile.battery") == "true"
+            self.durum = "hazir"
+
+
+# ── Bildirimler (org.freedesktop.Notifications → angora-bildirim → kabuk) ──
+class Bildirici:
+    def __init__(self, eylem):
+        self.eylem = eylem
+        self.bag = None
+        self.kimlikler = {}             # anahtar → bildirim no
+        self.anahtarlar = {}            # bildirim no → (anahtar, bağlam)
+        try:
+            self.bag = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self.bag.signal_subscribe(None, "org.freedesktop.Notifications", "ActionInvoked",
+                                      "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, self._eylem, None)
+            self.bag.signal_subscribe(None, "org.freedesktop.Notifications", "NotificationClosed",
+                                      "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, self._kapandi, None)
+        except GLib.Error as h:
+            print("angora-telefon: oturum veri yolu yok:", h.message, file=sys.stderr)
+
+    def goster(self, anahtar, baslik, govde, simge, eylemler=(), baglam="", kalici=False):
+        """anahtar aynı kaldıkça bildirim yenisiyle değiştirilir (ör. 'Güven'e dokunun' → 'iPhone hazır')."""
+        if not self.bag:
+            return
+        duz = []
+        for k, ad in eylemler:
+            duz += [k, ad]
+        ipucu = {"desktop-entry": GLib.Variant("s", "angora-dosyalar")}
+        if kalici:
+            ipucu["resident"] = GLib.Variant("b", True)
+        try:
+            r = self.bag.call_sync("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                   "org.freedesktop.Notifications", "Notify",
+                                   GLib.Variant("(susssasa{sv}i)", ("Dosyalar", self.kimlikler.get(anahtar, 0), simge,
+                                                                    baslik, govde, duz, ipucu, 0 if kalici else -1)),
+                                   GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 3000, None)
+            nid = r.unpack()[0]
+            self.kimlikler[anahtar] = nid
+            self.anahtarlar[nid] = (anahtar, baglam)
+        except GLib.Error as h:
+            print("angora-telefon: bildirim gönderilemedi:", h.message, file=sys.stderr)
+
+    def kapat(self, anahtar):
+        nid = self.kimlikler.pop(anahtar, 0)
+        if nid and self.bag:
+            self.anahtarlar.pop(nid, None)
+            self.bag.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                          "CloseNotification", GLib.Variant("(u)", (nid,)), None, Gio.DBusCallFlags.NONE, 3000, None, None, None)
+
+    def _eylem(self, _bag, _gonderen, _yol, _arayuz, _sinyal, parametre, _veri):
+        nid, anahtar = parametre.unpack()
+        if nid in self.anahtarlar:
+            self.eylem(anahtar, self.anahtarlar[nid][1])
+
+    def _kapandi(self, _bag, _gonderen, _yol, _arayuz, _sinyal, parametre, _veri):
+        nid = parametre.unpack()[0]
+        a = self.anahtarlar.pop(nid, None)
+        if a and self.kimlikler.get(a[0]) == nid:
+            self.kimlikler.pop(a[0], None)
+
+
+# ── İzleyici ─────────────────────────────────────────────────────
+class Izleyici:
+    def __init__(self):
+        self.izci = Gio.VolumeMonitor.get()
+        for s in ("volume-added", "volume-removed", "volume-changed", "mount-added", "mount-removed", "mount-changed"):
+            self.izci.connect(s, lambda *a: self.tazele_iste())
+        self.bildirici = Bildirici(self._eylem)
+        self.kilit = threading.Lock()
+        self.usb, self.ag, self.iphonelar, self.internet_var = {}, [], {}, True
+        self.ilk_gorulme = {}          # kimlik → ilk görüldüğü an (ipucu gecikmesi için)
+        self.gosterilen = set()        # (kimlik, olay): bir takılışta bir kez
+        self.ag_bagli = set()
+        self.metrik = set()
+        self.son_yazi = ""
+        self._bekleyen = False
+        self.tarandi = False           # işçi ilk taramayı bitirdi mi
+        self.acilis = True             # ilk tam durumda zaten takılı olanlar için "bağlandı" bildirimi yok
+        threading.Thread(target=self._isci, daemon=True).start()
+
+    # Arka plan: sysfs, ağ arabirimleri, iPhone eşleştirme (komutlar ana döngüyü bekletmesin)
+    def _isci(self):
+        while True:
+            try:
+                usb = usb_tara()
+                ag = ag_tara()
+                for a in ag:
+                    a["nm"] = nm_durumu(a["aygit"])
+                    # Telefon interneti Wi‑Fi'dan sonra gelsin (mobil veri boşa gitmesin); bağlantı başına bir kez
+                    anahtar = (a["aygit"], a["usb"])
+                    if a["nm"] == "100" and anahtar not in self.metrik:
+                        self.metrik.add(anahtar)
+                        calis(["nmcli", "device", "modify", a["aygit"], "ipv4.route-metric", "700", "ipv6.route-metric", "700"], 10)
+                    elif a["nm"] != "100":
+                        self.metrik.discard(anahtar)
+                udidler = []
+                if any(apple_mobil(u) for u in usb.values()) and var_mi("idevice_id"):
+                    k, c = calis(["idevice_id", "-l"], 5)
+                    udidler = [x.strip() for x in c.splitlines() if k == 0 and re.fullmatch(r"[0-9A-Fa-f-]{24,40}", x.strip())]
+                with self.kilit:
+                    for u in list(self.iphonelar):
+                        if u not in udidler:
+                            del self.iphonelar[u]
+                    for u in udidler:
+                        if u not in self.iphonelar:
+                            self.iphonelar[u] = IPhone(u)
+                    telefonlar = list(self.iphonelar.values())
+                for t in telefonlar:
+                    t.adim()
+                gerek = any(t.guven for t in telefonlar) or any(veri_modunda(u) and u["satici"] in ANDROID for u in usb.values())
+                internet = nm_internet_var() if gerek else True
+                with self.kilit:
+                    self.usb, self.ag, self.internet_var, self.tarandi = usb, ag, internet, True
+                GLib.idle_add(self._tazele)
+            except Exception as h:  # noqa: BLE001  izleyici asla düşmemeli
+                print("angora-telefon: tarama hatası:", repr(h), file=sys.stderr)
+            time.sleep(2)
+
+    def tazele_iste(self):
+        if not self._bekleyen:
+            self._bekleyen = True
+            GLib.timeout_add(400, self._tazele)
+
+    # ── Ana iş parçacığı: Gio birimleri + tarama sonucu → durum dosyası ve bildirimler ──
+    def _birimler(self):
+        liste, gorulen = [], set()
+        for v in self.izci.get_volumes():
+            kok = v.get_activation_root()
+            uri = kok.get_uri() if kok else ""
+            if not uri.startswith(("afc://", "mtp://", "gphoto2://")):
+                continue
+            m = v.get_mount()
+            yol = (m.get_root().get_path() or "") if m else ""
+            liste.append({"uri": uri, "ad": v.get_name() or "", "aygit": v.get_identifier("unix-device") or "",
+                          "bagli": m is not None, "yol": yol})
+            gorulen.add(uri)
+        for m in self.izci.get_mounts():        # birimi olmayan bağlar (elle gio mount ile bağlananlar)
+            uri = m.get_root().get_uri()
+            if uri.startswith(("afc://", "mtp://", "gphoto2://")) and uri not in gorulen:
+                liste.append({"uri": uri, "ad": m.get_name() or "", "aygit": "", "bagli": True, "yol": m.get_root().get_path() or ""})
+        return liste
+
+    def _tazele(self):
+        self._bekleyen = False
+        with self.kilit:
+            usb, ag, iphonelar, internet = dict(self.usb), list(self.ag), dict(self.iphonelar), self.internet_var
+        birimler = self._birimler()
+        simdi = time.time()
+
+        def usb_bul(aygit):
+            m = re.match(r"/dev/bus/usb/(\d+)/(\d+)", aygit or "")
+            if m:
+                for ad, u in usb.items():
+                    if u["bus"] == int(m.group(1)) and u["dev"] == int(m.group(2)):
+                        return ad
+            return ""
+
+        aygitlar, kullanilan_usb = [], set()
+
+        # iPhone / iPad
+        for ad, u in usb.items():
+            if not apple_mobil(u):
+                continue
+            seri = u["seri"].replace("-", "").lower()
+            t = next((x for x in iphonelar.values() if x.udid.replace("-", "").lower() == seri), None)
+            udid = t.udid if t else u["seri"]
+            kullanilan_usb.add(ad)
+            konumlar = []
+            for b in birimler:
+                m = re.match(r"afc://([^/:]+)(?::(\d+))?", b["uri"])
+                if not m or m.group(1).replace("-", "").lower() != seri:
+                    continue
+                belge = m.group(2) == "3"
+                konumlar.append({"ad": "Uygulama Dosyaları" if belge else "Fotoğraflar", "tur": "belge" if belge else "medya",
+                                 "uri": b["uri"], "bagli": b["bagli"], "yol": b["yol"],
+                                 "alt": "" if belge else "DCIM"})
+            konumlar.sort(key=lambda k: k["tur"] != "medya")
+            sinif = t.sinif if t else ("iPad" if "iPad" in u["urun"] else "iPhone")
+            aygitlar.append({"kimlik": "iphone-" + udid, "tur": "iphone", "sinif": sinif, "marka": "apple",
+                             "ad": (t.ad if t and t.ad else sinif), "model": t.model() if t else sinif,
+                             "durum": t.durum if t else "baglaniyor", "pil": t.pil if t else -1,
+                             "sarjda": bool(t and t.sarjda), "konumlar": konumlar, "usb": ad, "internet": None,
+                             "guvenZamani": t.guven_zamani if t else 0})
+
+        # MTP / PTP birimleri (Android, fotoğraf makineleri, diğer MTP aygıtları)
+        gruplar = {}
+        for b in birimler:
+            if b["uri"].startswith("afc://"):
+                continue
+            ad = usb_bul(b["aygit"])
+            if ad and apple_mobil(usb[ad]):
+                continue                     # iPhone'un PTP görünümü: AFC zaten gösteriyor
+            anahtar = ad or b["uri"]
+            gruplar.setdefault(anahtar, []).append(b)
+        for anahtar, bs in gruplar.items():
+            u = usb.get(anahtar)
+            kullanilan_usb.add(anahtar)
+            mtp = any(b["uri"].startswith("mtp://") for b in bs)
+            telefon = bool(u and u["satici"] in ANDROID) or mtp
+            tur = "android" if telefon else "kamera"
+            ad_ = bs[0]["ad"] or (u["urun"] if u else "")
+            marka = marka_bul(u["uretici"] if u else "", ad_, u["urun"] if u else "", satici=u["satici"] if u else "") if telefon else ""
+            ad_ = telefon_adi(ad_, marka) if telefon else (ad_ or "Fotoğraf makinesi")
+            model = " ".join(x for x in ((u["uretici"], u["urun"]) if u else ()) if x)
+            aygitlar.append({"kimlik": tur + "-" + ((u["seri"] or anahtar) if u else re.sub(r"\W+", "-", anahtar)),
+                             "tur": tur, "sinif": "", "ad": ad_, "model": model if model != ad_ else "",
+                             "marka": marka,
+                             "durum": "hazir", "pil": -1, "sarjda": False, "usb": anahtar if u else "", "internet": None,
+                             "konumlar": [{"ad": b["ad"] or ad_, "tur": "medya", "uri": b["uri"], "bagli": b["bagli"],
+                                           "yol": b["yol"], "alt": "" if b["uri"].startswith("mtp://") else "DCIM"} for b in bs]})
+
+        # Takılı ama dosya paylaşmayan Android ("Yalnızca şarj") ya da veri modunda olup gvfs'nin henüz tanımadığı
+        for ad, u in usb.items():
+            if ad in kullanilan_usb or u["satici"] not in ANDROID:
+                continue
+            if sadece_sarj(u):
+                durum = "sadece-sarj"
+            elif veri_modunda(u):
+                durum = "baglaniyor"
+            else:
+                continue
+            marka = marka_bul(u["uretici"], u["urun"], satici=u["satici"])
+            aygitlar.append({"kimlik": "android-" + (u["seri"] or ad), "tur": "android", "sinif": "", "marka": marka,
+                             "ad": telefon_adi(u["urun"], marka), "model": u["uretici"], "durum": durum, "pil": -1,
+                             "sarjda": False, "usb": ad, "internet": None, "konumlar": []})
+
+        # İnternet paylaşımı: arabirim → telefon
+        paylasim = []
+        for a in ag:
+            sahip = next((x for x in aygitlar if x["usb"] == a["usb"]), None)
+            tur = "iphone" if a["surucu"] == "ipheth" else "android"
+            bagli = a["nm"] == "100"
+            k = {"aygit": a["aygit"], "tur": tur, "ad": sahip["ad"] if sahip else ("iPhone" if tur == "iphone" else "Telefon"),
+                 "bagli": bagli, "tasiyici": a["tasiyici"], "nm": a["nm"]}
+            paylasim.append(k)
+            if sahip:
+                sahip["internet"] = k
+        for x in aygitlar:
+            x.pop("usb", None)
+
+        if self.acilis and self.tarandi:
+            self.acilis = False
+            self.gosterilen |= {(a["kimlik"], "hazir") for a in aygitlar if a["durum"] == "hazir"}
+            self.ag_bagli |= {p["aygit"] for p in paylasim if p["bagli"]}
+        self._bildir(aygitlar, paylasim, internet, simdi)
+        self._yaz({"surum": 1, "pid": os.getpid(), "aygitlar": aygitlar, "internet": paylasim})
+        return False
+
+    def _bildir(self, aygitlar, paylasim, internet, simdi):
+        simdiki = {a["kimlik"] for a in aygitlar}
+        for k in list(self.ilk_gorulme):
+            if k not in simdiki:                       # kablo çıktı: bir sonraki takılışta yeniden bildir
+                del self.ilk_gorulme[k]
+                self.gosterilen = {g for g in self.gosterilen if g[0] != k}
+                self.bildirici.kapat(k)
+                self.bildirici.kapat(k + "/ipucu")
+        for a in aygitlar:
+            k = a["kimlik"]
+            ilk = self.ilk_gorulme.setdefault(k, simdi)
+            simge = simge_yolu(a)
+            dosyalar = [("ac", "Dosyalar'da Göster"), ("ice-aktar", "Fotoğrafları İçe Aktar")]
+            olay = a["durum"]
+            if (k, olay) in self.gosterilen:
+                pass
+            elif a["tur"] == "iphone":
+                if olay == "guven-bekliyor":
+                    self.bildirici.goster(k, f"{a['sinif']} bağlandı",
+                                          f"Telefonun kilidini açın ve ekrandaki “Bu Bilgisayara Güven” sorusunda “Güven”e dokunun.",
+                                          simge, kalici=True, baglam=k)
+                elif olay == "kilitli":
+                    self.bildirici.goster(k, f"{a['sinif']} kilitli",
+                                          "Devam etmek için telefonun kilidini açın, sonra “Güven”e dokunun.", simge, kalici=True, baglam=k)
+                elif olay == "reddedildi":
+                    self.bildirici.goster(k, f"{a['sinif']} bu bilgisayara güvenmedi",
+                                          "Yeniden denemek için kabloyu çıkarıp takın ve “Güven”e dokunun.", simge, baglam=k)
+                elif olay == "hazir":
+                    self.bildirici.goster(k, f"{a['ad']} hazır", "Fotoğraflarınız ve dosyalarınız Dosyalar'da.",
+                                          simge, dosyalar, baglam=k)
+                if olay != "baglaniyor":
+                    self.gosterilen.add((k, olay))
+            elif olay == "sadece-sarj":
+                if simdi - ilk > 4:                    # telefon mod değiştirirken bir an "şarj" görünür: biraz bekle
+                    self.bildirici.goster(k, "Telefon yalnızca şarj oluyor",
+                                          "Dosyalara erişmek için telefonunuzdaki USB bildirimine dokunup “Dosya aktarımı”nı seçin.",
+                                          simge, baglam=k)
+                    self.gosterilen.add((k, olay))
+            elif olay == "hazir":
+                if a["tur"] == "kamera":
+                    self.bildirici.goster(k, f"{a['ad']} bağlandı", "Fotoğraf makinesindeki fotoğraflar Dosyalar'da.",
+                                          simge, dosyalar, baglam=k)
+                else:
+                    self.bildirici.goster(k, f"{a['ad']} bağlandı", "Fotoğraflarınız ve dosyalarınız Dosyalar'da.",
+                                          simge, dosyalar, baglam=k)
+                self.gosterilen.add((k, olay))
+
+            # İnternet yoksa ve telefonda paylaşım kapalıysa: bir kez, sade bir ipucu
+            if a["tur"] in ("iphone", "android") and a["durum"] == "hazir" and not internet \
+                    and (k, "internet-ipucu") not in self.gosterilen:
+                hazir_an = a.get("guvenZamani") or ilk
+                net = a.get("internet")
+                if simdi - hazir_an > 12 and not (net and net["bagli"]):
+                    if a["tur"] == "iphone":
+                        govde = "Telefonun internetini kullanmak için iPhone'da Ayarlar → Kişisel Erişim Noktası'nı açın " \
+                                "ve “Başkalarının Katılmasına İzin Ver”i etkinleştirin."
+                    else:
+                        govde = "Telefonun internetini kullanmak için telefonda Ayarlar → Ağ ve internet → " \
+                                "Erişim noktası ve tethering bölümünden “USB tethering”i açın."
+                    self.bildirici.goster(k + "/ipucu", "Bilgisayarınız internete bağlı değil", govde,
+                                          simge, [("ag", "Ağ Ayarları")], baglam=k)
+                    self.gosterilen.add((k, "internet-ipucu"))
+            a.pop("guvenZamani", None)
+
+        simdi_bagli = {p["aygit"] for p in paylasim if p["bagli"]}
+        for p in paylasim:
+            if p["bagli"] and p["aygit"] not in self.ag_bagli:
+                iph = p["tur"] == "iphone"
+                self.bildirici.goster("ag/" + p["aygit"], "iPhone'dan internet kullanılıyor" if iph else "Telefondan internet kullanılıyor",
+                                      f"Bilgisayarınız “{p['ad']}” üzerinden internete bağlandı. Mobil veri kullanılabilir.",
+                                      simge_yolu(next((a for a in aygitlar if a.get("internet") is p), {"tur": p["tur"]})),
+                                      [("ag", "Ağ Ayarları")])
+                for a in aygitlar:
+                    if a.get("internet") is p:
+                        self.bildirici.kapat(a["kimlik"] + "/ipucu")
+        for g in self.ag_bagli - simdi_bagli:
+            self.bildirici.kapat("ag/" + g)
+        self.ag_bagli = simdi_bagli
+
+    def _yaz(self, veri):
+        yazi = json.dumps(veri, ensure_ascii=False, sort_keys=True)
+        if yazi == self.son_yazi:
+            return
+        self.son_yazi = yazi
+        os.makedirs(os.path.dirname(DURUM), exist_ok=True)
+        gecici = DURUM + ".yeni"
+        with open(gecici, "w", encoding="utf-8") as f:
+            f.write(yazi)
+        os.replace(gecici, DURUM)
+
+    def _eylem(self, anahtar, kimlik):
+        if anahtar == "ag":
+            komut = ["angora-ayarlar", "ag"]
+        elif anahtar == "ice-aktar":
+            komut = ["angora-dosyalar", "--ice-aktar", kimlik]
+        elif anahtar in ("ac", "default") and kimlik:
+            komut = ["angora-dosyalar", "--aygit", kimlik]
+        else:
+            return
+        try:
+            subprocess.Popen(komut, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as h:
+            print("angora-telefon: başlatılamadı", komut, h, file=sys.stderr)
+
+
+def tekil_mi():
+    """Oturumda tek kopya: pid dosyası canlı bir angora-telefon'u gösteriyorsa çık."""
+    os.makedirs(os.path.dirname(KILIT), exist_ok=True)
+    try:
+        pid = int(oku(KILIT, "0"))
+        if pid and pid != os.getpid() and "angora-telefon" in oku(f"/proc/{pid}/cmdline").replace("\0", " "):
+            return False
+    except ValueError:
+        pass
+    with open(KILIT, "w") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def main():
+    if not tekil_mi():
+        return 0
+    Izleyici()
+    try:
+        GLib.MainLoop().run()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

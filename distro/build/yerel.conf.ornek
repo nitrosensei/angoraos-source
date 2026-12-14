@@ -1,0 +1,9 @@
+# Yerel derleme/yayın ayarları (ÖRNEK). Bu dosyayı aynı klasöre "yerel.conf" adıyla kopyalayıp doldurun;
+# yerel.conf depoya girmez. Aynı adlı ortam değişkenleri de kullanılabilir.
+# Kullanan betikler: distro/build/yayinla.sh, distro/build/anahtar-yedekle.sh, distro/build/lxc/yayinla.sh
+DERLEME_SUNUCUSU=${DERLEME_SUNUCUSU:-root@derleme-sunucusu}    # derleme kapsayıcısını çalıştıran ana makine (ssh)
+DERLEME_KAPSAYICISI=${DERLEME_KAPSAYICISI:-100}                 # derleme kapsayıcısının numarası
+TEST_SANAL_MAKINESI=${TEST_SANAL_MAKINESI:-101}                 # test sanal makinesinin numarası
+YAYIN_SUNUCUSU=${YAYIN_SUNUCUSU:-root@yayin-sunucusu}          # yayın sunucusu (ssh)
+YAYIN_HESABI=${YAYIN_HESABI:-hesap}                             # yayın sunucusundaki web hesabı (dosya sahibi)
+YAYIN_KOKU=${YAYIN_KOKU:-/home/hesap/public_html}               # yayın sunucusundaki web kökü

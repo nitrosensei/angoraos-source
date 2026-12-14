@@ -1,0 +1,82 @@
+#!/bin/bash
+# Gizli terminal komutları (easter egg): torvalds, terry / templeos / holyc, jarvis.
+# Hepsi bu tek betiğe bağlantı; hangi adla çağrıldığına göre konuşur.
+ad=$(basename "$0")
+[ "$ad" = angora-saygi ] && ad=${1:-torvalds}
+
+k=$'\e[1m'; s=$'\e[0m'; g=$'\e[2m'
+mark=$(. /etc/os-release 2>/dev/null; case "$VERSION_CODENAME" in mark*) echo "${VERSION_CODENAME#mark}";; esac)
+surum=$(. /etc/os-release 2>/dev/null; echo "$VERSION_ID")
+
+case "$ad" in
+torvalds|linus)
+  cat <<EOF
+
+        .--.
+       |o_o |     ${k}25 Ağustos 1991, Helsinki.${s}
+       |:_/ |     21 yaşında bir öğrenci comp.os.minix grubuna
+      //   \\ \\    "sadece bir hobi, büyük ve profesyonel olmayacak"
+     (|     | )   diye bir işletim sistemi duyurdu.
+    /'\\_   _/\`\\
+    \\___)=(___/   O hobi bugün sunucuları, telefonları, uzay araçlarını
+                  ve şu an önündeki bu bilgisayarı çalıştırıyor.
+
+    ${k}"Talk is cheap. Show me the code."${s}  — Linus Torvalds
+
+    ${g}AngoraOS, Linux çekirdeği $(uname -r) üzerinde yükseliyor. Teşekkürler Linus.${s}
+
+EOF
+  ;;
+terry|templeos|holyc)
+  # TempleOS'un 16 renkli VGA paleti
+  serit=""
+  for c in 0 4 2 6 1 5 3 7 8 12 10 14 9 13 11 15; do
+    if [ $c -lt 8 ]; then serit+=$'\e[4'"$c"'m  '; else serit+=$'\e[10'"$((c-8))"'m  '; fi
+  done
+  serit+=$s
+  cat <<EOF
+
+    $serit
+    ${k}Terry A. Davis${s} (1969 – 2018)
+
+    TempleOS'u tek başına yazdı: çekirdeğini, derleyicisini,
+    kendi dili HolyC'yi, editörünü, oyunlarını — hepsini.
+    640×480, 16 renk, yüz bin satıra yakın kod, tek bir insan.
+
+    ${k}"An idiot admires complexity, a genius admires simplicity."${s}
+                                                  — Terry A. Davis
+
+    ${g}AngoraOS'un sadeliğe olan inancının bir parçası ondan geliyor.${s}
+    $serit
+
+EOF
+  ;;
+jarvis)
+  sn=$(cut -d. -f1 /proc/uptime 2>/dev/null); calisma=""
+  if [ -n "$sn" ]; then
+    gun=$((sn/86400)); sa=$((sn%86400/3600)); dk=$((sn%3600/60))
+    [ $gun -gt 0 ] && calisma="$gun gün "
+    [ $sa -gt 0 ] && calisma+="$sa saat "
+    calisma+="$dk dakika"
+  fi
+  pil=""
+  for b in /sys/class/power_supply/BAT*/capacity; do [ -r "$b" ] && pil="%$(cat "$b")"; break; done
+  cat <<EOF
+
+    ${k}Emrinizdeyim efendim.${s} Tüm sistemler çevrimiçi.
+
+      Zırh        : Mark ${mark:-?}  (AngoraOS ${surum:-?})
+      Çekirdek    : $(uname -r)
+      Açık kalma  : ${calisma:-bilinmiyor}
+EOF
+  [ -n "$pil" ] && echo "      Güç         : $pil"
+  cat <<EOF
+
+    ${g}Her sürüm bir öncekinin üzerine kurulan yeni bir zırh: Mark 1, Mark 2…
+    Bir mağarada, bir kutu hurdayla başlayan atölyeye selam. — S.I.${s}
+
+EOF
+  ;;
+*)
+  echo "angora-saygi: torvalds | terry | jarvis" >&2; exit 1 ;;
+esac

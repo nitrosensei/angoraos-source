@@ -1,0 +1,586 @@
+#!/usr/bin/python3
+"""AngoraOS erişilebilirlik oturum hizmeti (org.angoraos.Erisim, oturum veriyolu).
+
+KWin betiği (kwin/betik/erisim.qml) kısayolları buraya iletir; ilk çağrıda D-Bus hizmeti kendiliğinden başlatır,
+ayrıca oturum-ici / ilk-ici açılışta başlatır. Kurulum ekranında, Kurulum Yardımcısı'nda ve masaüstünde aynıdır.
+
+  Degistir(ad)  bir erişilebilirlik ayarını aç/kapat (Süper+Alt+S ve Ctrl+Alt+Z → "sesli_anlatim")
+  Oku()         seçili metni sesli okur; okurken yeniden basılırsa susar (Alt+Esc)
+  Menu()        Erişilebilirlik Kısayolları paneli (Süper+Alt+F5; kabuk gösterir)
+  Ipucu()       kurulum ekranı: "Sesli Anlatım'ı açmak için…" (bir kez söylenir)
+  Soyle(metin), Sustur(), Yenile()
+
+Ayrıca: Sesli Anlatım açıkken Orca'yı çalıştırır, yazılan harf/sözcükleri seslendirir (evdev; parola alanında
+"yıldız"), tek kanal ses ve sol/sağ dengeyi korur, Canlı Altyazı'yı (cihaz üzerinde whisper) yürütür.
+
+Komut satırı: angora-erisim [hizmet | degistir AD | oku | menu | ipucu | soyle METİN | sustur | uygula]"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+_YEREL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if os.path.isdir(os.path.join(_YEREL, "angora")):       # kaynak ağacından çalıştırma
+    sys.path.insert(0, _YEREL)
+
+from angora import erisim                                # noqa: E402
+from angora.araclar import ayar_oku, ayar_yaz, AYAR_DOSYASI   # noqa: E402
+
+AD = "org.angoraos.Erisim"
+YOL = "/Erisim"
+
+ACIK_KAPALI = {
+    "sesli_anlatim": "Sesli Anlatım", "buyutec": "Büyüteç", "renk_ters": "Renkleri ters çevir",
+    "yuksek_karsitlik": "Yüksek karşıtlık", "saydamlik_azalt": "Saydamlığı azalt", "hareket_azalt": "Hareketi azalt",
+    "gorsel_uyari": "Görsel uyarılar", "mono_ses": "Tek kanal ses", "yapiskan_tuslar": "Yapışkan tuşlar",
+    "yavas_tuslar": "Yavaş tuşlar", "sicrama_tuslari": "Sıçrama tuşları", "fare_tuslari": "Fare tuşları",
+    "canli_altyazi": "Canlı Altyazı", "odak_vurgu": "Odak vurgusu",
+}
+IPUCU = [("tr", "Sesli Anlatımı açmak için Windows tuşu, Alt ve S tuşlarına birlikte basın."),
+         ("en", "To turn on the screen reader, press the Windows key, Alt and S together.")]
+
+
+def dil_kodu():
+    d = (os.environ.get("LANG") or "tr").split("_")[0].split(".")[0].lower()
+    return d if re.fullmatch(r"[a-z]{2,3}", d) else "tr"
+
+
+# ── Konuşma (speech-dispatcher; yoksa espeak-ng) ─────────────────
+class Ses:
+    def __init__(self):
+        self._c = None
+        self._kilit = threading.Lock()
+
+    def _istemci(self):
+        if self._c is None:
+            try:
+                import speechd
+                self._c = speechd.SSIPClient("angora-erisim")
+                self._c.set_output_module("espeak-ng")
+            except Exception:  # noqa: BLE001 — speech-dispatcher yok ya da başlamadı
+                self._c = False
+        return self._c or None
+
+    def soyle(self, metin, dil=None, kes=True, dogal=False):
+        """dogal=True: uzun okuma (seçili metin, ipucu) doğal Türkçe sesle (Piper); tuş/sözcük yankısı ve kısa
+        bildirimler anında tepki için espeak-ng ile."""
+        if not metin:
+            return
+        a = erisim.ayarlar()
+        hiz = max(-100, min(100, (int(a.get("sesli_hiz") or 50) - 50) * 2))
+        dogal = dogal and erisim.dogal_ses_var() and (dil or dil_kodu()) == "tr"
+        with self._kilit:
+            c = self._istemci()
+            if c:
+                try:
+                    if kes:
+                        c.cancel()
+                    c.set_output_module("angora-piper" if dogal else "espeak-ng")
+                    c.set_language(dil or dil_kodu())
+                    c.set_rate(hiz)
+                    if speechd_noktalama() is not None:
+                        c.set_punctuation(speechd_noktalama())
+                    c.speak(metin)
+                    return
+                except Exception:  # noqa: BLE001
+                    self._c = None
+        if shutil.which("spd-say"):
+            komut = ["spd-say", "-l", dil or dil_kodu(), "-r", str(hiz)]
+            if kes:
+                komut.append("-C")
+            erisim.arka_baslat(komut + ["--", metin])
+        elif shutil.which("espeak-ng"):
+            erisim.arka_baslat(["espeak-ng", "-v", dil or dil_kodu(), "-s", str(150 + hiz), metin])
+
+    def sustur(self):
+        with self._kilit:
+            c = self._istemci()
+            if c:
+                try:
+                    c.cancel()
+                    return
+                except Exception:  # noqa: BLE001
+                    self._c = None
+        if shutil.which("spd-say"):
+            erisim.calis(["spd-say", "-C"])
+
+
+def speechd_noktalama():
+    try:
+        import speechd
+        return speechd.PunctuationMode.SOME
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ── Yazarken geri bildirim (evdev) ───────────────────────────────
+SOZCUK_SONU = {"KEY_SPACE", "KEY_ENTER", "KEY_KPENTER", "KEY_TAB"}
+OZEL = {"KEY_SPACE": "boşluk", "KEY_ENTER": "satır sonu", "KEY_KPENTER": "satır sonu", "KEY_BACKSPACE": "sil",
+        "KEY_TAB": "sekme", "KEY_DELETE": "sil", "KEY_ESC": "çıkış"}
+OZEL_EN = {"KEY_SPACE": "space", "KEY_ENTER": "enter", "KEY_KPENTER": "enter", "KEY_BACKSPACE": "backspace",
+           "KEY_TAB": "tab", "KEY_DELETE": "delete", "KEY_ESC": "escape"}
+_US = {**{f"KEY_{c}": c.lower() for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}, **{f"KEY_{d}": d for d in "0123456789"},
+       **{f"KEY_KP{d}": d for d in "0123456789"},
+       "KEY_MINUS": "-", "KEY_EQUAL": "=", "KEY_LEFTBRACE": "[", "KEY_RIGHTBRACE": "]", "KEY_SEMICOLON": ";",
+       "KEY_APOSTROPHE": "'", "KEY_GRAVE": "`", "KEY_BACKSLASH": "\\", "KEY_COMMA": ",", "KEY_DOT": ".", "KEY_SLASH": "/"}
+_TRQ = {**_US, "KEY_I": "ı", "KEY_APOSTROPHE": "i", "KEY_SEMICOLON": "ş", "KEY_LEFTBRACE": "ğ", "KEY_RIGHTBRACE": "ü",
+        "KEY_COMMA": "ö", "KEY_DOT": "ç", "KEY_SLASH": ".", "KEY_BACKSLASH": ",", "KEY_MINUS": "*", "KEY_EQUAL": "-",
+        "KEY_GRAVE": "\""}
+_TRF = {**_US}
+for _s, _h in zip(["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "LEFTBRACE", "RIGHTBRACE",
+                   "A", "S", "D", "F", "G", "H", "J", "K", "L", "SEMICOLON", "APOSTROPHE", "BACKSLASH",
+                   "Z", "X", "C", "V", "B", "N", "M", "COMMA", "DOT", "SLASH"],
+                  "fgğıodrnhpqwuieaütkmlyşxjövcçzsb.,"):
+    _TRF["KEY_" + _s] = _h
+
+
+def klavye_haritasi():
+    duzen = ""
+    try:
+        m = re.search(r"^LayoutList=([^\n]*)", open(os.path.expanduser("~/.config/kxkbrc"), encoding="utf-8").read(), re.M)
+        duzen = m.group(1).split(",")[0] if m else ""
+    except OSError:
+        pass
+    if not duzen:
+        try:
+            k = open("/etc/default/keyboard", encoding="utf-8").read()
+            d = re.search(r'^XKBLAYOUT="?([^"\n,]*)', k, re.M)
+            c = re.search(r'^XKBVARIANT="?([^"\n,]*)', k, re.M)
+            duzen = (d.group(1) if d else "") + (f"({c.group(1)})" if c and c.group(1) else "")
+        except OSError:
+            pass
+    if duzen.startswith("tr(f"):
+        return _TRF
+    if duzen.startswith("tr"):
+        return _TRQ
+    return _US
+
+
+class Yazim(threading.Thread):
+    """Klavyedeki basışları okur (yalnız okuma, aygıt kilitlenmez; kullanıcının 'input' grubunda olması gerekir)."""
+
+    def __init__(self, hizmet):
+        super().__init__(daemon=True)
+        self.h = hizmet
+        self.dur = False
+        self.sozcuk = ""
+
+    def run(self):
+        try:
+            import select
+            import evdev
+            from evdev import ecodes as e
+        except ImportError:
+            return
+        aygitlar = {}
+        for yol in evdev.list_devices():
+            try:
+                a = evdev.InputDevice(yol)
+                tuslar = a.capabilities().get(e.EV_KEY, [])
+            except OSError:
+                continue
+            if e.KEY_A in tuslar and e.KEY_SPACE in tuslar:
+                aygitlar[a.fd] = a
+            else:
+                a.close()
+        if not aygitlar:
+            return
+        harita = klavye_haritasi()
+        degistirici = set()
+        while not self.dur:
+            try:
+                hazir, _, _ = select.select(list(aygitlar), [], [], 0.5)
+            except (OSError, ValueError):
+                break
+            for fd in hazir:
+                try:
+                    olaylar = list(aygitlar[fd].read())
+                except OSError:
+                    aygitlar.pop(fd, None)
+                    continue
+                for o in olaylar:
+                    if o.type != e.EV_KEY:
+                        continue
+                    ad = e.KEY.get(o.code)
+                    ad = ad[0] if isinstance(ad, list) else ad
+                    if not ad:
+                        continue
+                    if ad in ("KEY_LEFTCTRL", "KEY_RIGHTCTRL", "KEY_LEFTALT", "KEY_RIGHTALT", "KEY_LEFTMETA", "KEY_RIGHTMETA"):
+                        (degistirici.add if o.value else degistirici.discard)(ad)
+                        continue
+                    if o.value != 1 or degistirici and ad != "KEY_RIGHTALT":
+                        continue                     # yalnız basış; kısayollar (Ctrl/Alt/Süper ile) okunmaz
+                    self.tus(ad, harita)
+            if not aygitlar:
+                break
+
+    def tus(self, ad, harita):
+        kip = int(self.h.a.get("yazarken_konus") or 0)
+        if kip == 0:
+            return
+        tr = dil_kodu() == "tr"
+        if self.h.parola_alani:
+            if ad in harita:
+                self.h.ses.soyle("yıldız" if tr else "star", kes=True)
+            return
+        harf = harita.get(ad)
+        if harf is not None:
+            if kip in (1, 3):
+                self.h.ses.soyle(harf, kes=True)
+            if harf.isalnum():
+                self.sozcuk += harf
+                return
+        if ad in SOZCUK_SONU or (harf is not None and not harf.isalnum()):
+            if kip in (2, 3) and self.sozcuk:
+                self.h.ses.soyle(self.sozcuk, kes=kip == 2)
+            self.sozcuk = ""
+            if kip == 1 and ad in SOZCUK_SONU:
+                self.h.ses.soyle((OZEL if tr else OZEL_EN)[ad], kes=True)
+            return
+        if ad == "KEY_BACKSPACE":
+            self.sozcuk = self.sozcuk[:-1]
+            if kip in (1, 3):
+                self.h.ses.soyle(OZEL["KEY_BACKSPACE"] if tr else OZEL_EN["KEY_BACKSPACE"], kes=True)
+
+
+# ── Canlı Altyazı (cihaz üzerinde whisper) ───────────────────────
+class CanliAltyazi(threading.Thread):
+    """Ses kesintisiz alınır (parec), model bir kez yüklenir (whisper-server, large-v3-turbo). Her PARCA saniyede
+    biriken ses, son saniyedeki en sessiz andan kesilip çevrilir (sözcük ortadan bölünmesin); çeviri uzun sürerse
+    sonraki parça kendiliğinden büyür, ses kaybolmaz."""
+    PARCA = 3.0          # saniye
+    EN_UZUN = 20.0       # makine yetişemezse en eski ses atılır (gecikme büyümesin)
+    ORAN = 16000         # Hz, 16 bit tek kanal
+
+    def __init__(self, kaynak):
+        super().__init__(daemon=True)
+        self.kaynak = kaynak
+        self.dur = False
+        self.tampon = bytearray()
+        self.kilit = threading.Lock()
+        self.p = None
+
+    def _dinle(self):
+        komut = ["parec", "--format=s16le", f"--rate={self.ORAN}", "--channels=1", "--latency-msec=100"]
+        if self.kaynak == "sistem":
+            komut.append("--device=@DEFAULT_MONITOR@")
+        try:
+            self.p = subprocess.Popen(komut, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return
+        while not self.dur:
+            v = self.p.stdout.read1(6400) if hasattr(self.p.stdout, "read1") else self.p.stdout.read(6400)
+            if not v:
+                break
+            with self.kilit:
+                self.tampon += v
+                fazla = len(self.tampon) - int(self.EN_UZUN * self.ORAN * 2)
+                if fazla > 0:
+                    del self.tampon[:fazla + (fazla & 1)]
+
+    @staticmethod
+    def _guc(b):
+        import array
+        a = array.array("h", bytes(b[: len(b) & ~1]))
+        return (sum(x * x for x in a[::4]) / max(1, len(a) // 4)) ** 0.5 if a else 0.0
+
+    def _parca_al(self):
+        with self.kilit:
+            b = bytes(self.tampon)
+            # Son 1 saniyede en sessiz 100 ms'lik pencereden kes; kalanı sonraki parçaya
+            pencere = self.ORAN // 10 * 2
+            kes = len(b)
+            if len(b) > self.ORAN * 2 * 2:
+                en, en_g = kes, None
+                for bas in range(len(b) - self.ORAN * 2, len(b) - pencere + 1, pencere // 2):
+                    g = self._guc(b[bas:bas + pencere])
+                    if en_g is None or g < en_g:
+                        en, en_g = bas + pencere // 2, g
+                kes = en & ~1
+            del self.tampon[:kes]
+        return b[:kes]
+
+    def run(self):
+        import wave
+        dizin = tempfile.mkdtemp(prefix="angora-altyazi-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+        yol = os.path.join(dizin, "parca.wav")
+        sunucu = erisim.dikte.Sunucu(dil_kodu())
+        erisim.kabuga("altyazi:" + ("Canlı Altyazı hazırlanıyor…" if dil_kodu() == "tr" else "Preparing Live Captions…"))
+        if not sunucu.baslat():
+            erisim.kabuga("altyazi-kapat")
+            shutil.rmtree(dizin, ignore_errors=True)
+            return
+        threading.Thread(target=self._dinle, daemon=True).start()
+        while not self.dur:
+            bitis = time.monotonic() + self.PARCA
+            while time.monotonic() < bitis and not self.dur:
+                time.sleep(0.1)
+            if self.dur:
+                break
+            ses = self._parca_al()
+            if len(ses) < self.ORAN or self._guc(ses) < 60:      # < 1 sn ya da sessizlik: çevirmeye gerek yok
+                continue
+            with wave.open(yol, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(self.ORAN)
+                w.writeframes(ses)
+            metin = sunucu.cevir(yol)
+            if metin and not self.dur:
+                erisim.kabuga("altyazi:" + metin[:400])
+        if self.p and self.p.poll() is None:
+            self.p.terminate()
+        sunucu.durdur()
+        erisim.kabuga("altyazi-kapat")
+        shutil.rmtree(dizin, ignore_errors=True)
+
+
+# ── D-Bus hizmeti ────────────────────────────────────────────────
+def hizmet():
+    import dbus
+    import dbus.bus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib, Gio
+
+    DBusGMainLoop(set_as_default=True)
+    bag = dbus.SessionBus()
+    if bag.request_name(AD, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) not in (dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER,
+                                                                      dbus.bus.REQUEST_NAME_REPLY_ALREADY_OWNER):
+        return 0
+
+    class Hizmet(dbus.service.Object):
+        def __init__(self):
+            super().__init__(bag, YOL)
+            self.ses = Ses()
+            self.parola_alani = False
+            self.yazim = None
+            self.altyazi = None
+            self.ipucu_soylendi = False
+            self.okuyor_bitis = 0.0
+            self.a = erisim.ayarlar()
+            threading.Thread(target=self._ilk, daemon=True).start()
+            self._izle()
+            self._atspi()
+            GLib.timeout_add_seconds(5, self._ses_bakimi)
+
+        def _ilk(self):
+            try:
+                erisim.hepsini_uygula()
+            except Exception as e:  # noqa: BLE001
+                print("angora-erisim: uygulanamadı", repr(e), flush=True)
+            # Sesli Anlatım kullananlarda doğal ses önceden yüklensin: ilk "seçili metni oku" beklemesin
+            if self.a.get("sesli_anlatim") is True and erisim.dogal_ses_var():
+                erisim.arka_baslat(["/usr/lib/angora/angora-piper", "hizmet"])
+            GLib.idle_add(lambda: (self.esitle(), False)[1])
+
+        # Ayar dosyası değişince (Ayarlar, kurulum, hızlı menü) çalışan parçaları eşitle
+        def _izle(self):
+            d = Gio.File.new_for_path(os.path.dirname(AYAR_DOSYASI))
+            try:
+                os.makedirs(os.path.dirname(AYAR_DOSYASI), exist_ok=True)
+                self._izci = d.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+                self._izci.connect("changed", lambda *_: self._gecikmeli())
+            except GLib.Error:
+                self._izci = None
+            self._zaman = 0
+
+        def _gecikmeli(self):
+            if self._zaman:
+                GLib.source_remove(self._zaman)
+            self._zaman = GLib.timeout_add(300, self._degisti)
+
+        def _degisti(self):
+            self._zaman = 0
+            self.esitle()
+            return False
+
+        def _atspi(self):
+            """Odaktaki öğe parola alanı mı? (yazarken geri bildirim harfleri söylemesin)"""
+            try:
+                import gi
+                gi.require_version("Atspi", "2.0")
+                from gi.repository import Atspi
+
+                def odak(ev):
+                    try:
+                        if ev.detail1:
+                            self.parola_alani = ev.source.get_role() == Atspi.Role.PASSWORD_TEXT
+                    except Exception:  # noqa: BLE001
+                        pass
+                self._dinleyici = Atspi.EventListener.new(odak)
+                self._dinleyici.register("object:state-changed:focused")
+            except Exception:  # noqa: BLE001 — AT-SPI yoksa parola alanı bilinmez (geri bildirim yine çalışır)
+                self._dinleyici = None
+
+        def esitle(self):
+            eski, self.a = self.a, erisim.ayarlar()
+            a = self.a
+            # Sesli Anlatım (Orca)
+            if a.get("sesli_anlatim") is True:
+                if not erisim.orca_calisiyor():
+                    erisim.orca_baslat()
+                elif any(eski.get(k) != a.get(k) for k in ("sesli_hiz",)):
+                    erisim.orca_ayarlari_yaz()
+            elif erisim.orca_calisiyor():
+                erisim.orca_durdur()
+            # Yazarken geri bildirim: Sesli Anlatım açıkken
+            yaz = a.get("sesli_anlatim") is True and int(a.get("yazarken_konus") or 0) > 0
+            if yaz and not (self.yazim and self.yazim.is_alive()):
+                self.yazim = Yazim(self)
+                self.yazim.start()
+            elif not yaz and self.yazim:
+                self.yazim.dur = True
+                self.yazim = None
+            # Canlı Altyazı
+            ca = a.get("canli_altyazi") is True and erisim.canli_altyazi_var()
+            kaynak = a.get("canli_altyazi_kaynak") or "sistem"
+            if self.altyazi and (not ca or self.altyazi.kaynak != kaynak):
+                self.altyazi.dur = True
+                self.altyazi = None
+            if ca and not self.altyazi:
+                self.altyazi = CanliAltyazi(kaynak)
+                self.altyazi.start()
+            return False
+
+        def _ses_bakimi(self):
+            a = self.a
+            if a.get("mono_ses") is True or float(a.get("ses_denge") or 0) != 0:
+                threading.Thread(target=lambda: (erisim.mono_uygula(a.get("mono_ses") is True),
+                                                 erisim.denge_uygula(a.get("ses_denge") or 0)), daemon=True).start()
+            return True
+
+        # ── D-Bus yöntemleri ──
+        @dbus.service.method(AD, in_signature="", out_signature="")
+        def Yenile(self):
+            self.esitle()
+
+        @dbus.service.method(AD, in_signature="s", out_signature="b")
+        def Degistir(self, ad):
+            ad = str(ad)
+            if ad not in ACIK_KAPALI:
+                return False
+            if ad == "sesli_anlatim" and not erisim.ekran_okuyucu_var():
+                self.ses.soyle("Sesli Anlatım bu sistemde kurulu değil." if dil_kodu() == "tr" else "Screen reader is not installed.")
+                return False
+            if ad == "canli_altyazi" and not erisim.canli_altyazi_var():
+                return False
+            ayar = ayar_oku()
+            yeni = not (ayar.get(ad) is True)
+            ayar[ad] = yeni
+            ayar_yaz(ayar)
+            tr = dil_kodu() == "tr"
+            ileti = f"{ACIK_KAPALI[ad]} {'açık' if yeni else 'kapalı'}" if tr else \
+                f"{ad.replace('_', ' ')} {'on' if yeni else 'off'}"
+            if ad == "sesli_anlatim" and yeni:
+                ileti = ("Sesli Anlatım açık. Kapatmak için aynı tuşlara yeniden basın." if tr else
+                         "Screen reader on. Press the same keys again to turn it off.")
+            self.ses.soyle(ileti)
+            erisim.kabuga(f"erisim-durum:{ad}:{1 if yeni else 0}")
+            f = erisim.UYGULAYICILAR.get(ad) or erisim.EK_UYGULAYICILAR.get(ad)
+            if f and f is not erisim._giris_ve_hizmet:
+                threading.Thread(target=f, daemon=True).start()
+            if ad == "sesli_anlatim":
+                threading.Thread(target=erisim.giris_esitle, daemon=True).start()
+                # Orca konuşmaya başlamadan önce bizim iletimiz duyulsun
+                GLib.timeout_add(1400 if yeni else 0, lambda: (self.esitle(), False)[1])
+            else:
+                GLib.idle_add(lambda: (self.esitle(), False)[1])
+            return yeni
+
+        @dbus.service.method(AD, in_signature="", out_signature="")
+        def Oku(self):
+            if not (self.a.get("secili_oku") is not False):
+                return
+            if time.monotonic() < self.okuyor_bitis:
+                self.okuyor_bitis = 0
+                self.ses.sustur()
+                return
+            metin = ""
+            for komut in (["wl-paste", "--primary", "--no-newline"], ["wl-paste", "--no-newline"]):
+                k, c = erisim.calis(komut + ["--type", "text/plain;charset=utf-8"], zaman=2)
+                if k != 0:
+                    k, c = erisim.calis(komut, zaman=2)
+                if k == 0 and c.strip():
+                    metin = c.strip()
+                    break
+            if not metin:
+                self.ses.soyle("Okunacak seçili metin yok." if dil_kodu() == "tr" else "No text selected.")
+                return
+            metin = metin[:6000]
+            self.okuyor_bitis = time.monotonic() + max(3, len(metin) / 12)
+            self.ses.soyle(metin, dogal=True)          # uzun okuma: doğal Türkçe ses (Piper)
+
+        @dbus.service.method(AD, in_signature="", out_signature="")
+        def Menu(self):
+            erisim.kabuga("erisim-menu")
+
+        @dbus.service.method(AD, in_signature="b", out_signature="")
+        def Ipucu(self, zorla):
+            if self.ipucu_soylendi and not zorla:
+                return
+            if self.a.get("sesli_anlatim") is True:
+                return
+            self.ipucu_soylendi = True
+            for i, (dil, metin) in enumerate(IPUCU):
+                self.ses.soyle(metin, dil=dil, kes=i == 0, dogal=True)
+
+        @dbus.service.method(AD, in_signature="s", out_signature="")
+        def Soyle(self, metin):
+            self.ses.soyle(str(metin))
+
+        @dbus.service.method(AD, in_signature="", out_signature="")
+        def Sustur(self):
+            self.okuyor_bitis = 0
+            self.ses.sustur()
+
+        @dbus.service.method(AD, in_signature="", out_signature="b")
+        def SesliAnlatimAcik(self):
+            return erisim.orca_calisiyor()
+
+    Hizmet()
+    GLib.MainLoop().run()
+    return 0
+
+
+def cagir(yontem, *arg):
+    import dbus
+    try:
+        nesne = dbus.SessionBus().get_object(AD, YOL)
+        return getattr(nesne, yontem)(*arg, dbus_interface=AD, timeout=10)
+    except dbus.DBusException as e:
+        print("angora-erisim:", e.get_dbus_message(), file=sys.stderr)
+        return None
+
+
+def main():
+    arg = sys.argv[1:]
+    if not arg or arg[0] == "hizmet":
+        return hizmet()
+    k = arg[0]
+    if k == "degistir" and len(arg) > 1:
+        cagir("Degistir", arg[1])
+    elif k == "oku":
+        cagir("Oku")
+    elif k == "menu":
+        cagir("Menu")
+    elif k == "ipucu":
+        cagir("Ipucu", "--zorla" in arg)
+    elif k == "soyle" and len(arg) > 1:
+        cagir("Soyle", " ".join(arg[1:]))
+    elif k == "sustur":
+        cagir("Sustur")
+    elif k == "uygula":
+        erisim.hepsini_uygula()
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

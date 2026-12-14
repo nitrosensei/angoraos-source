@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  rm -f /etc/systemd/system/sockets.target.wants/angora-drop-radyo.socket
+  [ -d /run/systemd/system ] && systemctl daemon-reload || true
+fi
+exit 0

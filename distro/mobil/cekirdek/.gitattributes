@@ -1,0 +1,2 @@
+# Yamalar bayt bayt korunmalı (CRLF/latin-1 içerik satırları git am için gerekli)
+yamalar/** -text

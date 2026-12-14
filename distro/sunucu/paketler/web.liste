@@ -1,0 +1,6 @@
+# İsteğe bağlı web yönetimi (Server'da kurulumda sorulur; Hypervisor'da hep açık). Cockpit, LGPL-2.1+.
+cockpit-ws
+cockpit-system
+cockpit-bridge
+cockpit-storaged
+cockpit-packagekit

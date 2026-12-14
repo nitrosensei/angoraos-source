@@ -1,0 +1,13 @@
+{
+  "id": "gun-dogumu",
+  "ad": "Gün Doğumu ve Batımı",
+  "aciklama": "Sıradaki gün doğumu ya da batımı, güneşin gökteki yolu ve gün uzunluğu.",
+  "kategori": "Hava",
+  "simge": "F059C",
+  "renk": "#FF9F0A",
+  "sira": 26,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Konum" }
+  ]
+}

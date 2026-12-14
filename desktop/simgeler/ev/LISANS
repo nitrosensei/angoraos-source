@@ -1,0 +1,12 @@
+home-assistant.svg, home-assistant-beyaz.svg
+  Kaynak: https://github.com/home-assistant/frontend — public/static/icons/mask-icon.svg
+  Lisans: Apache License 2.0 (Home Assistant frontend deposu). Yalnız dolgu rengi değiştirildi.
+  "Home Assistant" adı ve logosu Open Home Foundation'ın markasıdır; burada yalnızca uygulamanın
+  Home Assistant ile çalıştığını göstermek için kullanılır.
+
+mdi-adlar.json
+  Kaynak: Material Design Icons 7.4.47 (https://github.com/Templarian/MaterialDesign-Webfont),
+  ad → kod noktası tablosu. Lisans: Apache License 2.0 / SIL OFL 1.1.
+
+Tümleştirme (marka) simgeleri ISO'ya girmez; çalışma anında kullanıcının kendi Home Assistant'ından
+(/api/brands), o yoksa brands.home-assistant.io'dan indirilip ~/.cache/angora/ev/markalar altında saklanır.

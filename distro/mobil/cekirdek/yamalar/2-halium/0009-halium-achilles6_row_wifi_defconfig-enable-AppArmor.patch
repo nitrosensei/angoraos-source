@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <nekit1000@gmail.com>
+Date: Sat, 20 Mar 2021 23:10:25 +0200
+Subject: [PATCH 09/12] (halium) achilles6_row_wifi_defconfig: enable AppArmor
+
+---
+ arch/arm64/configs/achilles6_row_wifi_defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/configs/achilles6_row_wifi_defconfig b/arch/arm64/configs/achilles6_row_wifi_defconfig
+index b78fc357ec..7cede6c4dd 100644
+--- a/arch/arm64/configs/achilles6_row_wifi_defconfig
++++ b/arch/arm64/configs/achilles6_row_wifi_defconfig
+@@ -452,7 +452,9 @@ CONFIG_FAULT_INJECTION=y
+ CONFIG_ENABLE_DEFAULT_TRACERS=y
+ CONFIG_MTK_SCHED_TRACERS=y
+ CONFIG_SECURITY_SELINUX_BOOTPARAM=y
++CONFIG_SECURITY_APPARMOR=y
+ CONFIG_HIE=y
++CONFIG_DEFAULT_SECURITY_APPARMOR=y
+ CONFIG_CRYPTO_XCBC=y
+ CONFIG_CRYPTO_TWOFISH=y
+ # CONFIG_CRYPTO_HW is not set

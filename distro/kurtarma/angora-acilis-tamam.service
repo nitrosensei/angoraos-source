@@ -1,0 +1,11 @@
+[Unit]
+Description=AngoraOS açılışı tamamlandı (açılış menüsü bir dahaki sefere gizli kalır)
+After=multi-user.target graphical.target
+ConditionPathExists=/boot/grub/grubenv
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/grub-editenv /boot/grub/grubenv unset angora_acilis
+
+[Install]
+WantedBy=graphical.target

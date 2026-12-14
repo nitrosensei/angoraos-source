@@ -1,0 +1,22 @@
+{
+  "id": "doviz",
+  "ad": "Döviz ve Altın",
+  "aciklama": "TCMB döviz satış kurları ve serbest piyasa altın fiyatları, günlük değişimiyle.",
+  "kategori": "Finans",
+  "simge": "F01B2",
+  "renk": "#30D158",
+  "sira": 400,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "kurlar", "tur": "coklu", "baslik": "Gösterilecekler", "varsayilan": ["USD", "EUR", "gram-altin", "GBP", "ceyrek-altin", "CHF", "cumhuriyet-altini", "ons"],
+      "secenekler": [
+        { "deger": "USD", "yazi": "Dolar" }, { "deger": "EUR", "yazi": "Euro" }, { "deger": "GBP", "yazi": "Sterlin" },
+        { "deger": "CHF", "yazi": "İsviçre Frangı" }, { "deger": "JPY", "yazi": "Japon Yeni" }, { "deger": "SAR", "yazi": "Riyal" },
+        { "deger": "AUD", "yazi": "Avustralya Doları" }, { "deger": "CAD", "yazi": "Kanada Doları" }, { "deger": "RUB", "yazi": "Ruble" },
+        { "deger": "CNY", "yazi": "Yuan" }, { "deger": "AED", "yazi": "Dirhem" }, { "deger": "AZN", "yazi": "Manat" },
+        { "deger": "gram-altin", "yazi": "Gram Altın" }, { "deger": "ceyrek-altin", "yazi": "Çeyrek Altın" },
+        { "deger": "yarim-altin", "yazi": "Yarım Altın" }, { "deger": "tam-altin", "yazi": "Tam Altın" },
+        { "deger": "cumhuriyet-altini", "yazi": "Cumhuriyet Altını" }, { "deger": "ons", "yazi": "Ons Altın" },
+        { "deger": "22-ayar-bilezik", "yazi": "22 Ayar Bilezik" }, { "deger": "gumus", "yazi": "Gram Gümüş" } ] }
+  ]
+}

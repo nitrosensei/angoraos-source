@@ -1,0 +1,48 @@
+# AngoraOS Mobile oturumu: phoc (wlroots + hwcomposer, Droidian) + Angora Kabuk.
+# Phosh'un phosh.service'inden ve Droidian'ın phosh-config-hwcomposer eklerinden uyarlandı: giriş ekranı (SDDM)
+# yok, açılışta doğrudan "angora" kullanıcısıyla tty7'de açılır; kilit ekranını kabuk gösterir.
+[Unit]
+Description=AngoraOS Mobile oturumu
+Conflicts=getty@tty1.service
+# plymouth-quit-wait beklenmez (açılışın geri kalanını ~4 sn bekliyordu): oturum hwcomposer kalkar kalkmaz başlar.
+# Plymouth --retain-splash ile kapanır: son karesi (sakin logo) phoc ekranı devralana dek ekranda kalır, siyah boşluk
+# olmaz. Aynı kare mobil-ici'nin açılış perdesinde ve kilit ekranının açılış girişinde sürer (iOS gibi tek logo).
+After=getty@tty1.service rc-local.service systemd-user-sessions.service
+Wants=dbus.socket
+After=dbus.socket
+After=session-c1.scope
+Before=graphical.target
+# Ekran Android'in hwcomposer hizmetinden gelir: o kalkmadan oturum başlamaz, o düşerse oturum da düşer
+After=lxc@android.service
+BindsTo=android-service@hwcomposer.service
+Requires=android-service@hwcomposer.service
+After=android-service@hwcomposer.service
+OnFailure=getty@tty1.service
+ConditionPathExists=/dev/tty0
+
+[Service]
+Environment=LANG=tr_TR.UTF-8
+Environment=XDG_CURRENT_DESKTOP=Angora:GNOME
+Environment=XDG_SESSION_DESKTOP=angora
+Environment=XDG_SESSION_TYPE=wayland
+ExecStartPre=-+/usr/bin/plymouth quit --retain-splash
+ExecStart=/usr/lib/angora/mobil-oturum
+ExecStartPost=+chvt 7
+TimeoutStartSec=30
+User=angora
+PAMName=login
+WorkingDirectory=~
+Restart=always
+RestartSec=5s
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
+
+[Install]
+WantedBy=graphical.target

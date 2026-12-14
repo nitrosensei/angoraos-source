@@ -1,0 +1,333 @@
+#!/usr/bin/python3
+"""AngoraOS çekirdek paniği ve kabuk çökmesi sonrası.
+
+Panik anında çekirdek kendi ekranını çizer (distro/kernel/yamalar/0001-drm-panic-angora-ekrani.patch), son
+günlük satırlarını UEFI değişkenlerine (pstore) yazar ve 10 saniye sonra yeniden başlar. Sonraki açılışta
+systemd-pstore kaydı /var/lib/systemd/pstore altına taşır; buradan sonrası bu betikte:
+
+  angora-panik sistem   Açılışta (kök, angora-panik.service): panik ekranının dilini sistem diline ayarlar;
+                        yeni panik kaydını sade bir özete çevirir → /var/lib/angora-panik/son.json (kişisel
+                        bilgiler temizlenmiş). Analiz ve İyileştirmeler AÇIKSA özet sistem günlüğüne
+                        'angora-cekirdek' olarak yazılır, angora-tani kuyruğa alır; kapalıysa hiçbir şey yazılmaz
+                        ve hiçbir şey gönderilmez.
+  angora-panik bildir   Oturum açılınca (kullanıcı, oturum-ici): görülmemiş bir panik kaydı varsa
+                        "Bilgisayarınız bir sorun nedeniyle yeniden başlatıldı." penceresi [Ayrıntılar] [Tamam].
+  angora-panik kabuk    Masaüstü (Angora Kabuk) kısa sürede art arda çökünce (oturum-ici): sade uyarı penceresi.
+  angora-panik dil      Yalnız panik ekranının dilini ayarlar (dil değişince Ayarlar çağırabilir).
+  angora-panik ornek    Pencereyi örnek bir kayıtla gösterir (deneme)."""
+import datetime
+import glob
+import hashlib
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+PSTORE_ARSIV = "/var/lib/systemd/pstore"
+DIZIN = "/var/lib/angora-panik"
+SON = os.path.join(DIZIN, "son.json")
+ISLENEN = os.path.join(DIZIN, "islenen.json")
+TANI_AYAR = "/etc/angora/tani.json"
+GUNLUK = "/run/systemd/journal/socket"
+DRM_DIL = "/sys/module/drm/parameters/panic_lang"
+EN_ESKI = 7 * 86400        # bundan eski kayıt için pencere açılmaz (ör. sonradan kurulan sistemde eski kayıt)
+
+
+# ── Ortak ─────────────────────────────────────────────────────────────────
+def sistem_dili():
+    try:
+        m = re.search(r'^LANG="?([a-z]{2,3})', open("/etc/default/locale", encoding="utf-8").read(), re.M)
+        return m.group(1) if m else "tr"
+    except OSError:
+        return "tr"
+
+
+def fnv1a(metin):
+    """Panik ekranındaki "Hata kodu" ile aynı özet (çekirdek: draw_panic_screen_angora)."""
+    h = 0x811C9DC5
+    for b in metin.encode("utf-8", "replace"):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return f"{h:08X}"
+
+
+def json_oku(yol, varsayilan):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return varsayilan
+
+
+def json_yaz(yol, veri, kip=0o644):
+    gecici = yol + ".yeni"
+    with open(gecici, "w", encoding="utf-8") as f:
+        json.dump(veri, f, ensure_ascii=False, indent=1)
+    os.chmod(gecici, kip)
+    os.replace(gecici, yol)
+
+
+def tani_acik():
+    a = json_oku(TANI_AYAR, {})
+    return isinstance(a, dict) and a.get("acik") is True
+
+
+# ── Açılış (kök) ──────────────────────────────────────────────────────────
+def dil_ayarla():
+    """Panik ekranı Türkçe (varsayılan) ya da İngilizce; Azerice konuşan Türkçe okur, diğer diller İngilizce."""
+    dil = "tr" if sistem_dili() in ("tr", "az") else "en"
+    try:
+        with open(DRM_DIL, "w") as f:
+            f.write(dil)
+    except OSError:
+        pass        # drm yüklü değil / eski çekirdek: varsayılan Türkçe kalır
+
+
+def kayit_dosyalari():
+    """systemd-pstore arşivindeki dmesg kayıtları: {anahtar: yol}. EFI kayıtları <kimlik>/dmesg.txt olarak
+    birleştirilir; diğer arka uçlar (ramoops) dosyayı doğrudan bırakır."""
+    l = {}
+    for yol in glob.glob(os.path.join(PSTORE_ARSIV, "*", "dmesg.txt")):
+        l[os.path.relpath(yol, PSTORE_ARSIV)] = yol
+    for yol in glob.glob(os.path.join(PSTORE_ARSIV, "dmesg-*")):
+        if os.path.isfile(yol):
+            l[os.path.basename(yol)] = yol
+    return l
+
+
+SATIR = re.compile(r"^(?:<\d+>)?(?:\[\s*\d+\.\d+\]\s?)?(.*)$")
+
+
+def cozumle(metin):
+    """pstore dmesg metninden: neden, çekirdek sürümü, sorunlu modül, çağrı yığını, sade tür."""
+    satirlar = [SATIR.match(s).group(1).rstrip() for s in metin.splitlines()
+                if not re.match(r"^(?:Panic|Oops|Emergency|Shutdown|Unknown)#\d+ Part\d+$", s.strip())]
+    neden, surum, modul, yigin = "", "", "", []
+    yigin_basladi = False
+    for s in satirlar:
+        m = re.search(r"Kernel panic - not syncing: (.*)$", s)
+        if m:
+            neden = m.group(1).strip()
+        m = re.search(r"\b(?:Not tainted|Tainted: [A-Z ]*?)\s*(\d+\.\d+[\w.+-]*)", s)
+        if m and not surum:
+            surum = m.group(1)
+        m = re.search(r"RIP: \w+:(\S+)(?: \[([\w-]+)\])?", s)
+        if m and not modul and m.group(2):
+            modul = m.group(2)
+        if re.match(r"\s*Call Trace:", s):
+            yigin_basladi = not yigin
+            continue
+        if yigin_basladi:
+            t = s.strip()
+            if t.startswith(("</TASK>", "---[", "RIP:", "Modules linked in", "Kernel panic")) or not t:
+                yigin_basladi = False
+                continue
+            m = re.match(r"(?:\?\s*)?([\w.]+)\+0x[0-9a-f]+/0x[0-9a-f]+(?: \[([\w-]+)\])?", t)
+            if m and not t.startswith("?") and len(yigin) < 30:
+                yigin.append(m.group(1) + (f" [{m.group(2)}]" if m.group(2) else ""))
+    n = neden.lower()
+    if "sysrq" in n:
+        tur = "sysrq"
+    elif "unable to mount root" in n or "no working init" in n:
+        tur = "kok_disk"
+    elif "attempted to kill init" in n:
+        tur = "init"
+    elif "out of memory" in n or "deadlocked on memory" in n:
+        tur = "bellek"
+    elif "hung_task" in n or "softlockup" in n or "lockup" in n or "watchdog" in n:
+        tur = "kilitlenme"
+    elif "machine check" in n or "mce" in n or "nmi" in n:
+        tur = "donanim"
+    elif modul:
+        tur = "surucu"
+    else:
+        tur = "genel"
+    return {"neden": neden, "cekirdek": surum, "modul": modul, "yigin": yigin, "tur": tur,
+            "satirlar": [s for s in satirlar if s.strip()]}
+
+
+def ilgili_satirlar(satirlar):
+    """Teknik metin hatanın başladığı yerden (ilk BUG/Oops/uyarı/panik satırının biraz öncesi) başlar;
+    açılıştaki donanım tanıma satırları gösterilmez."""
+    bas = re.compile(r"^\s*(?:BUG:|Oops|general protection fault|WARNING: CPU|Call Trace:|Kernel panic|"
+                     r"Unable to handle)|sysrq: Trigger a crash|Out of memory:|watchdog: BUG|INFO: task .* blocked|"
+                     r"soft lockup|hard LOCKUP|Machine check events logged")
+    for i, s in enumerate(satirlar):
+        if bas.search(s):
+            return satirlar[max(0, i - 3):][:200]
+    return satirlar[-160:]
+
+
+def temizle(metin):
+    """tani.temizle varsa onu kullanır (kullanıcı/makine adı, e-posta, IP, MAC, ev klasörü yolu)."""
+    try:
+        sys.path.insert(0, "/usr/lib/python3/dist-packages")
+        from angora.tani import temizle as t
+        return t(metin)
+    except Exception:  # noqa: BLE001
+        s = re.sub(r"/home/[^/\s]+", "~", str(metin))
+        s = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<ip>", s)
+        return re.sub(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "<mac>", s)
+
+
+def _alan(ad, deger):
+    v = deger.encode("utf-8", "replace")
+    if b"\n" in v:
+        return ad.encode() + b"\n" + struct.pack("<Q", len(v)) + v + b"\n"
+    return ad.encode() + b"=" + v + b"\n"
+
+
+def gunluge_yaz(alanlar):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        s.sendto(b"".join(_alan(k, v) for k, v in alanlar.items()), GUNLUK)
+    finally:
+        s.close()
+
+
+def sistem():
+    dil_ayarla()
+    os.makedirs(DIZIN, exist_ok=True)
+    os.chmod(DIZIN, 0o755)
+    islenen = json_oku(ISLENEN, [])
+    islenen = islenen if isinstance(islenen, list) else []
+    yeni = None
+    for anahtar, yol in sorted(kayit_dosyalari().items(), key=lambda x: os.path.getmtime(x[1])):
+        if anahtar in islenen:
+            continue
+        islenen.append(anahtar)
+        try:
+            with open(yol, encoding="utf-8", errors="replace") as f:
+                metin = f.read()
+        except OSError:
+            continue
+        if "Kernel panic - not syncing" not in metin and not re.search(r"^Panic#\d+", metin, re.M):
+            continue        # yalnız oops: bilgisayar yeniden başlamadı, pencere gerekmez
+        c = cozumle(metin)
+        zaman = datetime.datetime.fromtimestamp(os.path.getmtime(yol), datetime.timezone.utc)
+        yeni = {"kimlik": anahtar, "zaman": zaman.strftime("%Y-%m-%dT%H:%M:%SZ"), "kod": fnv1a(c["neden"]),
+                "neden": temizle(c["neden"])[:300], "tur": c["tur"], "modul": c["modul"], "cekirdek": c["cekirdek"],
+                "yigin": [temizle(y)[:160] for y in c["yigin"]],
+                "metin": temizle("\n".join(ilgili_satirlar(c["satirlar"])))[:24000]}
+    json_yaz(ISLENEN, islenen[-200:])
+    if not yeni:
+        return 0
+    json_yaz(SON, yeni)
+    print(f"angora-panik: önceki açılışta çekirdek paniği: {yeni['kod']} {yeni['neden']}", flush=True)
+    if tani_acik():
+        # Analiz ve İyileştirmeler: angora-tani günlükten okur, temizler, kuyrukta bekletip gönderir
+        try:
+            gunluge_yaz({"MESSAGE": f"Önceki açılışta çekirdek paniği ({yeni['kod']})", "PRIORITY": "4",
+                         "SYSLOG_IDENTIFIER": "angora-cekirdek", "ANGORA_NEDEN": yeni["neden"],
+                         "ANGORA_KOD": yeni["kod"], "ANGORA_TUR": yeni["tur"], "ANGORA_MODUL": yeni["modul"],
+                         "ANGORA_CEKIRDEK": yeni["cekirdek"], "ANGORA_YIGIN": json.dumps(yeni["yigin"], ensure_ascii=False)})
+        except OSError as e:
+            print("angora-panik: günlüğe yazılamadı:", e, flush=True)
+    return 0
+
+
+# ── Oturum (kullanıcı) ────────────────────────────────────────────────────
+def gorulen_yolu():
+    d = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "angora")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "panik-gorulen")
+
+
+def kabuk_bekle(sure=90):
+    """Pencere masaüstü hazır olunca açılsın (kabuk D-Bus adını alana dek, en çok sure sn)."""
+    son = time.time() + sure
+    while time.time() < son:
+        r = subprocess.run(["busctl", "--user", "status", "org.angoraos.Kabuk"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            time.sleep(2)
+            return
+        time.sleep(2)
+
+
+def pencere(veri):
+    ortam = dict(os.environ)
+    return subprocess.call([sys.executable, "-m", "angora.calistir", "sorun", json.dumps(veri, ensure_ascii=False)],
+                           env=ortam)
+
+
+def oturum_coktu_mu():
+    """angora-session KWin sinyalle bitince ~/.cache/angora-oturum-coktu yazar (oturum kapanmış, giriş ekranı)."""
+    yol = os.path.expanduser("~/.cache/angora-oturum-coktu")
+    try:
+        zaman = int(open(yol, encoding="utf-8").read().strip() or 0)
+        os.remove(yol)
+    except (OSError, ValueError):
+        return False
+    return time.time() - zaman < 86400
+
+
+def yeni_panik():
+    """Bu kullanıcının henüz görmediği, son EN_ESKI süre içindeki panik kaydı (ya da None)."""
+    son = json_oku(SON, None)
+    if not isinstance(son, dict) or not son.get("kimlik"):
+        return None
+    try:
+        gorulen = open(gorulen_yolu(), encoding="utf-8").read().split()
+    except OSError:
+        gorulen = []
+    if son["kimlik"] in gorulen:
+        return None
+    try:
+        zaman = datetime.datetime.strptime(son.get("zaman", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        if time.time() - zaman.timestamp() > EN_ESKI:
+            return None
+    except ValueError:
+        pass
+    return son
+
+
+def bildir():
+    son = yeni_panik()
+    if son:
+        # Bir kez gösterilir (pencere kapatılmadan oturum kapansa da bir daha sorulmaz)
+        with open(gorulen_yolu(), "a", encoding="utf-8") as f:
+            f.write(son["kimlik"] + "\n")
+        oturum_coktu_mu()          # panikte oturum da kapanmıştır: ayrıca sorulmaz
+        kabuk_bekle()
+        return pencere(dict(son, analiz=tani_acik()))
+    if oturum_coktu_mu():
+        kabuk_bekle()
+        return pencere({"tur": "oturum", "analiz": tani_acik()})
+    return 0
+
+
+def kabuk():
+    """oturum-ici: kabuk kısa sürede art arda çöktü. Kabuk yokken bildirim kartı gösterilemez: ayrı pencere."""
+    return pencere({"tur": "kabuk", "analiz": tani_acik()})
+
+
+def ornek():
+    return pencere({"kimlik": "ornek", "zaman": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "kod": fnv1a("sysrq triggered crash"), "neden": "sysrq triggered crash", "tur": "sysrq",
+                    "modul": "", "cekirdek": os.uname().release, "yigin": [], "analiz": tani_acik(),
+                    "metin": "Kernel panic - not syncing: sysrq triggered crash\n(örnek kayıt)"})
+
+
+def main():
+    islem = sys.argv[1] if len(sys.argv) > 1 else ""
+    if islem == "sistem":
+        return sistem()
+    if islem == "dil":
+        dil_ayarla()
+        return 0
+    if islem == "bildir":
+        return bildir()
+    if islem == "kabuk":
+        return kabuk()
+    if islem == "ornek":
+        return ornek()
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

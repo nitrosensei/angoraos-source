@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheKit <nekit1000@gmail.com>
+Date: Sun, 14 Feb 2021 20:10:22 +0200
+Subject: [PATCH 01/12] Makefile: restore KBUILD_VERBOSE=0 by default
+
+---
+ Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Makefile b/Makefile
+index 84afc8dc22..af0de5f4ac 100644
+--- a/Makefile
++++ b/Makefile
+@@ -70,7 +70,7 @@ ifeq ("$(origin V)", "command line")
+   KBUILD_VERBOSE = $(V)
+ endif
+ ifndef KBUILD_VERBOSE
+-  KBUILD_VERBOSE = 1
++  KBUILD_VERBOSE = 0
+ endif
+ 
+ ifeq ($(KBUILD_VERBOSE),1)

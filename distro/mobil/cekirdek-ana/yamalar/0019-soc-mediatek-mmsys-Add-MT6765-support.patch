@@ -1,0 +1,100 @@
+From 8b5c38a1e4344d128d310ea4e4c61a85eaa40868 Mon Sep 17 00:00:00 2001
+From: Arseniy Velikanov <me@adomerle.xyz>
+Date: Sun, 15 Nov 2026 08:52:37 +0000
+Subject: [PATCH 19/25] soc: mediatek: mmsys: Add MT6765 support
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kaynak: adomerle/linux-mt6765 mt6765-next (0019-soc-mediatek-mmsys-Add-MT6765-support.patch); Linux 7.3.4'e AngoraOS tarafından taşındı.
+---
+ drivers/soc/mediatek/mt6765-mmsys.h | 41 +++++++++++++++++++++++++++++
+ drivers/soc/mediatek/mtk-mmsys.c    | 10 +++++++
+ 2 files changed, 51 insertions(+)
+ create mode 100644 drivers/soc/mediatek/mt6765-mmsys.h
+
+diff --git a/drivers/soc/mediatek/mt6765-mmsys.h b/drivers/soc/mediatek/mt6765-mmsys.h
+new file mode 100644
+index 000000000..c0893b775
+--- /dev/null
++++ b/drivers/soc/mediatek/mt6765-mmsys.h
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __SOC_MEDIATEK_MT6765_MMSYS_H
++#define __SOC_MEDIATEK_MT6765_MMSYS_H
++
++#define MT6765_DISP_OVL0_MOUT_EN		0xf3c
++#define MT6765_DISP_OVL0_2L_MOUT_EN		0xf40
++#define MT6765_DISP_RDMA0_SOUT_SEL_IN		0xf4c
++#define MT6765_DISP_DITHER0_MOUT_EN		0xf50
++#define MT6765_DISP_PATH0_SEL_IN		0xf54
++#define MT6765_DISP_DSI0_SEL_IN			0xf68
++
++static const struct mtk_mmsys_routes mmsys_mt6765_routing_table[] = {
++	{
++		DDP_COMPONENT_OVL0, DDP_COMPONENT_OVL_2L0,
++		MT6765_DISP_OVL0_MOUT_EN, BIT(1),
++		BIT(1)
++	}, {
++		DDP_COMPONENT_OVL_2L0, DDP_COMPONENT_RDMA0,
++		MT6765_DISP_OVL0_2L_MOUT_EN, BIT(0),
++		BIT(0)
++	}, {
++		DDP_COMPONENT_RDMA0, DDP_COMPONENT_COLOR0,
++		MT6765_DISP_RDMA0_SOUT_SEL_IN, BIT(0),
++		BIT(0)
++	}, {
++		DDP_COMPONENT_DITHER0, DDP_COMPONENT_DSI0,
++		MT6765_DISP_DITHER0_MOUT_EN, BIT(0),
++		BIT(0)
++	}, {
++		DDP_COMPONENT_OVL_2L0, DDP_COMPONENT_RDMA0,
++		MT6765_DISP_PATH0_SEL_IN, BIT(0),
++		BIT(0)
++	}, {
++		DDP_COMPONENT_DITHER0, DDP_COMPONENT_DSI0,
++		MT6765_DISP_DSI0_SEL_IN, BIT(0),
++		BIT(0)
++	}
++};
++
++#endif /* __SOC_MEDIATEK_MT6765_MMSYS_H */
+diff --git a/drivers/soc/mediatek/mtk-mmsys.c b/drivers/soc/mediatek/mtk-mmsys.c
+index 2f3e0778b..fde09be67 100644
+--- a/drivers/soc/mediatek/mtk-mmsys.c
++++ b/drivers/soc/mediatek/mtk-mmsys.c
+@@ -14,6 +14,7 @@
+ #include <linux/soc/mediatek/mtk-mmsys.h>
+ 
+ #include "mtk-mmsys.h"
++#include "mt6765-mmsys.h"
+ #include "mt8167-mmsys.h"
+ #include "mt8173-mmsys.h"
+ #include "mt8183-mmsys.h"
+@@ -37,6 +38,14 @@ static const struct mtk_mmsys_driver_data mt2712_mmsys_driver_data = {
+ 	.num_routes = ARRAY_SIZE(mmsys_default_routing_table),
+ };
+ 
++static const struct mtk_mmsys_driver_data mt6765_mmsys_driver_data = {
++	.clk_driver = "clk-mt6765-mm",
++	.routes = mmsys_mt6765_routing_table,
++	.num_routes = ARRAY_SIZE(mmsys_mt6765_routing_table),
++	.sw0_rst_offset = MT8183_MMSYS_SW0_RST_B,
++	.num_resets = 32,
++};
++
+ static const struct mtk_mmsys_driver_data mt6779_mmsys_driver_data = {
+ 	.clk_driver = "clk-mt6779-mm",
+ };
+@@ -460,6 +469,7 @@ static void mtk_mmsys_remove(struct platform_device *pdev)
+ static const struct of_device_id of_match_mtk_mmsys[] = {
+ 	{ .compatible = "mediatek,mt2701-mmsys", .data = &mt2701_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt2712-mmsys", .data = &mt2712_mmsys_driver_data },
++	{ .compatible = "mediatek,mt6765-mmsys", .data = &mt6765_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
+-- 
+2.47.3
+

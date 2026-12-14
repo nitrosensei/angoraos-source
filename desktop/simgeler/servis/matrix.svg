@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Matrix işareti: köşeli parantez içinde "m" -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#FFFFFF"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" fill="none" stroke="#000" stroke-opacity="0.12"/>
+  <path d="M15 12h-5v40h5" fill="none" stroke="#000" stroke-width="3.2" stroke-linejoin="miter"/>
+  <path d="M49 12h5v40h-5" fill="none" stroke="#000" stroke-width="3.2" stroke-linejoin="miter"/>
+  <path d="M20 42V23.5h3.6v2.3c1.3-1.8 3-2.7 5.1-2.7 2.2 0 3.7.9 4.5 2.7 1.4-1.8 3.2-2.7 5.4-2.7 3.6 0 5.4 2 5.4 6V42h-3.8V29.8c0-2.4-.9-3.5-2.8-3.5-2 0-3.2 1.4-3.2 4.1V42h-3.8V29.8c0-2.4-.9-3.5-2.8-3.5-2 0-3.2 1.4-3.2 4.1V42z" fill="#000"/>
+</svg>

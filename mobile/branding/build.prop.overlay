@@ -1,0 +1,8 @@
+# AngoraOS Mobile — build.prop overlay (taslak)
+# AOSP build sürecinde ilgili değerlerin üzerine yazılacak.
+
+ro.product.brand=AngoraOS
+ro.product.manufacturer=NitroByte
+ro.product.model=AngoraOS Mobile
+ro.build.display.id=AngoraOS 0.1 (Zemin)
+ro.build.version.incremental=1

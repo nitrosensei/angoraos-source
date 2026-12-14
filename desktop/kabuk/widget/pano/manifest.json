@@ -1,0 +1,11 @@
+{
+  "id": "pano",
+  "ad": "Pano Geçmişi",
+  "aciklama": "Son kopyaladığınız metinler; dokununca yeniden kopyalanır. Parola yöneticisinden gelenler kaydedilmez.",
+  "kategori": "Verimlilik",
+  "simge": "F0A38",
+  "renk": "#64D2FF",
+  "sira": 260,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": []
+}

@@ -1,0 +1,88 @@
+#!/bin/busybox sh
+# AngoraOS Mark10-ana tanı kabuğu (initramfs /init). Kök dosya sistemine GEÇMEZ, eMMC'ye YAZMAZ.
+#  - ekrana (tty0 / simpledrm) çekirdek sürümü, bulunan aygıtlar ve dmesg özetini basar
+#  - USB üzerinden ağ açar (NCM + RNDIS): tablet 172.16.42.1, bilgisayar DHCP ile 172.16.42.2
+#  - telnet (parolasız, yalnız USB bağlantısında) ve http://172.16.42.1/ (dmesg, aygıt listesi)
+#  - eMMC bölümleri yalnız okunur bağlanabilir: mount -o ro /dev/mmcblk0pNN /mnt
+/bin/busybox --install -s /bin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+mount -t tmpfs tmp /tmp
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+echo 7 >/proc/sys/kernel/printk
+
+W=/tmp/www; mkdir -p $W
+ozet() {
+	echo "AngoraOS Mark10-ana tani kabugu — $(uname -r)"
+	echo "model: $(cat /proc/device-tree/model 2>/dev/null)"
+	echo "bellek: $(awk '/MemTotal/{print $2/1024 " MiB"}' /proc/meminfo)  cpu: $(grep -c ^processor /proc/cpuinfo)"
+	echo "--- ekran:";  cat /sys/class/graphics/fb0/virtual_size 2>/dev/null; ls /dev/dri 2>/dev/null
+	echo "--- eMMC/SD:"; cat /proc/partitions | awk 'NR>2{print $4" "$3}' | head -8
+	echo "--- giris:";  grep -h '^N: Name' /proc/bus/input/devices 2>/dev/null
+	echo "--- guc:";    for p in /sys/class/power_supply/*; do [ -d "$p" ] && echo "$(basename $p): $(cat $p/capacity 2>/dev/null)% $(cat $p/status 2>/dev/null)"; done
+	echo "--- USB-C:";  ls /sys/class/typec 2>/dev/null
+	echo "--- hatalar (dmesg):"; dmesg | grep -iE 'error|fail|probe.*-[0-9]+|unable' | tail -12
+}
+
+# USB aygıt kipi: NCM (Linux/macOS) + RNDIS (Windows)
+usb_ag() {
+	G=/sys/kernel/config/usb_gadget/angora
+	[ -d /sys/kernel/config/usb_gadget ] || return 1
+	mkdir -p $G && cd $G || return 1
+	echo 0x1d6b >idVendor; echo 0x0104 >idProduct
+	mkdir -p strings/0x409
+	echo "AngoraOS" >strings/0x409/manufacturer
+	echo "Mark10-ana tani (TB-X606F)" >strings/0x409/product
+	echo "angora-x606f" >strings/0x409/serialnumber
+	mkdir -p configs/c.1/strings/0x409
+	echo "NCM+RNDIS" >configs/c.1/strings/0x409/configuration
+	mkdir -p functions/ncm.usb0 functions/rndis.usb1
+	ln -s functions/ncm.usb0 configs/c.1/ 2>/dev/null
+	ln -s functions/rndis.usb1 configs/c.1/ 2>/dev/null
+	UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
+	[ -n "$UDC" ] || { cd /; return 1; }
+	echo "$UDC" >UDC
+	cd /
+	sleep 1
+	for i in usb0 usb1; do
+		ip link set $i up 2>/dev/null
+	done
+	ip addr add 172.16.42.1/24 dev usb0 2>/dev/null
+	echo "start 172.16.42.2" >/tmp/udhcpd.conf
+	echo "end 172.16.42.20" >>/tmp/udhcpd.conf
+	echo "interface usb0" >>/tmp/udhcpd.conf
+	udhcpd /tmp/udhcpd.conf
+	# RNDIS ayrı arayüz: ikinci alt ağ
+	ip addr add 172.16.43.1/24 dev usb1 2>/dev/null
+	sed 's/usb0/usb1/; s/42/43/g' /tmp/udhcpd.conf >/tmp/udhcpd1.conf
+	echo "lease_file /tmp/udhcpd1.leases" >>/tmp/udhcpd1.conf
+	udhcpd /tmp/udhcpd1.conf
+	telnetd -l /bin/sh
+	return 0
+}
+
+if usb_ag; then AG="USB agi: telnet 172.16.42.1 (NCM) / 172.16.43.1 (RNDIS)"; else AG="USB aygit kipi acilamadi (UDC yok)"; fi
+
+(
+	while true; do
+		ozet >$W/index.txt; dmesg >$W/dmesg.txt
+		cat /sys/fs/pstore/* >$W/pstore.txt 2>/dev/null
+		sleep 5
+	done
+) &
+mkdir -p $W/cgi-bin
+httpd -h $W 2>/dev/null
+
+clear 2>/dev/null
+ozet >/dev/tty0 2>&1
+echo "$AG" >/dev/tty0
+
+# Konsolda kabuk; çıkılırsa yeniden açılır. Uzun basılı güç tuşu ile kapanır.
+while true; do
+	setsid cttyhack sh 2>/dev/null || sh
+done

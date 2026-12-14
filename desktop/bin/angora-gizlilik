@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+"""AngoraOS gizlilik ayarları (kök yetkisiyle; pkexec / sudo ile, polkit eylemleri org.angoraos.gizlilik.kapat / .ac).
+
+  angora-gizlilik tani ac|kapat              Analiz ve İyileştirmeler: izni yazar, angora-tani hizmetini açar/kapatır
+  angora-gizlilik tani kimlik-sifirla        Yeni rastgele anonim kimlik
+  angora-gizlilik tani gonderilenleri-sil    Bu bilgisayardaki "gönderilen raporlar" listesini siler
+  angora-gizlilik konum ac|kapat             Konum Servisleri ana anahtarı (kapalıyken GeoClue hiç çalışamaz)
+  angora-gizlilik konum kaynak wifi|gps|ip 0|1
+
+Durum dosyaları herkesçe okunur: /etc/angora/tani.json, /etc/angora/konum.json.
+
+Yetki (macOS gibi): KAPATMAK ve temizlemek parolasızdır (polkit org.angoraos.gizlilik.kapat, allow_active).
+AÇMAK (tani ac, konum ac, konum kaynak … 1) yönetici yetkisi ister: pkexec ile yalnız angora-gizlilik-ac üzerinden
+(org.angoraos.gizlilik.ac, auth_admin_keep). Bu dosya pkexec'le doğrudan çağrılıp açma istenirse reddeder.
+Kökün kendisi (ör. ilk açılış yardımcısının angora-ilk-bitir'i) ya da sudo ile çağrıldığında sınır yoktur."""
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+TANI = "/etc/angora/tani.json"
+TANI_DIZIN = "/var/lib/angora-tani"
+KONUM = "/etc/angora/konum.json"
+GEOCLUE = "/etc/geoclue/conf.d/90-angora.conf"
+DCONF = "/etc/dconf/db/local.d/60-angora-konum"
+BEACONDB = "https://api.beacondb.net/v1/geolocate"
+# GeoClue'nun bilinen ajanları + Angora kabuğu (izin pencerelerini kabuk gösterir)
+AJANLAR = "geoclue-demo-agent;gnome-shell;io.elementary.desktop.agent-geoclue2;sm.puri.Phosh;lipstick;angora-kabuk"
+
+
+def oku(yol):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def yaz(yol, veri):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    gecici = yol + ".yeni"
+    with open(gecici, "w", encoding="utf-8") as f:
+        f.write(veri if isinstance(veri, str) else json.dumps(veri, ensure_ascii=False, indent=1) + "\n")
+    os.chmod(gecici, 0o644)
+    os.replace(gecici, yol)
+
+
+def systemctl(*a):
+    subprocess.run(["systemctl", *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def simdi():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# ── Analiz ve İyileştirmeler ──────────────────────────────────────────────
+def tani(islem):
+    a = oku(TANI)
+    kimlik = a.get("kimlik")
+    try:
+        gecerli = uuid.UUID(str(kimlik)).version == 4
+    except ValueError:
+        gecerli = False
+    if not gecerli:
+        kimlik = str(uuid.uuid4())
+    if islem == "ac":
+        yaz(TANI, {"acik": True, "kimlik": kimlik, "degisti": simdi()})
+        systemctl("enable", "--now", "angora-tani.service")
+    elif islem == "kapat":
+        # Kimlik kalır: kapattıktan sonra da "Sunucudaki verilerimi sil" istenebilsin
+        yaz(TANI, {"acik": False, "kimlik": kimlik, "degisti": simdi()})
+        systemctl("disable", "--now", "angora-tani.service")
+        for y in glob.glob(os.path.join(TANI_DIZIN, "kuyruk", "*.json")):   # bekleyen raporlar gönderilmez
+            os.remove(y)
+    elif islem == "kimlik-sifirla":
+        yaz(TANI, {"acik": a.get("acik") is True, "kimlik": str(uuid.uuid4()), "degisti": simdi()})
+    elif islem == "gonderilenleri-sil":
+        for y in glob.glob(os.path.join(TANI_DIZIN, "gonderilen", "*.json")):
+            os.remove(y)
+    else:
+        raise SystemExit("bilinmeyen işlem: " + islem)
+
+
+# ── Konum Servisleri ──────────────────────────────────────────────────────
+def konum_uygula(k):
+    acik = k.get("acik") is True
+    ag = acik and (k.get("wifi", True) or k.get("ip", True))
+    gps = acik and k.get("gps", True)
+    yaz(GEOCLUE, f"""# AngoraOS: Ayarlar → Gizlilik ve Güvenlik → Konum Servisleri (angora-gizlilik yazar; elle değiştirmeyin)
+[agent]
+whitelist={AJANLAR}
+
+[wifi]
+enable={"true" if ag else "false"}
+url={BEACONDB}
+submit-data=false
+
+[modem-gps]
+enable={"true" if gps else "false"}
+
+[3g]
+enable={"true" if gps else "false"}
+
+[cdma]
+enable={"true" if gps else "false"}
+
+[network-nmea]
+enable=false
+
+[static-source]
+enable=false
+
+[compass]
+enable=true
+
+[angora-widget]
+allowed=true
+system=false
+users=
+""")
+    # GNOME/GTK uygulamaları ve xdg-desktop-portal aynı anahtara bakar
+    yaz(DCONF, f"[org/gnome/system/location]\nenabled={'true' if acik else 'false'}\n"
+               f"max-accuracy-level='{'exact' if k.get('wifi', True) or k.get('gps', True) else 'city'}'\n")
+    subprocess.run(["dconf", "update"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if acik:
+        systemctl("unmask", "geoclue.service")
+        systemctl("try-restart", "geoclue.service")     # yeni kaynak ayarları
+    else:
+        # Kapalıyken GeoClue hiç başlatılamaz: hiçbir uygulama konum alamaz
+        systemctl("mask", "geoclue.service")
+        systemctl("stop", "geoclue.service")
+
+
+def konum(islem, ek):
+    k = oku(KONUM)
+    k.setdefault("wifi", True)
+    k.setdefault("gps", True)
+    k.setdefault("ip", True)
+    if islem in ("ac", "kapat"):
+        k["acik"] = islem == "ac"
+    elif islem == "kaynak" and len(ek) == 2 and ek[0] in ("wifi", "gps", "ip") and ek[1] in ("0", "1"):
+        k[ek[0]] = ek[1] == "1"
+    elif islem == "uygula":
+        pass
+    else:
+        raise SystemExit("bilinmeyen işlem")
+    k["degisti"] = simdi()
+    yaz(KONUM, k)
+    konum_uygula(k)
+
+
+def acma_mi(a):
+    return (a[:2] in (["tani", "ac"], ["konum", "ac"])) or (a[:2] == ["konum", "kaynak"] and a[3:4] == ["1"])
+
+
+def main():
+    if os.geteuid() != 0:
+        print("kök yetkisi gerekiyor", file=sys.stderr)
+        return 1
+    a = sys.argv[1:]
+    # pkexec ile parolasız eylemden (…gizlilik.kapat) gelindiyse açma yapılmaz; açma angora-gizlilik-ac'dan gelir
+    # (ONAYLI'yı yalnız o dosya verir; pkexec ortamı temizlediği için dışarıdan verilemez)
+    if os.environ.get("PKEXEC_UID") and acma_mi(a) and not globals().get("ONAYLI"):
+        print("Açmak için yönetici yetkisi gerekiyor.", file=sys.stderr)
+        return 1
+    if len(a) >= 2 and a[0] == "tani":
+        tani(a[1])
+    elif len(a) >= 2 and a[0] == "konum":
+        konum(a[1], a[2:])
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

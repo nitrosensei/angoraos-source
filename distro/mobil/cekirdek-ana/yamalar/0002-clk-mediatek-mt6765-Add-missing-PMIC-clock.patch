@@ -1,0 +1,28 @@
+From 91a6b14816360df809672a611d6885d149f792da Mon Sep 17 00:00:00 2001
+From: Arseniy Velikanov <me@adomerle.xyz>
+Date: Sun, 15 Nov 2026 08:52:20 +0000
+Subject: [PATCH 02/25] clk: mediatek: mt6765: Add missing PMIC clock
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kaynak: adomerle/linux-mt6765 mt6765-next (0002-clk-mediatek-mt6765-Add-missing-PMIC-clock.patch); Linux 7.3.4'e AngoraOS tarafından taşındı.
+---
+ drivers/clk/mediatek/clk-mt6765.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/clk/mediatek/clk-mt6765.c b/drivers/clk/mediatek/clk-mt6765.c
+index 71956a528..69604840b 100644
+--- a/drivers/clk/mediatek/clk-mt6765.c
++++ b/drivers/clk/mediatek/clk-mt6765.c
+@@ -558,6 +558,7 @@ static const struct mtk_gate ifr_clks[] = {
+ 	/* INFRA_TOPAXI */
+ 	/* INFRA PERI */
+ 	/* INFRA mode 0 */
++	GATE_IFR2(CLK_IFR_PMIC_AP, "ifr_pmic_ap", "axi_ck", 1),
+ 	GATE_IFR2(CLK_IFR_ICUSB, "ifr_icusb", "axi_ck", 8),
+ 	GATE_IFR2(CLK_IFR_GCE, "ifr_gce", "axi_ck", 9),
+ 	GATE_IFR2(CLK_IFR_THERM, "ifr_therm", "axi_ck", 10),
+-- 
+2.47.3
+

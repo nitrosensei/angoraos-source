@@ -1,0 +1,21 @@
+# Dikte / Canlı Altyazı / Sesli Anlatım modelleri ve kaynakları — yalnız resmi kaynaklar.
+# Biçim:  DOSYA  DOĞRULAMA  BOYUT  ADRES
+#   DOĞRULAMA: sha256:<hex> (Hugging Face LFS oid'i ya da GitHub sürüm "digest" değeri)
+#              gitsha1:<hex> (Hugging Face'te LFS olmayan küçük dosyalar: git blob kimliği)
+# Modeller depoya girmez; indir.sh bunları LXC'de /root/iso/modeller altına indirip doğrular.
+
+# whisper.cpp kaynak kodu (resmi depo, son kararlı sürüm etiketi; GitHub arşivi için yayınlanmış özet yok →
+# ilk indirmede (2026-11-13) hesaplanıp buraya sabitlendi)
+kaynak/whisper.cpp-1.9.5.tar.gz  sha256:ff1a9053feb509ff9d7729703355541ae9690073a6b1c40eb692c962e0dc1720  9626464  https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.5.tar.gz
+
+# Dikte: en yüksek doğruluk (tam hassasiyet, ~3,1 GB, en az 8 GB bellek)
+whisper/ggml-large-v3.bin  sha256:64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2  3095033483  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin
+# Canlı Altyazı ve zayıf donanımda dikte: large-v3 doğruluğuna yakın, ~6-8 kat hızlı (8 bit nicemlenmiş)
+whisper/ggml-large-v3-turbo-q8_0.bin  sha256:317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1  874188075  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin
+# Ses etkinliği algılama (Silero VAD, whisper.cpp'nin resmi ggml-org deposu)
+whisper/ggml-silero-v6.2.0.bin  sha256:2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  885098  https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin
+
+# Piper (OHF-Voice/piper1-gpl, rhasspy/piper'ın devamı) ve Türkçe ses (rhasspy/piper-voices; resmi depoda tek Türkçe ses var)
+piper/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl  sha256:25b4d3f31ff70c8fa7151908e00aaa5650cbdf16bca8fcf21299f3941b89a7d3  34131442  https://github.com/OHF-Voice/piper1-gpl/releases/download/v1.8.0/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl
+piper/tr_TR-dfki-medium.onnx  sha256:2844717f524ab965d3fe86e60562cbb601d3e456836efcc2196cc3a14112a8fb  63201294  https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx
+piper/tr_TR-dfki-medium.onnx.json  gitsha1:ea4036df5c9e4e07b8c2f42acce4d77d0fb6afdc  4960  https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json

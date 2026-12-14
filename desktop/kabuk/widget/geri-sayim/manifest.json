@@ -1,0 +1,21 @@
+{
+  "id": "geri-sayim",
+  "ad": "Geri Sayım",
+  "aciklama": "Tatile, doğum gününe ya da önemli bir güne kaç gün kaldığını gösterir.",
+  "kategori": "Takvim",
+  "simge": "F051F",
+  "renk": "#FF375F",
+  "sira": 34,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "baslik", "tur": "metin", "baslik": "Başlık", "ipucu": "ör. Yaz tatili", "varsayilan": "" },
+    { "ad": "tarih", "tur": "tarih", "baslik": "Tarih" },
+    { "ad": "simge", "tur": "secim", "baslik": "Simge", "varsayilan": "F09D3",
+      "secenekler": [{ "deger": "F09D3", "yazi": "Takvim" }, { "deger": "F0E44", "yazi": "Hediye" }, { "deger": "F00EB", "yazi": "Pasta" },
+                     { "deger": "F1056", "yazi": "Kutlama" }, { "deger": "F001D", "yazi": "Uçak" }, { "deger": "F0092", "yazi": "Plaj" },
+                     { "deger": "F02D1", "yazi": "Kalp" }, { "deger": "F0474", "yazi": "Okul" }, { "deger": "F00D6", "yazi": "İş" },
+                     { "deger": "F023C", "yazi": "Bitiş" }] },
+    { "ad": "renk", "tur": "renk", "baslik": "Renk", "varsayilan": "#FF375F" },
+    { "ad": "yillik", "tur": "anahtar", "baslik": "Her yıl yinele (doğum günü, yıl dönümü)", "varsayilan": false }
+  ]
+}

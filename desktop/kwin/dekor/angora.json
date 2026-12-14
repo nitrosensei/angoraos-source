@@ -1,0 +1,15 @@
+{
+    "KPlugin": {
+        "Id": "org.angoraos.decoration",
+        "Name": "Angora",
+        "Description": "AngoraOS pencere çerçevesi: trafik ışıkları, yuvarlak köşeler, gölge",
+        "Authors": [{ "Name": "Nitrobyte" }],
+        "License": "GPL-3.0-or-later",
+        "Version": "1.0"
+    },
+    "org.kde.kdecoration3": {
+        "blur": false,
+        "kcmodule": false,
+        "recommendedBorderSize": "None"
+    }
+}

@@ -1,0 +1,42 @@
+From b8b59522d007cc03084b3bf9c1709274801ff58a Mon Sep 17 00:00:00 2001
+From: Arseniy Velikanov <me@adomerle.xyz>
+Date: Sun, 15 Nov 2026 08:52:31 +0000
+Subject: [PATCH 13/25] mailbox: mtk-cmdq: Add MT6765 support
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kaynak: adomerle/linux-mt6765 mt6765-next (0013-mailbox-mtk-cmdq-Add-MT6765-support.patch); Linux 7.3.4'e AngoraOS tarafından taşındı.
+---
+ drivers/mailbox/mtk-cmdq-mailbox.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/mailbox/mtk-cmdq-mailbox.c b/drivers/mailbox/mtk-cmdq-mailbox.c
+index 96462ca84..696ab7e0f 100644
+--- a/drivers/mailbox/mtk-cmdq-mailbox.c
++++ b/drivers/mailbox/mtk-cmdq-mailbox.c
+@@ -792,6 +792,13 @@ static const struct dev_pm_ops cmdq_pm_ops = {
+ 			   cmdq_runtime_resume, NULL)
+ };
+ 
++static const struct gce_plat gce_plat_mt6765 = {
++	.thread_nr = 16,
++	.shift = 0,
++	.control_by_sw = false,
++	.gce_num = 1
++};
++
+ static const struct gce_plat gce_plat_mt6779 = {
+ 	.thread_nr = 24,
+ 	.shift = 3,
+@@ -853,6 +860,7 @@ static const struct gce_plat gce_plat_mt8196 = {
+ };
+ 
+ static const struct of_device_id cmdq_of_ids[] = {
++	{.compatible = "mediatek,mt6765-gce", .data = (void *)&gce_plat_mt6765},
+ 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
+ 	{.compatible = "mediatek,mt8173-gce", .data = (void *)&gce_plat_mt8173},
+ 	{.compatible = "mediatek,mt8183-gce", .data = (void *)&gce_plat_mt8183},
+-- 
+2.47.3
+

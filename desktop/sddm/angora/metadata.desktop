@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=Angora
+Description=AngoraOS giriş ekranı
+Author=AngoraOS
+License=GPL-3.0
+Type=sddm-theme
+Version=0.2
+MainScript=Main.qml
+ConfigFile=theme.conf
+Theme-Id=angora
+Theme-API=2.0
+QtVersion=6

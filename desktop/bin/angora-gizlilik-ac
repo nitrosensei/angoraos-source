@@ -1,0 +1,18 @@
+#!/usr/bin/python3
+"""Gizlilik ayarlarını AÇMAK için giriş (Analiz ve İyileştirmeler, Konum Servisleri, konum kaynakları).
+polkit eylemi org.angoraos.gizlilik.ac (auth_admin_keep): pkexec yönetici parolası sorar. Yalnız açma işlemlerini
+kabul eder; asıl iş angora-gizlilik'te yapılır."""
+import os
+import runpy
+import sys
+
+ASIL = "/usr/lib/angora/angora-gizlilik"
+a = sys.argv[1:]
+if not ((a[:2] in (["tani", "ac"], ["konum", "ac"])) or (a[:3] in (["konum", "kaynak", "wifi"], ["konum", "kaynak", "gps"], ["konum", "kaynak", "ip"]) and a[3:4] == ["1"])):
+    print("angora-gizlilik-ac yalnız açma işlemleri içindir", file=sys.stderr)
+    sys.exit(2)
+if os.geteuid() != 0:
+    print("kök yetkisi gerekiyor", file=sys.stderr)
+    sys.exit(1)
+sys.argv = [ASIL] + a
+runpy.run_path(ASIL, init_globals={"ONAYLI": True}, run_name="__main__")

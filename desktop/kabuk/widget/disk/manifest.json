@@ -1,0 +1,11 @@
+{
+  "id": "disk",
+  "ad": "Depolama",
+  "aciklama": "Sistem diskindeki, ev klasöründeki ve takılı sürücülerdeki boş alan.",
+  "kategori": "Sistem",
+  "simge": "F02CA",
+  "renk": "#8E8E93",
+  "sira": 320,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

@@ -1,0 +1,5 @@
+module AngoraHesap
+HizmetSimgesi 1.0 HizmetSimgesi.qml
+Donen 1.0 Donen.qml
+HesapEkleme 1.0 HesapEkleme.qml
+PimHesapEkleme 1.0 PimHesapEkleme.qml

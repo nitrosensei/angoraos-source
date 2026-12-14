@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+"""Etkin pencereye Ctrl+V gönderir (dikte metnini yapıştırmak için). /dev/uinput gerekir (udev: uaccess)."""
+import sys
+import time
+
+try:
+    from evdev import UInput, ecodes as e
+except ImportError:
+    sys.exit("python3-evdev yok")
+
+with UInput({e.EV_KEY: [e.KEY_LEFTCTRL, e.KEY_V]}, name="angora-yapistir") as ui:
+    time.sleep(0.25)  # aygıtın tanınmasını bekle
+    ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 1)
+    ui.write(e.EV_KEY, e.KEY_V, 1)
+    ui.syn()
+    time.sleep(0.03)
+    ui.write(e.EV_KEY, e.KEY_V, 0)
+    ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 0)
+    ui.syn()
+    time.sleep(0.1)

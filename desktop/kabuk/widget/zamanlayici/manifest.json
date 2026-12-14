@@ -1,0 +1,18 @@
+{
+  "id": "zamanlayici",
+  "ad": "Zamanlayıcı",
+  "aciklama": "Geri sayım ya da Pomodoro (odak / mola). Süre dolunca bildirim gelir.",
+  "kategori": "Verimlilik",
+  "simge": "F051B",
+  "renk": "#FF9F0A",
+  "sira": 220,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "mod", "tur": "secim", "baslik": "Kip", "varsayilan": "zamanlayici",
+      "secenekler": [{ "deger": "zamanlayici", "yazi": "Zamanlayıcı" }, { "deger": "pomodoro", "yazi": "Pomodoro" }] },
+    { "ad": "odak", "tur": "sayi", "baslik": "Odak süresi", "birim": "dk", "varsayilan": 25, "enAz": 5, "enCok": 120, "adim": 5,
+      "kosul": { "ad": "mod", "deger": "pomodoro" } },
+    { "ad": "mola", "tur": "sayi", "baslik": "Mola süresi", "birim": "dk", "varsayilan": 5, "enAz": 1, "enCok": 60, "adim": 1,
+      "kosul": { "ad": "mod", "deger": "pomodoro" } }
+  ]
+}

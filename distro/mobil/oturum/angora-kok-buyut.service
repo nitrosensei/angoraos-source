@@ -1,0 +1,11 @@
+[Unit]
+Description=AngoraOS: kök dosya sistemini tüm depolamaya yay
+After=local-fs.target
+ConditionPathExists=/sys/block/loop0/loop/backing_file
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/angora/kok-buyut
+
+[Install]
+WantedBy=multi-user.target

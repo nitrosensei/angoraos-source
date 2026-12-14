@@ -1,0 +1,11 @@
+{
+  "id": "ag",
+  "ad": "Ağ",
+  "aciklama": "Bağlı olduğunuz ağ, sinyal gücü ve anlık indirme / yükleme hızı.",
+  "kategori": "Sistem",
+  "simge": "F05A9",
+  "renk": "#0A84FF",
+  "sira": 330,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

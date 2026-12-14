@@ -1,0 +1,32 @@
+#!/bin/sh
+# initramfs-tools kancası: Angora açılış ekranının metinlerini sistem diline çevirir.
+# Disk parolası initramfs'te sorulduğu için dil, imaj oluşturulurken metne gömülür.
+# Dil değişince (Kurulum Yardımcısı / Ayarlar) update-initramfs yeniden çalıştırılır.
+PREREQ="plymouth"
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+BETIK="${DESTDIR}/usr/share/plymouth/themes/angora/angora.script"
+[ -f "$BETIK" ] || exit 0
+
+LANG_=""
+[ -r /etc/default/locale ] && LANG_=$(sed -n 's/^LANG=["]*\([a-z][a-z]\).*/\1/p' /etc/default/locale | head -1)
+
+case "$LANG_" in
+  tr) exit 0 ;;
+  de) A="Geben Sie das Passwort ein, um die Festplatte zu entsperren"; Y="Falsches Passwort, bitte erneut versuchen"; G="Esc  Protokoll" ;;
+  fr) A="Saisissez le mot de passe pour déverrouiller le disque"; Y="Mot de passe incorrect, réessayez"; G="Échap  Journal" ;;
+  es) A="Introduzca la contraseña para desbloquear el disco"; Y="Contraseña incorrecta, inténtelo de nuevo"; G="Esc  Registro" ;;
+  it) A="Inserisci la password per sbloccare il disco"; Y="Password errata, riprova"; G="Esc  Registro" ;;
+  nl) A="Voer het wachtwoord in om de schijf te ontgrendelen"; Y="Onjuist wachtwoord, probeer het opnieuw"; G="Esc  Logboek" ;;
+  pl) A="Wprowadź hasło, aby odblokować dysk"; Y="Nieprawidłowe hasło, spróbuj ponownie"; G="Esc  Dziennik" ;;
+  ru) A="Введите пароль, чтобы разблокировать диск"; Y="Неверный пароль, попробуйте ещё раз"; G="Esc  Журнал" ;;
+  az) A="Diskin kilidini açmaq üçün parolu daxil edin"; Y="Parol yanlışdır, yenidən cəhd edin"; G="Esc  Jurnal" ;;
+  *)  A="Enter the password to unlock the disk"; Y="Incorrect password, try again"; G="Esc  Log" ;;
+esac
+
+sed -i \
+  -e "s|^txt_unlock = \".*\";|txt_unlock = \"$A\";|" \
+  -e "s|^txt_wrong = \".*\";|txt_wrong = \"$Y\";|" \
+  -e "s|^txt_log = \".*\";|txt_log = \"$G\";|" \
+  "$BETIK"

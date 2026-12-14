@@ -1,0 +1,1155 @@
+#!/usr/bin/python3
+"""AngoraOS kurucusu (kök yetkisiyle çalışır).
+Girdi (stdin, JSON): {"disk": "/dev/sda", "sifre": "", "dil": "tr_TR.UTF-8", "klavye": "tr",
+                      "kip": "tum" | "yanina" | "yenile", "boyut": <yanına kurulumda AngoraOS'a ayrılacak bayt>}
+  tum     Disk silinir, AngoraOS kurulur.
+  yanina  Diskteki Windows (NTFS) ya da başka bir Linux (ext4) bölümü küçültülür, boşalan yere AngoraOS kurulur.
+          UEFI'de mevcut EFI bölümü biçimlendirilmeden paylaşılır; eski BIOS'ta GRUB diskin başına yazılır.
+          Açılış menüsünde diğer sistem görünür (os-prober).
+  yenile  Kurulu AngoraOS yeniden yüklenir: sistem dosyaları yenilenir, kullanıcı hesapları, dosyalar (@home)
+          ve ayarlar korunur. Eski sistem "@onceki" alt biriminde bir sonraki yenilemeye dek saklanır.
+Hesap, dil, bölge ve klavye (tum/yanina) ilk açılışta Kurulum Yardımcısı'nda sorulur (macOS gibi).
+Çıktı satırları: "ILERLEME <0-100> <metin>", "HATA <metin>", "BITTI".
+
+Yardımcı kipler (kurulum ekranı kullanır, hiçbir şeyi değiştirmez ya da yalnız bağlar):
+  angora-kur --bilgi /dev/sda      Yanına kurulabilir mi? JSON
+  angora-kur --ev-bagla            stdin {"disk", "sifre"}: kurulu sistemin ev klasörlerini ~/AngoraOS Diski'ne bağlar."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+HEDEF = "/mnt/angora-hedef"
+BTRFS_KOK = "/mnt/angora-btrfs"
+SQUASH = "/run/live/medium/live/filesystem.squashfs"
+KOK_ADI = "angora_kok"
+CANLI_KULLANICI = "angora"
+ILK = "angora-ilk"
+
+
+def yerel_ayar_gecerli(dil):
+    """dil glibc'nin desteklediği bir UTF-8 yerel ayarı mı (ör. "de_DE.UTF-8")?"""
+    if not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}\.UTF-8", dil or ""):
+        return False
+    try:
+        return any(l.split()[:1] == [dil] for l in open("/usr/share/i18n/SUPPORTED", encoding="utf-8"))
+    except OSError:
+        return False
+
+
+def klavye_coz(klavye):
+    """"tr(f)" → ("tr", "f"); "us" → ("us", "")."""
+    m = re.fullmatch(r"([a-z]{2,8})(?:\(([a-z0-9_]{1,20})\))?", (klavye or "").split(",")[0])
+    return (m.group(1), m.group(2) or "") if m else ("tr", "")
+
+
+SON_ADIM = ["Kurulum"]
+
+
+def bildir(yuzde, metin):
+    SON_ADIM[0] = metin.split("…")[0].strip()
+    print(f"ILERLEME {int(yuzde)} {metin}", flush=True)
+
+
+def calis(*komut, girdi=None, chroot=False, denetle=True):
+    if chroot:
+        komut = ("chroot", HEDEF, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8",
+                 "DEBIAN_FRONTEND=noninteractive") + komut
+    r = subprocess.run(komut, input=girdi, capture_output=True, text=True)
+    if denetle and r.returncode != 0:
+        # Kullanıcıya sade cümle; teknik ayrıntı sonda kısa olarak kalır (destek isterken işe yarar).
+        # mount'un son satırı hep "dmesg(1) may have more information…" olduğu için asıl neden onun üstündeki satırdır.
+        satirlar = [s.strip() for s in (r.stderr or r.stdout or "").splitlines()
+                    if s.strip() and "dmesg(1)" not in s]
+        ayrinti = (satirlar[-1] if satirlar else "")[-200:]
+        arac = komut[7] if chroot and len(komut) > 7 else komut[0]
+        if "unknown filesystem type" in ayrinti or "no fs" in ayrinti:
+            neden = ("Kurulum belleğindeki sistem diski biçimlendiremiyor. Kurulum belleğini en son AngoraOS "
+                     "görüntüsüyle yeniden hazırlayıp tekrar deneyin.")
+        else:
+            neden = "Disk bağlantısını denetleyip yeniden deneyin."
+        raise RuntimeError(f"\"{SON_ADIM[0]}\" adımında bir sorun oluştu. {neden} "
+                           f"(Ayrıntı: {os.path.basename(arac)}: {ayrinti or 'çıkış kodu ' + str(r.returncode)})")
+    return r.stdout
+
+
+def dosya_sistemleri_hazir():
+    """Kurulumun kullandığı dosya sistemleri çekirdekte var mı? Disk silinmeden ÖNCE bakılır."""
+    def var():
+        try:
+            with open("/proc/filesystems") as f:
+                return {s.split()[-1] for s in f if s.strip()}
+        except OSError:
+            return set()
+    gerekli = {"btrfs", "ext4", "vfat"}
+    eksik = gerekli - var()
+    for fs in eksik:
+        subprocess.run(["modprobe", fs], capture_output=True)
+    return not (gerekli - var())
+
+
+def disk_agaci(disk):
+    """lsblk: disk ve bölümleri (bayt, tam yollar)."""
+    j = json.loads(calis("lsblk", "-J", "-b", "-p", "-o",
+                         "NAME,TYPE,FSTYPE,PARTTYPE,PARTLABEL,LABEL,SIZE,PTTYPE,MOUNTPOINTS", disk))
+    return j["blockdevices"][0]
+
+
+GENISLETILMIS = ("0x5", "0xf", "0x85")
+
+
+def bolumler(disk):
+    """Gerçek bölümler (MBR'deki genişletilmiş bölüm kabı hariç)."""
+    d = disk_agaci(disk)
+    return [c["name"] for c in d.get("children") or []
+            if c.get("type") == "part" and (c.get("parttype") or "").lower() not in GENISLETILMIS]
+
+
+def bolum_no(aygit):
+    return int(open(f"/sys/class/block/{os.path.basename(aygit)}/partition").read().strip())
+
+
+def uuid(aygit):
+    return calis("blkid", "-s", "UUID", "-o", "value", aygit).strip()
+
+
+ESP_TURU = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+BIOS_TURU = "21686148-6449-6e6f-744e-656564454649"
+EN_AZ_ANGORA = 40 * 10**9      # yanına kurulumda AngoraOS'a ayrılacak en az alan
+DIGER_PAYI = 20 * 10**9        # küçültülen bölümde kalacak en az boş alan (diğer sistemin güncellemeleri için)
+MIB = 1 << 20
+
+
+def _esp_mi(c):
+    return (c.get("parttype") or "").lower() in (ESP_TURU, "0xef")
+
+
+def diger_sistem_adi(c):
+    """Bölümdeki işletim sisteminin sade adı ("Windows", "Ubuntu 24.04 LTS"…)."""
+    if (c.get("fstype") or "") == "ntfs":
+        return "Windows"
+    yer = "/mnt/angora-diger"
+    os.makedirs(yer, exist_ok=True)
+    ad = "Linux"
+    if subprocess.run(["mount", "-t", "ext4", "-o", "ro,noload", c["name"], yer], capture_output=True).returncode == 0:
+        try:
+            for s in open(os.path.join(yer, "etc/os-release"), encoding="utf-8", errors="replace"):
+                if s.startswith("PRETTY_NAME="):
+                    ad = s.split("=", 1)[1].strip().strip('"') or ad
+                    break
+        except OSError:
+            pass
+        finally:
+            subprocess.run(["umount", yer], capture_output=True)
+    return ad
+
+
+def diger_bilgi(disk):
+    """Diskteki Windows ya da Linux'un yanına kurulabilir mi? Hiçbir şeyi değiştirmez.
+    {"uygun": False, "neden"} ya da {"uygun": True, "parca", "fs", "ad", "esp", "boyut", "enAz", "enCok", "oneri",
+    "mbr", "mantiksal"}. (Eski adlarla uyum: "ntfsBoyut" = "boyut".)"""
+    def hayir(neden):
+        return {"uygun": False, "neden": neden}
+    efi = os.path.isdir("/sys/firmware/efi")
+    d = disk_agaci(disk)
+    pt = (d.get("pttype") or "").lower()
+    if pt not in ("gpt", "dos"):
+        return hayir("Bu diskin bölümleri okunamadı.")
+    parcalar = [c for c in d.get("children") or [] if c.get("type") == "part"]
+    # BitLocker (Cihaz şifrelemesi): şifreli bölüm buradan küçültülmez (verileri bozabilir) ve şifre kapatılmaz.
+    # Windows kendi bölümünü şifreliyken küçültebilir; AngoraOS o boşluğa kurulur, Windows bölümüne hiç dokunulmaz.
+    kilitli = [c for c in parcalar if (c.get("fstype") or "").lower() == "bitlocker"]
+    esp = next((c["name"] for c in parcalar if _esp_mi(c)), "")
+    if efi and not esp:
+        return hayir("Diskteki sistem eski BIOS kipinde kurulu. Yanına kurmak için AngoraOS kurulum belleğini de eski "
+                     "BIOS (Legacy / CSM) kipinde başlatın.")
+    if not efi and esp and pt == "gpt":
+        return hayir("Diskteki sistem UEFI kipinde kurulu. Yanına kurmak için AngoraOS kurulum belleğini UEFI kipinde "
+                     "başlatın.")
+    # Küçültülecek bölüm: en büyük NTFS (Windows) ya da ext4 (Linux) bölümü; AngoraOS'un kendi bölümleri hariç
+    adaylar = [c for c in parcalar if (c.get("fstype") or "") in ("ntfs", "ext4")
+               and int(c.get("size") or 0) >= 30 * 10**9
+               and (c.get("label") or "") not in ("boot", "AngoraOS")]
+    if kilitli:
+        adaylar = kilitli
+    if not adaylar:
+        return hayir("Bu diskte küçültülebilecek bir Windows ya da Linux bölümü bulunamadı.")
+    w = max(adaylar, key=lambda c: int(c.get("size") or 0))
+    fs = (w.get("fstype") or "").lower()
+    boyut = int(w.get("size") or 0)
+    if fs != "bitlocker" and any(m for m in (w.get("mountpoints") or []) if m):
+        subprocess.run(["umount", w["name"]], capture_output=True)
+    # MBR: en fazla 4 ana bölüm. AngoraOS iki bölüm ister (açılış + sistem).
+    mbr = pt == "dos"
+    mantiksal = False
+    if mbr and not shutil.which("sfdisk"):
+        return hayir("Bu kurulum belleği eski bölümleme biçimindeki (MBR) diskleri küçültemiyor. Kurulum belleğini en "
+                     "son AngoraOS görüntüsüyle yeniden hazırlayın.")
+    if mbr:
+        if d.get("size") and int(d["size"]) > 2 * 2**40:
+            return hayir("Bu disk eski bölümleme biçiminde (MBR) ve 2 TB'tan büyük; yanına kurulamaz.")
+        no = bolum_no(w["name"])
+        ana = [c for c in parcalar if bolum_no(c["name"]) <= 4]
+        genis = any((c.get("parttype") or "").lower() in GENISLETILMIS for c in parcalar)
+        if no > 4:
+            mantiksal = True                      # küçülen bölüm genişletilmiş alanın içinde: boşluk da orada
+        elif 4 - len(ana) >= 2:
+            mantiksal = False
+        elif 4 - len(ana) == 1 and not genis:
+            mantiksal = True                      # tek boş yuva: genişletilmiş bölüm açılıp içine iki bölüm
+        else:
+            return hayir("Bu diskte yeni bölüm açılacak yer kalmamış (eski MBR biçiminde en fazla dört ana bölüm "
+                         "olabilir). \"Diski sil ve kur\"u seçebilir ya da diğer sistemden bir bölüm silebilirsiniz.")
+    if esp:
+        os.makedirs("/mnt/angora-esp", exist_ok=True)
+        if subprocess.run(["mount", "-o", "ro", esp, "/mnt/angora-esp"], capture_output=True).returncode == 0:
+            try:
+                st = os.statvfs("/mnt/angora-esp")
+                bos = st.f_bavail * st.f_frsize
+            finally:
+                subprocess.run(["umount", "/mnt/angora-esp"], capture_output=True)
+            if efi and bos < 16 * MIB:
+                return hayir("Diskin açılış bölümünde (EFI) yer kalmamış.")
+    if fs == "bitlocker":
+        bos_ek = bitisik_bos(disk, w["name"])
+        if bos_ek < EN_AZ_ANGORA:
+            simdi = f" (şu an {bos_ek // 10**9} GB boş)" if bos_ek >= 10**9 else ""
+            return hayir("Windows sürücüsü BitLocker ile şifreli; şifreyi ve Windows'u olduğu gibi bırakarak kurmak "
+                         "için önce Windows'ta AngoraOS'a yer ayırın" + simdi + ". Kurulum belleğindeki \"AngoraOS için "
+                         "yer aç\" dosyasını Windows'ta çalıştırın ya da Disk Yönetimi'nde C: sürücüsüne sağ tıklayıp "
+                         "\"Birimi Küçült\" ile en az 40 GB (önerilen 100 GB) ayırın. Sonra bu ekrana dönün.")
+        return {"uygun": True, "parca": w["name"], "fs": fs, "ad": "Windows", "esp": esp, "boyut": int(w.get("size") or 0),
+                "ntfsBoyut": int(w.get("size") or 0), "bosEk": bos_ek, "enAz": 0, "enCok": 0, "oneri": 0,
+                "mbr": mbr, "mantiksal": mantiksal, "kilitli": True}
+    ad = diger_sistem_adi(w)
+    if fs == "ntfs":
+        r = subprocess.run(["ntfsresize", "--info", "--force", "--no-progress-bar", w["name"]], capture_output=True,
+                           text=True, env={**os.environ, "LC_ALL": "C"})
+        cikti = (r.stdout or "") + (r.stderr or "")
+        m = re.search(r"resize at (\d+) bytes", cikti)
+        if not m:
+            if "hibernat" in cikti.lower() or "fast restart" in cikti.lower():
+                return hayir("Windows tam kapatılmamış (Hızlı Başlatma). Windows'u açıp Shift tuşuna basılıyken Kapat'a "
+                             "tıklayın, sonra yeniden deneyin.")
+            if "chkdsk" in cikti.lower() or "inconsistent" in cikti.lower() or "dirty" in cikti.lower():
+                return hayir("Windows bölümünde onarılmamış hatalar var. Windows'ta komut isteminde \"chkdsk C: /f\" "
+                             "çalıştırıp bilgisayarı yeniden başlatın, sonra yeniden deneyin.")
+            return hayir("Windows bölümü okunamadı; küçültme güvenli değil.")
+        en_az_diger = int(m.group(1)) + DIGER_PAYI
+    else:
+        # Önce salt okunur denetim: hata varsa hiçbir şey yapılmaz
+        r = subprocess.run(["e2fsck", "-f", "-n", w["name"]], capture_output=True, text=True,
+                           env={**os.environ, "LC_ALL": "C"})
+        if r.returncode not in (0,):
+            return hayir(f"{ad} bölümünde onarılmamış hatalar var; küçültme güvenli değil. {ad}'u açıp bilgisayarı "
+                         "düzgünce kapatın ya da diski onarın, sonra yeniden deneyin.")
+        r = subprocess.run(["resize2fs", "-P", w["name"]], capture_output=True, text=True,
+                           env={**os.environ, "LC_ALL": "C"})
+        m = re.search(r"minimum size of the filesystem:\s*(\d+)", (r.stdout or "") + (r.stderr or ""))
+        b = re.search(r"Block size:\s*(\d+)", calis("dumpe2fs", "-h", w["name"], denetle=False))
+        if not m or not b:
+            return hayir(f"{ad} bölümü okunamadı; küçültme güvenli değil.")
+        en_az_diger = int(m.group(1)) * int(b.group(1)) + DIGER_PAYI
+    en_cok = (boyut - en_az_diger) // MIB * MIB
+    # Bölümün hemen ardındaki ayrılmamış alan da AngoraOS'a eklenir (bölücü bunu da gösterir)
+    bos_ek = bitisik_bos(disk, w["name"])
+    if en_cok + bos_ek < EN_AZ_ANGORA:
+        return hayir(f"{ad} bölümünde yeterli boş alan yok. AngoraOS için en az 40 GB gerekir; dosya silip yeniden "
+                     "deneyin.")
+    en_az = -(-max(0, EN_AZ_ANGORA - bos_ek) // MIB) * MIB
+    en_cok = max(en_cok, en_az)
+    toplam_oneri = max(EN_AZ_ANGORA, (boyut + bos_ek - en_az_diger + DIGER_PAYI) // 2)
+    oneri = max(en_az, min(en_cok, toplam_oneri - bos_ek)) // MIB * MIB
+    return {"uygun": True, "parca": w["name"], "fs": fs, "ad": ad, "esp": esp, "boyut": boyut, "ntfsBoyut": boyut,
+            "bosEk": bos_ek, "enAz": en_az, "enCok": en_cok, "oneri": oneri, "mbr": mbr, "mantiksal": mantiksal}
+
+
+def bitisik_bos(disk, parca):
+    """Bölümün hemen ardından başlayan ayrılmamış alan (bayt; 1 MiB'tan küçükse 0)."""
+    try:
+        ss = int(calis("blockdev", "--getss", disk).strip())
+        ad = os.path.basename(parca)
+        bas = int(open(f"/sys/class/block/{ad}/start").read()) * 512 // ss
+        son = bas + int(open(f"/sys/class/block/{ad}/size").read()) * 512 // ss - 1
+        for s in calis("parted", "-m", "-s", disk, "unit", "s", "print", "free").splitlines():
+            p = s.rstrip(";").split(":")
+            if len(p) >= 5 and p[4] == "free":
+                fb, fs_ = int(p[1].rstrip("s")), int(p[2].rstrip("s"))
+                if son < fb <= son + 2048 + 1:
+                    b = (fs_ - fb + 1) * ss
+                    return b // MIB * MIB if b >= 2 * MIB else 0
+    except (RuntimeError, OSError, ValueError):
+        pass
+    return 0
+
+
+def bolum_tablosunda_kucult(disk, parca, yeni_bayt):
+    """Bölüm kaydını aynı başlangıç, tür, kimlik, ad ve özniteliklerle yeni boyuta yazar (GPT: sgdisk, MBR: sfdisk)."""
+    ss = int(calis("blockdev", "--getss", disk).strip())
+    yeni_sektor = yeni_bayt // ss
+    if (disk_agaci(disk).get("pttype") or "").lower() == "gpt":
+        no = bolum_no(parca)
+        b = calis("sgdisk", "-i", str(no), disk)
+
+        def al(desen):
+            m = re.search(desen, b)
+            if not m:
+                raise RuntimeError("Bölüm bilgisi okunamadı. Diğer sistem açılmaya devam eder; yeniden deneyebilirsiniz.")
+            return m.group(1)
+        tur = al(r"Partition GUID code:\s*([0-9A-Fa-f-]{36})")
+        kimlik = al(r"Partition unique GUID:\s*([0-9A-Fa-f-]{36})")
+        ilk = int(al(r"First sector:\s*(\d+)"))
+        ad = al(r"Partition name:\s*'(.*)'")
+        oz = int(al(r"Attribute flags:\s*([0-9A-Fa-f]+)"), 16)
+        komut = ["sgdisk", "-d", str(no), "-n", f"{no}:{ilk}:{ilk + yeni_sektor - 1}", "-t", f"{no}:{tur}",
+                 "-u", f"{no}:{kimlik}", "-c", f"{no}:{ad}"]
+        for bit in range(64):
+            if oz >> bit & 1:
+                komut += ["-A", f"{no}:set:{bit}"]
+        calis(*komut, disk)
+        calis("partprobe", disk, denetle=False)
+        calis("udevadm", "settle")
+        return
+    dokum = calis("sfdisk", "--dump", disk)
+    satirlar, bulundu = [], False
+    for s in dokum.splitlines():
+        if re.match(rf"^{re.escape(parca)}\s*:", s):
+            s, n = re.subn(r"size=\s*\d+", f"size={yeni_sektor}", s)
+            bulundu = n == 1
+        satirlar.append(s)
+    if not bulundu:
+        raise RuntimeError("Bölüm tablosu okunamadı. Diğer sistem açılmaya devam eder; yeniden deneyebilirsiniz.")
+    calis("sfdisk", "--no-reread", "--no-tell-kernel", "-q", disk, girdi="\n".join(satirlar) + "\n")
+    calis("partprobe", disk, denetle=False)
+    calis("udevadm", "settle")
+
+
+def bos_alan(disk, sonra_sektor):
+    """parted'a göre 'sonra_sektor'den sonra başlayan en büyük boş alan: (başlangıç, bitiş) sektör."""
+    cikti = calis("parted", "-m", "-s", disk, "unit", "s", "print", "free")
+    en = None
+    for s in cikti.splitlines():
+        p = s.rstrip(";").split(":")
+        if len(p) >= 5 and p[4] == "free":
+            bas, son = int(p[1].rstrip("s")), int(p[2].rstrip("s"))
+            if bas >= sonra_sektor - 1 and (en is None or son - bas > en[1] - en[0]):
+                en = (bas, son)
+    if not en:
+        raise RuntimeError("Küçültülen bölümden sonra boş alan bulunamadı.")
+    return en
+
+
+def diger_kucult(disk, bilgi, ayir):
+    """Diğer sistemin bölümünü 'ayir' bayt küçültür, boşalan yere /boot + kök (gerekirse BIOS açılış bölümü) açar.
+    (boot, kok) döner. Sıra güvenlidir: önce dosya sistemi küçülür (diğer sistem açılabilir kalır), sonra bölüm kaydı."""
+    w = bilgi["parca"]
+    ad = bilgi.get("ad") or "Diğer sistem"
+    yeni = (int(bilgi["boyut"]) - ayir) // MIB * MIB
+    kucult = ayir >= MIB          # bölümden sonra yeterli boş alan varsa diğer sisteme hiç dokunulmaz
+    if not kucult:
+        yeni = int(bilgi["boyut"])
+    if bilgi["fs"] == "bitlocker" and kucult:
+        raise RuntimeError("Windows sürücüsü şifreli; buradan küçültülemez. Windows'ta yer ayırıp yeniden deneyin.")
+    if bilgi["fs"] != "bitlocker":
+        subprocess.run(["umount", "-lf", w], capture_output=True)
+    if not kucult:
+        pass
+    elif bilgi["fs"] == "ntfs":
+        calis("ntfsresize", "--no-action", "--force", "--no-progress-bar", "-s", str(yeni), w)
+        calis("ntfsresize", "--force", "--no-progress-bar", "-s", str(yeni), w)
+    else:
+        r = subprocess.run(["e2fsck", "-f", "-p", w], capture_output=True, text=True)
+        if r.returncode >= 4:
+            raise RuntimeError(f"{ad} bölümünde onarılamayan hatalar var; hiçbir değişiklik yapılmadı.")
+        # Dosya sistemi bölümden biraz küçük tutulur (yuvarlama payı); bölüm kaydı tam 'yeni' olur
+        calis("resize2fs", w, f"{(yeni - 4 * MIB) // 1024}K")
+    ss = int(calis("blockdev", "--getss", disk).strip())
+    bas = int(open(f"/sys/class/block/{os.path.basename(w)}/start").read().strip()) * 512 // ss
+    if kucult:
+        bolum_tablosunda_kucult(disk, w, yeni)
+    once = set(bolumler(disk))
+    hiza = MIB // ss
+    fb, fs_ = bos_alan(disk, bas + yeni // ss)
+    fb = -(-fb // hiza) * hiza                                 # 1 MiB hizalı başlangıç
+    boot_son = fb + (1 << 30) // ss - 1
+    if bilgi.get("mbr"):
+        if bilgi.get("mantiksal"):
+            genis_var = any((c.get("parttype") or "").lower() in GENISLETILMIS
+                            for c in disk_agaci(disk).get("children") or [])
+            if not genis_var:
+                calis("parted", "-s", "-a", "none", disk, "unit", "s", "mkpart", "extended", str(fb), str(fs_))
+            # Her mantıksal bölümün önünde kendi kayıt alanı (EBR) olur: 1 MiB boşluk bırakılır
+            fb += hiza
+            boot_son = fb + (1 << 30) // ss - 1
+            tur = "logical"
+        else:
+            tur = "primary"
+        calis("parted", "-s", "-a", "none", disk, "unit", "s", "mkpart", tur, "ext4", str(fb), str(boot_son))
+        kok_bas = -(-(boot_son + 1 + (hiza if tur == "logical" else 0)) // hiza) * hiza
+        calis("parted", "-s", "-a", "none", disk, "unit", "s", "mkpart", tur, "btrfs", str(kok_bas), str(fs_))
+    else:
+        if not os.path.isdir("/sys/firmware/efi") and not any(
+                (c.get("parttype") or "").lower() == BIOS_TURU for c in disk_agaci(disk).get("children") or []):
+            # Eski BIOS + GPT: GRUB'un çekirdek parçası için 1 MiB'lık açılış bölümü
+            calis("sgdisk", "-n", f"0:{fb}:{fb + hiza - 1}", "-t", "0:ef02", "-c", "0:BIOS", disk)
+            fb += hiza
+            boot_son = fb + (1 << 30) // ss - 1
+        calis("sgdisk", "-n", f"0:{fb}:{boot_son}", "-t", "0:8300", "-c", "0:AngoraOS boot", disk)
+        calis("sgdisk", "-n", f"0:{boot_son + 1}:{fs_}", "-t", "0:8300", "-c", "0:AngoraOS", disk)
+    calis("partprobe", disk, denetle=False)
+    calis("udevadm", "settle")
+    time.sleep(1)
+    turler = {c["name"]: (c.get("parttype") or "").lower() for c in disk_agaci(disk).get("children") or []}
+    yeniler = sorted((b for b in set(bolumler(disk)) - once if turler.get(b) != BIOS_TURU), key=bolum_no)
+    if len(yeniler) != 2:
+        raise RuntimeError(f"{ad} bölümü küçültüldü ama AngoraOS bölümleri oluşturulamadı. {ad} açılmaya devam eder; "
+                           "yeniden deneyebilirsiniz.")
+    return yeniler[0], yeniler[1]
+
+
+# ── Kurulu AngoraOS (yeniden yükleme ve yedekten geri yükleme) ────
+def mevcut_kurulum(disk):
+    """Diskte AngoraOS var mı? {"kok", "sifreli", "boot", "esp"} ya da None."""
+    d = disk_agaci(disk)
+    parcalar = [c for c in d.get("children") or [] if c.get("type") == "part"]
+    kok = next((c for c in parcalar if (c.get("fstype") or "") == "btrfs" and (c.get("label") or "") == "AngoraOS"), None)
+    sifreli = False
+    if not kok:
+        kok = next((c for c in parcalar if (c.get("fstype") or "") == "crypto_LUKS"
+                    and (c.get("partlabel") or "") == "AngoraOS"), None)
+        sifreli = kok is not None
+    if not kok:
+        return None
+    boot = next((c["name"] for c in parcalar if (c.get("fstype") or "") == "ext4" and (c.get("label") or "") == "boot"), "")
+    esp = next((c["name"] for c in parcalar if _esp_mi(c)), "")
+    return {"kok": kok["name"], "sifreli": sifreli, "boot": boot, "esp": esp}
+
+
+def kok_ac(m, sifre):
+    """Kök bölümünü (gerekirse şifresini çözerek) açar; btrfs aygıtını döndürür."""
+    if not m["sifreli"]:
+        return m["kok"]
+    if not sifre:
+        raise RuntimeError("Disk şifreli; disk parolasını girin.")
+    subprocess.run(["cryptsetup", "close", KOK_ADI], capture_output=True)
+    r = subprocess.run(["cryptsetup", "open", "--key-file", "-", m["kok"], KOK_ADI], input=sifre,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("Disk parolası yanlış." if r.returncode == 2 else "Diskin şifresi çözülemedi.")
+    return "/dev/mapper/" + KOK_ADI
+
+
+def satirlar(yol):
+    try:
+        return open(yol, encoding="utf-8").read().splitlines()
+    except OSError:
+        return []
+
+
+def kullanicilari_tasi(eski, yeni):
+    """Eski sistemdeki kullanıcı hesapları (UID 1000-59999), kendi grupları ve üye oldukları sistem grupları yeni
+    sisteme eklenir. Yeni sistemin sistem hesaplarına dokunulmaz (paketlerin kimlik numaraları değişmiş olabilir)."""
+    pw = [s.split(":") for s in satirlar(eski + "/etc/passwd") if s.count(":") == 6]
+    kullanicilar = [p for p in pw if p[2].isdigit() and 1000 <= int(p[2]) < 60000]
+    if not kullanicilar:
+        return []
+    adlar = {p[0] for p in kullanicilar}
+    yeni_pw = satirlar(yeni + "/etc/passwd")
+    var = {s.split(":")[0] for s in yeni_pw}
+    yeni_pw += [":".join(p) for p in kullanicilar if p[0] not in var]
+    eski_sh = {s.split(":")[0]: s for s in satirlar(eski + "/etc/shadow")}
+    yeni_sh = satirlar(yeni + "/etc/shadow")
+    var_sh = {s.split(":")[0] for s in yeni_sh}
+    yeni_sh += [eski_sh[a] for a in sorted(adlar) if a in eski_sh and a not in var_sh]
+
+    def grup_birlestir(dosya, gid_alani):
+        eski_g = [s.split(":") for s in satirlar(eski + dosya) if s.count(":") == 3]
+        yeni_g = [s.split(":") for s in satirlar(yeni + dosya) if s.count(":") == 3]
+        yeni_ad = {g[0]: g for g in yeni_g}
+        eski_gid = {g[0]: g[2] for g in (s.split(":") for s in satirlar(eski + "/etc/group")) if len(g) == 4}
+        for g in eski_g:
+            uyeler = [u for u in g[3].split(",") if u in adlar]
+            gid = eski_gid.get(g[0], "")
+            kendi = gid.isdigit() and 1000 <= int(gid) < 60000
+            if g[0] not in yeni_ad:
+                if kendi:
+                    yeni_g.append(g)
+                    yeni_ad[g[0]] = g
+                continue
+            if uyeler:
+                h = yeni_ad[g[0]]
+                mevcut = [u for u in h[3].split(",") if u]
+                h[3] = ",".join(mevcut + [u for u in uyeler if u not in mevcut])
+        return [":".join(g) for g in yeni_g]
+    yeni_gr = grup_birlestir("/etc/group", 2)
+    yeni_gs = grup_birlestir("/etc/gshadow", None)
+    for dosya, icerik, kip in (("/etc/passwd", yeni_pw, 0o644), ("/etc/shadow", yeni_sh, 0o640),
+                               ("/etc/group", yeni_gr, 0o644), ("/etc/gshadow", yeni_gs, 0o640)):
+        with open(yeni + dosya, "w", encoding="utf-8") as f:
+            f.write("\n".join(icerik) + "\n")
+        os.chmod(yeni + dosya, kip)
+    for dosya in ("/etc/subuid", "/etc/subgid"):
+        ek = [s for s in satirlar(eski + dosya) if s.split(":")[0] in adlar]
+        mevcut = satirlar(yeni + dosya)
+        ad_var = {s.split(":")[0] for s in mevcut}
+        with open(yeni + dosya, "w", encoding="utf-8") as f:
+            f.write("\n".join(mevcut + [s for s in ek if s.split(":")[0] not in ad_var]) + "\n")
+    return sorted(adlar)
+
+
+# Yeniden yüklemede eski sistemden taşınan ayarlar (dosya ya da klasör; yoksa atlanır)
+KORUNANLAR = ["etc/hostname", "etc/hosts", "etc/default/locale", "etc/default/keyboard", "etc/locale.gen", "etc/timezone",
+              "etc/localtime", "etc/adjtime", "etc/machine-id", "etc/NetworkManager/system-connections",
+              "etc/ssh/ssh_host_ed25519_key", "etc/ssh/ssh_host_ed25519_key.pub", "etc/ssh/ssh_host_rsa_key",
+              "etc/ssh/ssh_host_rsa_key.pub", "etc/ssh/ssh_host_ecdsa_key", "etc/ssh/ssh_host_ecdsa_key.pub",
+              "var/lib/bluetooth", "var/lib/fprint", "var/lib/AccountsService", "var/lib/flatpak",
+              "etc/angora", "var/lib/angora", "etc/sudoers.d", "etc/sddm.conf.d", "etc/fwupd", "etc/cups"]
+
+
+def ayarlari_tasi(eski, yeni):
+    for y in KORUNANLAR:
+        k, h = os.path.join(eski, y), os.path.join(yeni, y)
+        if not os.path.lexists(k):
+            continue
+        if os.path.isdir(h) and not os.path.islink(h):
+            shutil.rmtree(h)
+        elif os.path.lexists(h):
+            os.remove(h)
+        os.makedirs(os.path.dirname(h), exist_ok=True)
+        # btrfs'de "--reflink": büyük klasörler (flatpak) kopyalanmadan anında taşınır
+        calis("cp", "-a", "--reflink=auto", k, h)
+    # İlk açılış hesabının kalıntıları taşınmasın
+    for y in ("etc/sudoers.d/angora-ilk", "etc/sddm.conf.d/20-ilk.conf", "etc/sudoers.d/angora"):
+        if os.path.exists(os.path.join(yeni, y)):
+            os.remove(os.path.join(yeni, y))
+
+
+def erisimi_tasi():
+    """Kurulum ekranında açılan erişilebilirlik ayarları (Sesli Anlatım, Büyüteç, metin boyutu…) kurulu sisteme
+    taşınır: /etc/angora/erisim.json Kurulum Yardımcısı'nın, yeni hesapların ve giriş ekranının başlangıç ayarıdır
+    (angora/araclar.py ayar_oku). Böylece görme engelli kullanıcı ilk açılışta da Sesli Anlatım'la karşılanır."""
+    try:
+        from angora import erisim
+        with open(f"/home/{CANLI_KULLANICI}/.config/angora/ayarlar.json", encoding="utf-8") as f:
+            secilen = erisim.sistem_icin(json.load(f))
+    except (ImportError, OSError, ValueError):
+        return
+    if not secilen:
+        return
+    os.makedirs(HEDEF + "/etc/angora", exist_ok=True)
+    with open(HEDEF + "/etc/angora/erisim.json", "w", encoding="utf-8") as f:
+        json.dump(secilen, f, ensure_ascii=False, indent=2)
+    os.chmod(HEDEF + "/etc/angora/erisim.json", 0o644)
+
+
+def temizle():
+    for alt in ("boot/efi", "boot", "home", "swap", "sys/firmware/efi/efivars", "run", "dev/pts", "dev", "sys", "proc", ""):
+        subprocess.run(["umount", "-lf", os.path.join(HEDEF, alt)], capture_output=True)
+    subprocess.run(["umount", "-lf", BTRFS_KOK], capture_output=True)
+    subprocess.run(["umount", "-lf", "/mnt/angora-eski"], capture_output=True)
+    subprocess.run(["cryptsetup", "close", KOK_ADI], capture_output=True)
+
+
+def dikte_modellerini_kopyala():
+    """Dikte / Canlı Altyazı modelleri (whisper) ISO'da squashfs dışında durur (/live/modeller, 4 GiB sınırı):
+    hedef diske /usr/lib/angora/dikte/modeller/ altına kopyalanır, kopyalarken ISO'daki SHA256SUMS ile doğrulanır.
+    Yer yetmez ya da kopya bozulursa o model atlanır (Dikte daha küçük modelle ya da hiç görünmeden çalışır);
+    kurulum durmaz. (yüzde 78 → 80)"""
+    import hashlib
+    kaynak = os.path.join(os.path.dirname(SQUASH), "modeller")
+    if not os.path.isdir(kaynak):
+        return
+    ozet = {}
+    try:
+        for s in satirlar(os.path.join(kaynak, "SHA256SUMS")):
+            p = s.split()
+            if len(p) == 2:
+                ozet[p[1]] = p[0]
+    except OSError:
+        pass
+    # Önce hızlı model: yer darsa en azından o gelsin
+    adlar = sorted((f for f in os.listdir(kaynak) if f.endswith(".bin")), key=lambda f: ("turbo" not in f, f))
+    toplam = sum(os.path.getsize(os.path.join(kaynak, f)) for f in adlar) or 1
+    hedef = HEDEF + "/usr/lib/angora/dikte/modeller"
+    os.makedirs(hedef, exist_ok=True)
+    biten = 0
+    for ad in adlar:
+        k, h = os.path.join(kaynak, ad), os.path.join(hedef, ad)
+        boy = os.path.getsize(k)
+        if shutil.disk_usage(hedef).free < boy + 3 * 1024 ** 3:      # sisteme en az 3 GB boş yer kalsın
+            print(f"angora-kur: {ad} için yer yok, atlandı", file=sys.stderr)
+            continue
+        hs = hashlib.sha256()
+        try:
+            with open(k, "rb") as fk, open(h + ".part", "wb") as fh:
+                while True:
+                    v = fk.read(8 * 1024 * 1024)
+                    if not v:
+                        break
+                    hs.update(v)
+                    fh.write(v)
+                    onceki = biten * 20 // toplam
+                    biten += len(v)
+                    if biten * 20 // toplam != onceki:          # %5'te bir bildir
+                        bildir(78 + 2 * biten / toplam, f"Dikte modelleri kopyalanıyor… %{100 * biten // toplam}")
+            if ad in ozet and hs.hexdigest() != ozet[ad]:
+                raise OSError("özet tutmadı")
+            os.chmod(h + ".part", 0o644)
+            os.replace(h + ".part", h)
+        except OSError as e:
+            print(f"angora-kur: {ad} kopyalanamadı: {e}", file=sys.stderr)
+            try:
+                os.remove(h + ".part")
+            except OSError:
+                pass
+
+
+YAMA_SILINEN = "usr/share/angora/yama/silinen.txt"
+
+
+def yama_katmanlari():
+    """ISO'ya baştan derlenmeden eklenen güncelleme katmanları (/live/yama-*.squashfs), ad sırasıyla.
+    Canlı oturumda live-boot bunları ana kalıbın üstüne bindirir; kurulumda da aynı sırayla hedefe açılır."""
+    d = os.path.dirname(SQUASH)
+    try:
+        return sorted(os.path.join(d, f) for f in os.listdir(d) if re.fullmatch(r"yama-[\w.+~-]+\.squashfs", f))
+    except OSError:
+        return []
+
+
+def _yama_sil(liste):
+    """Silinenler listesindeki yolları hedeften kaldırır (yalnız hedefin içi). Kaldırılan sayısını döndürür."""
+    kok = os.path.realpath(HEDEF)
+    silinen = 0
+    for s in liste:
+        s = s.strip()
+        if not s or s.startswith("#"):
+            continue
+        yol = os.path.normpath(os.path.join(kok, s.lstrip("/")))
+        # Üst klasörlerdeki bağlantılar izlenerek hedefin dışına çıkılmaz
+        if not yol.startswith(kok + "/") or os.path.realpath(os.path.dirname(yol)) != os.path.dirname(yol):
+            continue
+        try:
+            if os.path.isdir(yol) and not os.path.islink(yol):
+                shutil.rmtree(yol)
+            elif os.path.lexists(yol):
+                os.remove(yol)
+            else:
+                continue
+            silinen += 1
+        except OSError as e:
+            print(f"angora-kur: silinemedi: {s}: {e}", file=sys.stderr, flush=True)
+    return silinen
+
+
+def yamalari_uygula():
+    """Her katman hedefe açılır ve katmanın silinenler listesi (paketlerin kaldırdığı dosyalar) uygulanır.
+    Katmanda silinen yollar canlı oturum için overlayfs "silindi" işaretleri (0/0 karakter aygıtı) olarak da durur;
+    o yollar önce silinir, katman açılır, açılan işaretler yeniden silinir. Katman yoksa hiçbir şey yapılmaz
+    (eski ve yeni ISO ikisiyle de çalışır). (yüzde 78)"""
+    katmanlar = yama_katmanlari()
+    for i, k in enumerate(katmanlar, 1):
+        bildir(78, "Güncellemeler ekleniyor…" if len(katmanlar) == 1 else f"Güncellemeler ekleniyor… ({i}/{len(katmanlar)})")
+        print(f"angora-kur: yama katmanı açılıyor: {os.path.basename(k)}", file=sys.stderr, flush=True)
+        r = subprocess.run(["unsquashfs", "-cat", k, YAMA_SILINEN], capture_output=True, text=True)
+        liste = r.stdout.splitlines() if r.returncode == 0 else []
+        _yama_sil(liste)
+        r = subprocess.run(["unsquashfs", "-f", "-n", "-d", HEDEF, k], capture_output=True, text=True)
+        if r.returncode != 0:
+            ayrinti = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1][-200:]
+            raise RuntimeError("Kurulum belleğindeki güncelleme katmanı okunamadı. Kurulum belleğini yeniden hazırlayıp "
+                               f"tekrar deneyin. (Ayrıntı: {os.path.basename(k)}: {ayrinti})")
+        if not liste:
+            liste = satirlar(os.path.join(HEDEF, YAMA_SILINEN))
+        silinen = _yama_sil(liste)
+        print(f"angora-kur: {os.path.basename(k)} uygulandı ({len(liste)} silinecek yol, {silinen} işaret kaldırıldı)",
+              file=sys.stderr, flush=True)
+
+
+GUNCELLEME_DENETIM = "https://angora.org.tr/depo/dists/kararli/InRelease"
+GUNCELLEME_GUNLUGU = "/var/log/angora-kurulum-guncelleme.log"
+
+
+def guncellemeleri_kur():
+    """İnternet varsa kurulu sisteme güncellemeler kurulum sırasında kurulur (apt full-upgrade + autoremove).
+    İnternet yoksa ya da bir şey ters giderse kurulum DURMAZ: yalnız günlüğe yazılır, kurulu sistem güncellemeleri
+    günlük denetimle sonra alır. Günlük: hedefte /var/log/angora-kurulum-guncelleme.log. (yüzde 96 → 98)
+    chroot bağlamaları (proc, sys, dev, run) açıkken çağrılır."""
+    gunluk = open(HEDEF + GUNCELLEME_GUNLUGU, "a", encoding="utf-8", errors="replace")
+
+    def yaz(m):
+        gunluk.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {m}\n")
+        gunluk.flush()
+        print(f"angora-kur: güncelleme: {m}", file=sys.stderr, flush=True)
+
+    def apt(*arg, sure):
+        komut = ("chroot", HEDEF, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8",
+                 "DEBIAN_FRONTEND=noninteractive", "SYSTEMD_OFFLINE=1", "apt-get", "-q", "-y",
+                 "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+                 "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30", "-o", "Acquire::Retries=2",
+                 "-o", "APT::Get::Show-Upgraded=true") + arg
+        yaz("$ apt-get " + " ".join(arg))
+        try:
+            r = subprocess.run(komut, stdout=gunluk, stderr=subprocess.STDOUT, timeout=sure)
+        except subprocess.TimeoutExpired:
+            yaz(f"zaman aşımı ({sure} sn)")
+            return False
+        yaz(f"çıkış kodu {r.returncode}")
+        return r.returncode == 0
+
+    yaz("kurulum sırasında güncelleme denetimi")
+    if subprocess.run(["curl", "-fsI", "--max-time", "8", "-o", "/dev/null", GUNCELLEME_DENETIM],
+                      capture_output=True).returncode != 0:
+        yaz("güncelleme sunucusuna ulaşılamadı (internet yok); atlandı, kurulu sistem güncellemeleri sonra alır")
+        gunluk.close()
+        return
+    bildir(96, "Güncellemeler indiriliyor…")
+    # Paket betikleri canlı sistemin servislerini yeniden başlatmasın
+    policy = HEDEF + "/usr/sbin/policy-rc.d"
+    policy_bizim = not os.path.lexists(policy)
+    if policy_bizim:
+        with open(policy, "w") as f:
+            f.write("#!/bin/sh\nexit 101\n")
+        os.chmod(policy, 0o755)
+    # Hedefin resolv.conf'u canlı sistemdeki NetworkManager dosyasına gider; yoksa geçici olarak canlınınki konur
+    resolv = HEDEF + "/etc/resolv.conf"
+    resolv_hedef = os.readlink(resolv) if os.path.islink(resolv) else None
+    resolv_gecici = False
+    if not os.path.exists(resolv) and os.path.exists("/etc/resolv.conf"):
+        os.remove(resolv) if os.path.lexists(resolv) else None
+        shutil.copyfile("/etc/resolv.conf", resolv)
+        resolv_gecici = True
+    try:
+        if not apt("update", sure=300):
+            yaz("paket listeleri alınamadı; güncelleme atlandı")
+            return
+        # İndirme zaman sınırlı; kurma yereldir, yarıda kesilmez (yarım kalan dpkg sistemi bozabilir)
+        if not apt("--download-only", "full-upgrade", sure=1800):
+            yaz("güncellemeler indirilemedi; atlandı")
+            return
+        bildir(97, "Güncellemeler kuruluyor…")
+        if not apt("--no-download", "full-upgrade", sure=3600):
+            yaz("güncellemelerin bir kısmı kurulamadı; yarım kalan yapılandırma tamamlanıyor")
+            subprocess.run(("chroot", HEDEF, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                            "LC_ALL=C.UTF-8", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--configure", "-a",
+                            "--force-confdef", "--force-confold"),
+                           stdout=gunluk, stderr=subprocess.STDOUT, timeout=1800)
+        apt("autoremove", "--purge", sure=1800)
+        # Yeni çekirdek geldiyse açılış menüsü onu da göstersin (initramfs'i paket kendisi üretir)
+        bildir(98, "Açılış yükleyicisi güncelleniyor…")
+        r = subprocess.run(("chroot", HEDEF, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                            "LC_ALL=C.UTF-8", "grub-mkconfig", "-o", "/boot/grub/grub.cfg"),
+                           stdout=gunluk, stderr=subprocess.STDOUT)
+        yaz(f"grub-mkconfig çıkış kodu {r.returncode}")
+        yaz("güncelleme tamam")
+    except (OSError, subprocess.SubprocessError) as e:
+        yaz(f"güncelleme hatası: {e}")
+    finally:
+        apt("clean", sure=120)
+        if policy_bizim and os.path.lexists(policy):
+            os.remove(policy)
+        if resolv_gecici:
+            os.remove(resolv)
+            if resolv_hedef:
+                os.symlink(resolv_hedef, resolv)
+        gunluk.close()
+
+
+def iso_diskte_mi(disk):
+    """Kurtarma ortamı bu diskteki bir dosyadan (/kurtarma/angoraos.iso) mı açıldı?"""
+    kaynak = calis("findmnt", "-no", "SOURCE", "/run/live/findiso", denetle=False).strip()
+    if not kaynak:
+        return False
+    try:
+        ust = os.path.basename(os.path.realpath(f"/sys/class/block/{os.path.basename(kaynak)}/.."))
+    except OSError:
+        return False
+    return ("/dev/" + ust) == disk or kaynak.startswith(disk)
+
+
+def main():
+    a = json.load(sys.stdin)
+    disk, sifre = a["disk"], a.get("sifre") or ""
+    kip = a.get("kip") or "tum"
+    dil = a.get("dil") if yerel_ayar_gecerli(a.get("dil")) else "tr_TR.UTF-8"
+    duzen, cesit = klavye_coz(a.get("klavye") or "tr")
+    makine = "angora"
+    if not os.path.exists(disk) or not os.path.exists(SQUASH):
+        raise RuntimeError("Hedef disk ya da kurulum görüntüsü bulunamadı.")
+    canli_disk = calis("findmnt", "-no", "SOURCE", "/run/live/medium", denetle=False).strip()
+    if canli_disk and canli_disk.startswith(disk):
+        raise RuntimeError("AngoraOS'u başlattığınız diske kurulum yapılamaz.")
+    if kip != "yenile" and iso_diskte_mi(disk):
+        raise RuntimeError("Kurtarma ortamı bu diskten çalışıyor; bu diske yalnız \"Yeniden Yükle\" yapılabilir "
+                           "(dosyalarınız korunur).")
+    if not dosya_sistemleri_hazir():
+        raise RuntimeError("Bu kurulum belleği diski hazırlayamıyor; diskinizde hiçbir değişiklik yapılmadı. "
+                           "Kurulum belleğini en son AngoraOS görüntüsüyle yeniden hazırlayıp tekrar deneyin.")
+    efi = os.path.isdir("/sys/firmware/efi")
+    yanina = kip == "yanina"
+    yenile = kip == "yenile"
+    esp_bicimle = False
+    mevcut = None
+
+    if yenile:
+        # 1) Kurulu sistemi bul; yalnız açılış bölümü yeniden biçimlenir, EFI bölümü ve dosyalar olduğu gibi kalır
+        bildir(1, "Kurulu sistem denetleniyor…")
+        temizle()
+        mevcut = mevcut_kurulum(disk)
+        if not mevcut:
+            raise RuntimeError("Bu diskte kurulu bir AngoraOS bulunamadı.")
+        if not mevcut["boot"] or (efi and not mevcut["esp"]):
+            raise RuntimeError("Kurulu sistemin açılış bölümleri bulunamadı; yeniden yükleme yapılamıyor.")
+        boot, esp, kok = mevcut["boot"], mevcut["esp"], mevcut["kok"]
+        # Önce şifre ve düzen denetlenir: bir sorun varsa diske hiç dokunulmamış olur
+        kok_aygit = kok_ac(mevcut, sifre)
+        os.makedirs(BTRFS_KOK, exist_ok=True)
+        calis("mount", kok_aygit, BTRFS_KOK)
+        if not os.path.isdir(BTRFS_KOK + "/@") or not os.path.isdir(BTRFS_KOK + "/@home"):
+            raise RuntimeError("Kurulu sistemin bölümleri beklenen düzende değil; yeniden yükleme yapılamıyor.")
+        bildir(3, "Dosya sistemleri hazırlanıyor…")
+    elif yanina:
+        # 1) Yanına: diğer sistemin bölümü küçültülür, boşalan yere /boot + kök; EFI bölümü ortak kullanılır
+        bildir(1, "Diğer sistem denetleniyor…")
+        temizle()
+        bilgi = diger_bilgi(disk)
+        if not bilgi["uygun"]:
+            raise RuntimeError(bilgi["neden"])
+        ayir = max(bilgi["enAz"], min(int(a.get("boyut") or bilgi["oneri"]), bilgi["enCok"])) // MIB * MIB
+        bildir(2, f"{bilgi['ad']} bölümü küçültülüyor…" if ayir >= MIB else "Disk hazırlanıyor…")
+        boot, kok = diger_kucult(disk, bilgi, ayir)
+        esp = bilgi["esp"]
+        bildir(5, "Dosya sistemleri oluşturuluyor…")
+    else:
+        # 1) Disk bölümleme: GPT · EFI 512M · BIOS boot 1M · /boot 1G · kök (btrfs, isteğe bağlı LUKS2)
+        bildir(2, "Disk hazırlanıyor…")
+        temizle()
+        for b in bolumler(disk):
+            subprocess.run(["umount", "-lf", b], capture_output=True)
+            subprocess.run(["swapoff", b], capture_output=True)
+        calis("wipefs", "-af", disk)
+        calis("sgdisk", "-Z", disk, denetle=False)
+        calis("sgdisk", "-n1:0:+512M", "-t1:ef00", "-c1:EFI",
+              "-n2:0:+1M", "-t2:ef02", "-c2:BIOS",
+              "-n3:0:+1G", "-t3:8300", "-c3:boot",
+              "-n4:0:0", "-t4:8300", "-c4:AngoraOS", disk)
+        calis("partprobe", disk, denetle=False)
+        calis("udevadm", "settle")
+        time.sleep(1)
+        b = bolumler(disk)
+        if len(b) < 4:
+            raise RuntimeError("Bölümler oluşturulamadı.")
+        esp, _bios, boot, kok = b[:4]
+        esp_bicimle = True
+        bildir(5, "Dosya sistemleri oluşturuluyor…")
+    if esp_bicimle:
+        calis("mkfs.vfat", "-F", "32", "-n", "EFI", esp)
+    calis("mkfs.ext4", "-F", "-q", "-L", "boot", boot)
+
+    secenek = "compress=zstd:1,noatime"
+    os.makedirs(BTRFS_KOK, exist_ok=True)
+    if yenile:
+        sifre_var = mevcut["sifreli"]
+        # Eski sistem "@onceki" olur (bir önceki yedek varsa silinir); yeni boş "@" açılır
+        if os.path.isdir(BTRFS_KOK + "/@onceki"):
+            bildir(4, "Eski sistem yedeği temizleniyor…")
+            calis("btrfs", "subvolume", "delete", "-R", BTRFS_KOK + "/@onceki", denetle=False)
+            if os.path.isdir(BTRFS_KOK + "/@onceki"):
+                calis("btrfs", "subvolume", "delete", BTRFS_KOK + "/@onceki")
+        os.rename(BTRFS_KOK + "/@", BTRFS_KOK + "/@onceki")
+        calis("btrfs", "subvolume", "create", BTRFS_KOK + "/@")
+        takas = os.path.isfile(BTRFS_KOK + "/@swap/swapfile")
+        takas_gb = 0
+    else:
+        kok_aygit = kok
+        sifre_var = bool(sifre)
+        if sifre:
+            bildir(6, "Disk şifreleniyor…")
+            calis("cryptsetup", "luksFormat", "--type", "luks2", "--batch-mode", "--key-file", "-", kok, girdi=sifre)
+            calis("cryptsetup", "open", "--key-file", "-", kok, KOK_ADI, girdi=sifre)
+            kok_aygit = "/dev/mapper/" + KOK_ADI
+        calis("mkfs.btrfs", "-f", "-q", "-L", "AngoraOS", kok_aygit)
+        calis("mount", kok_aygit, BTRFS_KOK)
+        # Hazırda bekletme için RAM kadar disk takası (ayrı alt birim; anlık görüntülere ve sıkıştırmaya girmez).
+        # Disk küçükse atlanır: zram (sıkıştırılmış RAM takası) her durumda vardır, pil bitince sistem güvenle kapanır.
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        try:
+            kok_boyut = int(calis("blockdev", "--getsize64", kok_aygit).strip())
+        except (RuntimeError, ValueError):
+            kok_boyut = 0
+        takas_gb = -(-ram // (1 << 30))
+        takas = kok_boyut >= max(64e9, ram * 4)
+        for alt in ("@", "@home") + (("@swap",) if takas else ()):
+            calis("btrfs", "subvolume", "create", BTRFS_KOK + "/" + alt)
+    os.makedirs(HEDEF, exist_ok=True)
+    calis("mount", "-o", f"subvol=@,{secenek}", kok_aygit, HEDEF)
+    for d in ("home", "boot"):
+        os.makedirs(os.path.join(HEDEF, d), exist_ok=True)
+    if not yenile:
+        # Yeniden yüklemede ev klasörleri kopyalamadan SONRA bağlanır: canlı kullanıcının ev klasörü (görüntüde
+        # /home/angora) gerçek ev klasörlerinin üstüne yazılmasın
+        calis("mount", "-o", f"subvol=@home,{secenek}", kok_aygit, HEDEF + "/home")
+    calis("mount", boot, HEDEF + "/boot")
+    if esp:
+        os.makedirs(HEDEF + "/boot/efi", exist_ok=True)
+        calis("mount", esp, HEDEF + "/boot/efi")
+
+    # 2) Sistem dosyalarını kopyala (yüzde 8 → 78)
+    bildir(8, "AngoraOS kopyalanıyor…")
+    s = subprocess.Popen(["unsquashfs", "-f", "-percentage", "-d", HEDEF, SQUASH], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, bufsize=1)
+    son = -1
+    gunluk = []
+    for satir in s.stdout:
+        m = re.search(r"(\d{1,3})\s*%?\s*$", satir.strip())
+        if not m and satir.strip():
+            gunluk = (gunluk + [satir.strip()])[-4:]
+        if m:
+            y = int(m.group(1))
+            if y != son and 0 <= y <= 100:
+                son = y
+                bildir(8 + y * 0.70, f"AngoraOS kopyalanıyor… %{y}")
+    if s.wait() != 0:
+        raise RuntimeError("Sistem dosyaları kopyalanamadı: " + " / ".join(gunluk))
+    yamalari_uygula()
+    if yenile:
+        # Canlı kullanıcı (görüntüdeki /home/angora) kaldırılır; sonra gerçek ev klasörleri bağlanır
+        calis("userdel", CANLI_KULLANICI, chroot=True, denetle=False)
+        for g in os.listdir(HEDEF + "/home"):
+            yol = os.path.join(HEDEF, "home", g)
+            shutil.rmtree(yol) if os.path.isdir(yol) and not os.path.islink(yol) else os.remove(yol)
+        calis("mount", "-o", f"subvol=@home,{secenek}", kok_aygit, HEDEF + "/home")
+    dikte_modellerini_kopyala()
+
+    # 3) Yapılandırma
+    bildir(80, "Sistem yapılandırılıyor…")
+    for d in ("proc", "sys", "dev", "dev/pts", "run"):
+        os.makedirs(os.path.join(HEDEF, d), exist_ok=True)
+        calis("mount", "--bind", "/" + d, os.path.join(HEDEF, d))
+    if efi and os.path.isdir("/sys/firmware/efi/efivars"):
+        subprocess.run(["mount", "--bind", "/sys/firmware/efi/efivars", HEDEF + "/sys/firmware/efi/efivars"], capture_output=True)
+
+    # Donanıma göre sürücü ve servisler (ekran kartı, parmak izi, sensör, hibrit grafik…)
+    bildir(81, "Donanım tanınıyor ve sürücüler ayarlanıyor…")
+    calis("/usr/lib/angora/angora-donanim", "uygula", "--kok", HEDEF, denetle=False)
+
+    kok_uuid = uuid(kok_aygit)
+    # Takas dosyası (hazırda bekletme): btrfs'nin kendi aracıyla, kopyalamasız (NOCOW) ve bitişik
+    uyanma = ""
+    if takas:
+        bildir(82, "Hazırda bekletme alanı hazırlanıyor…")
+        try:
+            os.makedirs(HEDEF + "/swap", exist_ok=True)
+            calis("mount", "-o", "subvol=@swap,noatime", kok_aygit, HEDEF + "/swap")
+            if not os.path.isfile(HEDEF + "/swap/swapfile"):
+                calis("btrfs", "filesystem", "mkswapfile", "--size", f"{takas_gb}g", HEDEF + "/swap/swapfile")
+            ofset = calis("btrfs", "inspect-internal", "map-swapfile", "-r", HEDEF + "/swap/swapfile").strip()
+            if not ofset.isdigit():
+                raise RuntimeError("takas dosyası konumu okunamadı")
+            uyanma = f" resume=UUID={kok_uuid} resume_offset={ofset}"
+            os.makedirs(HEDEF + "/etc/initramfs-tools/conf.d", exist_ok=True)
+            with open(HEDEF + "/etc/initramfs-tools/conf.d/resume", "w") as f:
+                f.write(f"RESUME=UUID={kok_uuid}\n")
+        except (RuntimeError, OSError):
+            takas = False
+            subprocess.run(["umount", "-lf", HEDEF + "/swap"], capture_output=True)
+    with open(HEDEF + "/etc/fstab", "w") as f:
+        f.write("# AngoraOS — /etc/fstab\n")
+        f.write(f"UUID={kok_uuid} /     btrfs subvol=@,{secenek} 0 0\n")
+        f.write(f"UUID={kok_uuid} /home btrfs subvol=@home,{secenek} 0 0\n")
+        f.write(f"UUID={uuid(boot)} /boot ext4 defaults 0 2\n")
+        if esp:
+            f.write(f"UUID={uuid(esp)} /boot/efi vfat umask=0077 0 1\n")
+        if takas:
+            f.write(f"UUID={kok_uuid} /swap btrfs subvol=@swap,noatime 0 0\n")
+            f.write("/swap/swapfile none swap defaults,pri=10 0 0\n")
+    if sifre_var:
+        with open(HEDEF + "/etc/crypttab", "w") as f:
+            f.write(f"{KOK_ADI} UUID={uuid(kok)} none luks,discard\n")
+
+    with open(HEDEF + "/etc/hostname", "w") as f:
+        f.write(makine + "\n")
+    with open(HEDEF + "/etc/hosts", "w") as f:
+        f.write(f"127.0.0.1 localhost\n127.0.1.1 {makine}\n::1 localhost ip6-localhost ip6-loopback\n")
+    if os.path.islink(HEDEF + "/etc/resolv.conf") or os.path.exists(HEDEF + "/etc/resolv.conf"):
+        os.remove(HEDEF + "/etc/resolv.conf")
+    os.symlink("/run/NetworkManager/resolv.conf", HEDEF + "/etc/resolv.conf")
+
+    # Kurulum ekranında seçilen dil ve klavye (Kurulum Yardımcısı bunlarla seçili açılır, orada değiştirilebilir).
+    # Klavye initramfs'e de girer: şifreli diskin parolası seçilen düzenle sorulur.
+    try:
+        lg = open(HEDEF + "/etc/locale.gen", encoding="utf-8").read()
+        if not re.search(rf"^{re.escape(dil)} UTF-8", lg, re.M):
+            with open(HEDEF + "/etc/locale.gen", "a", encoding="utf-8") as f:
+                f.write(f"{dil} UTF-8\n")
+            calis("locale-gen", chroot=True, denetle=False)
+    except OSError:
+        pass
+    with open(HEDEF + "/etc/default/locale", "w") as f:
+        f.write(f"LANG={dil}\n")
+    with open(HEDEF + "/etc/default/keyboard", "w") as f:
+        f.write(f'XKBMODEL="pc105"\nXKBLAYOUT="{duzen}"\nXKBVARIANT="{cesit}"\nXKBOPTIONS=""\nBACKSPACE="guess"\n')
+
+    # Canlı sistem kalıntıları
+    bildir(83, "Canlı sistem ayarları kaldırılıyor…")
+    for y in ("/etc/sudoers.d/angora", "/etc/systemd/system/getty@tty1.service.d/autologin.conf"):
+        if os.path.exists(HEDEF + y):
+            os.remove(HEDEF + y)
+    calis("sh", "-c", "dpkg-query -W -f='${Package}\\n' 'live-*' 2>/dev/null | xargs -r dpkg --purge", chroot=True, denetle=False)
+    if not yenile:
+        calis("userdel", "-r", CANLI_KULLANICI, chroot=True, denetle=False)
+    for y in ("/usr/share/applications/angora-kurulum.desktop",):
+        if os.path.exists(HEDEF + y):
+            os.remove(HEDEF + y)
+    open(HEDEF + "/etc/machine-id", "w").close()
+    if os.path.exists(HEDEF + "/var/lib/dbus/machine-id"):
+        os.remove(HEDEF + "/var/lib/dbus/machine-id")
+    calis("systemd-machine-id-setup", chroot=True, denetle=False)
+    calis("passwd", "-l", "root", chroot=True, denetle=False)
+
+    # 5) Giriş ekranı (SDDM, Wayland, Angora teması)
+    os.makedirs(HEDEF + "/etc/sddm.conf.d", exist_ok=True)
+    with open(HEDEF + "/etc/sddm.conf.d/10-angora.conf", "w") as f:
+        f.write("[General]\nDisplayServer=wayland\nInputMethod=\n\n"
+                "[Wayland]\nCompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1\n"
+                "SessionDir=/usr/share/wayland-sessions\n\n"
+                "[Theme]\nCurrent=angora\nCursorTheme=Adwaita\n\n"
+                "[Users]\nMinimumUid=1000\n")
+    erisimi_tasi()
+
+    if yenile:
+        # 4) Yeniden yükleme: hesaplar, ağlar, eşleşmiş aygıtlar, parmak izleri, dil/klavye ve uygulamalar eski sistemden
+        bildir(86, "Hesaplarınız ve ayarlarınız aktarılıyor…")
+        os.makedirs("/mnt/angora-eski", exist_ok=True)
+        calis("mount", "-o", "ro,subvol=@onceki", kok_aygit, "/mnt/angora-eski")
+        adlar = kullanicilari_tasi("/mnt/angora-eski", HEDEF)
+        ayarlari_tasi("/mnt/angora-eski", HEDEF)
+        subprocess.run(["umount", "-lf", "/mnt/angora-eski"], capture_output=True)
+        if not adlar:
+            raise RuntimeError("Eski sistemde kullanıcı hesabı bulunamadı; yeniden yükleme tamamlanamadı. Eski sistem "
+                               "\"@onceki\" olarak diskte duruyor.")
+        calis("locale-gen", chroot=True, denetle=False)
+        if os.path.exists(HEDEF + "/etc/sddm.conf.d/20-ilk.conf"):
+            os.remove(HEDEF + "/etc/sddm.conf.d/20-ilk.conf")
+    else:
+        # 4) İlk açılış: SDDM, Kurulum Yardımcısı'nı geçici bir sistem hesabıyla açar.
+        #    Yardımcı gerçek hesabı oluşturunca bu hesap silinir (angora-ilk-bitir).
+        bildir(86, "İlk açılış hazırlanıyor…")
+        gruplar = ",".join(g for g in ("video", "audio", "input", "render", "netdev")
+                           if calis("getent", "group", g, chroot=True, denetle=False).strip())
+        calis("useradd", "-r", "-m", "-d", "/var/lib/angora-ilk", "-s", "/bin/sh", "-c", "AngoraOS Kurulum Yardımcısı",
+              "-G", gruplar, ILK, chroot=True)
+        with open(HEDEF + "/etc/sudoers.d/angora-ilk", "w") as f:
+            # angora-parmak: Yardımcı'nın "Parmak İzi" adımı (yalnız henüz açılmamış hesap adına kayıt/silme yapabilir)
+            f.write(f"{ILK} ALL=(root) NOPASSWD: /usr/lib/angora/angora-ilk-bitir, /usr/lib/angora/angora-parmak\n")
+        os.chmod(HEDEF + "/etc/sudoers.d/angora-ilk", 0o440)
+        with open(HEDEF + "/etc/sddm.conf.d/20-ilk.conf", "w") as f:
+            f.write(f"[Autologin]\nUser={ILK}\nSession=angora-ilk\nRelogin=false\n")
+    calis("setupcon", "--save-only", chroot=True, denetle=False)
+    calis("systemctl", "enable", "sddm", chroot=True, denetle=False)
+    calis("systemctl", "set-default", "graphical.target", chroot=True, denetle=False)
+
+    # 6) Açılış yükleyicisi
+    bildir(90, "Açılış yükleyicisi kuruluyor…")
+    # Başka bir işletim sistemi (aynı ya da başka diskte Windows/Linux) varsa açılışta 5 saniyelik seçim menüsü
+    # görünür; yoksa menü gizli kalır, açılırken Esc'ye basınca görünür (kurtarma girdisi de oradadır).
+    diger = ""
+    if os.path.exists(HEDEF + "/usr/bin/os-prober"):
+        diger = calis("os-prober", chroot=True, denetle=False).strip()
+    if "windows" in diger.lower() and not yenile:
+        # Windows saati yerel saat olarak tutar; iki sistem arasında geçince saat kaymasın
+        with open(HEDEF + "/etc/adjtime", "w") as f:
+            f.write("0.0 0 0.0\n0\nLOCAL\n")
+    tema = HEDEF + "/usr/share/grub/themes/angora"
+    if os.path.isfile(tema + "/theme.txt"):
+        shutil.copytree(tema, HEDEF + "/boot/grub/themes/angora", dirs_exist_ok=True)
+    with open(HEDEF + "/etc/default/grub", "w") as f:
+        f.write("# AngoraOS açılış yükleyicisi ayarları (değiştirince: sudo update-grub)\n"
+                f"GRUB_DEFAULT=0\nGRUB_TIMEOUT_STYLE={'menu' if diger else 'hidden'}\nGRUB_TIMEOUT={5 if diger else 1}\n"
+                'GRUB_DISTRIBUTOR="AngoraOS"\n'
+                f'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0{uyanma}"\n'
+                'GRUB_CMDLINE_LINUX=""\nGRUB_DISABLE_OS_PROBER=false\nGRUB_DISABLE_RECOVERY=true\n'
+                'GRUB_GFXMODE=auto\nGRUB_GFXPAYLOAD_LINUX=keep\n'
+                + ('GRUB_THEME=/boot/grub/themes/angora/theme.txt\n' if os.path.isfile(tema + "/theme.txt") else "")
+                + "# Menü yazıları sistem dilinde olsun (güncelleme araçları update-grub'ı LC_ALL=C ile çalıştırsa da).\n"
+                  "# Büyük/küçük harf dönüşümleri C yerel ayarında kalır (Türkçe i/İ betikleri bozmasın).\n"
+                  "if [ -r /etc/default/locale ]; then . /etc/default/locale; export LANG LC_CTYPE=C.UTF-8 LC_COLLATE=C.UTF-8; "
+                  "unset LC_ALL LANGUAGE; fi\n")
+    calis("update-initramfs", "-u", "-k", "all", chroot=True)
+    # İnternetten kurtarma (açılış menüsünde "AngoraOS Kurtarma (İnternet)"): küçük kurtarma çekirdeği + initrd
+    if os.path.exists(HEDEF + "/usr/lib/angora/angora-kurtarma-hazirla"):
+        bildir(93, "Kurtarma ortamı hazırlanıyor…")
+        calis("/usr/lib/angora/angora-kurtarma-hazirla", "--kur", chroot=True, denetle=False)
+    bildir(95, "Açılış yükleyicisi kuruluyor…")
+    if efi:
+        # Paylaşılan EFI bölümünde yalnız kendi girdimiz eklenir; diğer sistemin ve yedek açılış dosyasına (EFI/BOOT)
+        # dokunulmaz. Diski tümüyle AngoraOS'a ayırdıysak yedek yol da yazılır (bazı bilgisayarlar yalnız onu açar).
+        # Secure Boot açık bilgisayarlar: imzalı shim + GRUB kurulur (kapalıyken de aynen çalışır). Çekirdek AngoraOS
+        # anahtarıyla imzalıdır; anahtar kurulum belleğinin ilk açılışında bilgisayara kaydedilmiştir.
+        sb = ["--uefi-secure-boot"] if os.path.isfile(HEDEF + "/usr/lib/shim/shimx64.efi.signed") else []
+        calis("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--bootloader-id=AngoraOS", *sb,
+              chroot=True, denetle=yanina or yenile)
+        if not yanina and not (yenile and (os.path.isdir(HEDEF + "/boot/efi/EFI/Microsoft") or diger)):
+            calis("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", *sb, chroot=True)
+    if not efi or not (yanina or yenile):
+        # Eski BIOS: GRUB diskin başına yazılır (yanına kurulumda Windows/Linux menüden açılır)
+        calis("grub-install", "--target=i386-pc", disk, chroot=True, denetle=not efi)
+    calis("grub-mkconfig", "-o", "/boot/grub/grub.cfg", chroot=True)
+
+    # 7) İnternet varsa güncellemeler (yoksa ya da hata olursa kurulum sürer; yalnız günlüğe yazılır)
+    try:
+        guncellemeleri_kur()
+    except Exception as e:  # noqa: BLE001
+        print(f"angora-kur: güncelleme adımı atlandı: {e}", file=sys.stderr, flush=True)
+
+    bildir(99, "Son dokunuşlar…")
+    calis("sync")
+    temizle()
+    bildir(100, "Yeniden yükleme tamamlandı" if yenile else "Kurulum tamamlandı")
+    print("BITTI", flush=True)
+
+
+def ev_bagla():
+    """Yedekten geri yükleme için: kurulu sistemin ev klasörleri canlı kullanıcının "AngoraOS Diski" klasörüne bağlanır."""
+    a = json.load(sys.stdin)
+    disk = a.get("disk") or ""
+    m = mevcut_kurulum(disk) if disk and os.path.exists(disk) else None
+    if not m:
+        raise RuntimeError("Bu diskte kurulu bir AngoraOS bulunamadı.")
+    hedef = "/home/" + CANLI_KULLANICI + "/AngoraOS Diski"
+    subprocess.run(["umount", "-lf", hedef], capture_output=True)
+    aygit = kok_ac(m, a.get("sifre") or "")
+    os.makedirs(hedef, exist_ok=True)
+    calis("mount", "-o", "subvol=@home,compress=zstd:1,noatime", aygit, hedef)
+    print(json.dumps({"yol": hedef}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0:
+        print("HATA Kurulum için yönetici yetkisi gerekiyor.", flush=True)
+        sys.exit(1)
+    # Kurulum ekranı "Yanına kur" seçeneği için: angora-kur --bilgi /dev/nvme0n1 → JSON (hiçbir şey değiştirmez)
+    if len(sys.argv) == 3 and sys.argv[1] == "--bilgi":
+        try:
+            print(json.dumps(diger_bilgi(sys.argv[2]), ensure_ascii=False), flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(json.dumps({"uygun": False, "neden": "Disk okunamadı: " + str(e)}, ensure_ascii=False), flush=True)
+        sys.exit(0)
+    if len(sys.argv) == 2 and sys.argv[1] == "--ev-bagla":
+        try:
+            ev_bagla()
+        except Exception as e:  # noqa: BLE001
+            print("HATA " + str(e).replace("\n", " "), flush=True)
+            sys.exit(1)
+        sys.exit(0)
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001
+        print("HATA " + str(e).replace("\n", " "), flush=True)
+        temizle()
+        sys.exit(1)

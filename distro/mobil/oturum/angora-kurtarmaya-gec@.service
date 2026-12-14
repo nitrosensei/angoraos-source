@@ -1,0 +1,12 @@
+# AngoraOS Mobile: tableti Angora Kurtarma'yla yeniden başlatır. Örnek adı, kurtarmanın hangi ekranla açılacağıdır
+# (şimdilik "test" = Donanım Testi; "ana" = ana ekran). Kurtarma bu dosyayı bir kez okur ve siler
+# (distro/mobil/kurtarma/baslat.sh). Polkit kuralı (50-angora-mobil.rules) yalnız bu birimin parolasız
+# başlatılmasına izin verir: Donanım Testi uygulaması "Kurtarmada Test Et" ile çağırır.
+[Unit]
+Description=Angora Kurtarma ile yeniden başlat (%i)
+ConditionPathExists=/userdata/angora/kurtarma/kurulu
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'case "%i" in test) echo test > /userdata/angora/kurtarma/acilis-kipi ;; *) rm -f /userdata/angora/kurtarma/acilis-kipi ;; esac; sync'
+ExecStart=/bin/systemctl reboot --reboot-argument=recovery

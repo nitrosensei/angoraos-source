@@ -1,0 +1,48 @@
+From 96a7cba54ed4f15bbf486b323584b0c6e89de20c Mon Sep 17 00:00:00 2001
+From: Arseniy Velikanov <me@adomerle.xyz>
+Date: Sun, 15 Nov 2026 08:52:22 +0000
+Subject: [PATCH 04/25] mmc: mtk-sd: Add support for MT6765
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kaynak: adomerle/linux-mt6765 mt6765-next (0004-mmc-mtk-sd-Add-support-for-MT6765.patch); Linux 7.3.4'e AngoraOS tarafından taşındı.
+---
+ drivers/mmc/host/mtk-sd.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 5b160fdad..5c3cd4082 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -553,6 +553,19 @@ static const struct mtk_mmc_compatible mt2712_compat = {
+ 	.support_64g = true,
+ };
+ 
++static const struct mtk_mmc_compatible mt6765_compat = {
++	.clk_div_bits = 12,
++	.recheck_sdio_irq = false,
++	.hs400_tune = false,
++	.pad_tune_reg = MSDC_PAD_TUNE0,
++	.async_fifo = true,
++	.data_tune = false,
++	.busy_check = true,
++	.stop_clk_fix = true,
++	.enhance_rx = true,
++	.support_64g = false,
++};
++
+ static const struct mtk_mmc_compatible mt6779_compat = {
+ 	.clk_div_bits = 12,
+ 	.recheck_sdio_irq = false,
+@@ -715,6 +728,7 @@ static const struct mtk_mmc_compatible mt8196_compat = {
+ static const struct of_device_id msdc_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
+ 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
++	{ .compatible = "mediatek,mt6765-mmc", .data = &mt6765_compat},
+ 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
+ 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+ 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
+-- 
+2.47.3
+

@@ -1,0 +1,4 @@
+# Yalnız kurulum ISO'sunun canlı ortamında gereken paketler (kurulan sistemde kurucu "live-*" paketlerini kaldırır).
+live-boot
+initramfs-tools
+squashfs-tools          # kurucu unsquashfs ile kopyalar

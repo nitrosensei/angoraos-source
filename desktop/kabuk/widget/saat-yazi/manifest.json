@@ -1,0 +1,14 @@
+{
+  "id": "saat-yazi",
+  "ad": "Yazıyla Saat",
+  "aciklama": "Saati konuşur gibi söyler: \"üçü çeyrek geçiyor\".",
+  "kategori": "Saat",
+  "simge": "F0B34",
+  "renk": "#FF9F0A",
+  "sira": 16,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "dakika", "tur": "secim", "baslik": "Hassasiyet", "varsayilan": "tam",
+      "secenekler": [{ "deger": "tam", "yazi": "Her dakika" }, { "deger": "bes", "yazi": "Beş dakikada bir" }] }
+  ]
+}

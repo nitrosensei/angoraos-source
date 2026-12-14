@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Genel klasör simgesi -->
+  <path d="M10 30a8 8 0 0 1 8-8h30l10 10h52a8 8 0 0 1 8 8v8H10z" fill="#1E7BD8"/>
+  <rect x="10" y="40" width="108" height="70" rx="8" fill="#3D9BF0"/>
+  <rect x="10" y="40" width="108" height="6" rx="3" fill="#FFFFFF" fill-opacity=".22"/>
+</svg>

@@ -1,0 +1,32 @@
+#!/bin/sh
+# angora-masaustu: Angora masaüstünü ve sistem ayarlarını bu sisteme uygular.
+# ISO derlemesindeki desktop/kur.sh aynen "kur.sh /" olarak çalışır (iki yol ayrışmaz). kur.sh ve kur-sistem.sh
+# tekrar tekrar çalıştırılabilir; kullanıcı ayarları ev klasöründe durur, burada dokunulmaz. ANGORA_GUNCELLEME=1
+# kur-sistem.sh'a kullanıcının Ayarlar'dan değiştirebildiği seçimleri (güvenlik duvarı) yeniden açmamasını söyler.
+set -e
+K=/usr/share/angora/kaynak
+DAMGA=/var/lib/angora/kaynak.uygulandi
+GUNLUK=/var/log/angora-uygula.log
+
+ozet() { find "$K" -type f -printf '%P %s %T@\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1; }
+
+uygula() {
+  mkdir -p /var/lib/angora
+  echo "AngoraOS masaüstü uygulanıyor…"
+  if ANGORA_DERLENMIS="$K/derlenmis" ANGORA_GUNCELLEME=1 bash "$K/desktop/kur.sh" / >"$GUNLUK" 2>&1; then
+    ozet > "$DAMGA"
+  else
+    echo "AngoraOS masaüstü uygulanamadı (ayrıntı: $GUNLUK):" >&2
+    tail -n 15 "$GUNLUK" >&2
+    exit 1
+  fi
+}
+
+case "$1" in
+  configure)
+    uygula ;;
+  triggered)
+    # Aynı dpkg çalışmasında configure zaten uyguladıysa tekrar etme
+    [ "$(cat "$DAMGA" 2>/dev/null)" = "$(ozet)" ] || uygula ;;
+esac
+exit 0

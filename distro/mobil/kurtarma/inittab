@@ -1,0 +1,10 @@
+# Angora Kurtarma: busybox init (/init önyükleme komutunu silip buraya geçer). Kapanan her şey yeniden açılır.
+::sysinit:/usr/lib/kurtarma/baslat.sh
+::respawn:/bin/sh -c 'exec /usr/bin/angora-kurtarma 2>>/run/kurtarma/arayuz.log'
+::respawn:/bin/sh -c 'exec /usr/bin/angora-kurtarma --sunucu 2>>/run/kurtarma/sunucu.log'
+# SSH: sunucu anahtarı veri bölümünden gelir (arka planda); 30 sn içinde gelmezse geçici anahtar üretilir
+::respawn:/bin/sh -c 'A=/run/kurtarma/dropbear_ed25519_host_key; i=0; while [ ! -s $A ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done; [ -s $A ] || dropbearkey -t ed25519 -f $A >/dev/null 2>&1; sleep 1; exec /usr/sbin/dropbear -F -E -s -p 22 -r $A 2>>/run/kurtarma/ssh.log'
+::respawn:/bin/busybox telnetd -F -l /bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/usr/lib/kurtarma/islem.sh birak
+::restart:/sbin/init

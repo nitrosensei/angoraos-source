@@ -1,0 +1,155 @@
+# AngoraOS Mobile açılış ekranı: siyah zemin, ortada logo, altında ince çubuk. Logo çoğu zaman sakin durur,
+# ara ara kısa bir "sinyal bozulması" yaşar: yatay şeritler kayar, kırmızı/camgöbeği renk kopyaları ayrışır,
+# logonun çevresinde parazit blokları çakar. Ekrandan yavaşça bir tarama çizgisi geçer.
+# Parçalar uret.py ile logo.png'den üretilir (her yön için şerit ve renk kopyaları).
+# Panel dikey (ör. 1200x1920) ama cihaz yatay kullanılıyorsa her şey kullanıcının gördüğü yöne çevrilir.
+# DONME: 0 | 90 | 270 (saat yönünde derece) — kurulumda aygit.conf'taki EKRAN_DONME ile değiştirilir.
+# Dokunmatik cihazda klavye olmadığı için "Esc Günlük" ipucu ve parola alanı yok.
+global.donme = 0;
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+
+# Sanal (kullanıcının gördüğü) ekran boyutu
+global.vw = sw; global.vh = sh;
+if (global.donme == 90 || global.donme == 270) { global.vw = sh; global.vh = sw; }
+
+# Sanal dikdörtgeni (x, y, gen, yük) gerçek ekrana yerleştirir
+fun yerlestir(spr, x, y, w, h, z) {
+    if (global.donme == 90) spr.SetPosition(sw - y - h, x, z);
+    else if (global.donme == 270) spr.SetPosition(y, sh - x - w, z);
+    else spr.SetPosition(x, y, z);
+}
+# Sanal boyutta ölçekler (döndürülmüş kaynakta en/boy yer değiştirir)
+fun kutu(img, w, h) {
+    if (global.donme == 90 || global.donme == 270) return img.Scale(h, w);
+    return img.Scale(w, h);
+}
+fun resim(ad) { return Image(ad + "-" + global.donme + ".png"); }
+fun rastgele(a, b) { return a + Math.Random() * (b - a); }
+
+# ── Logo: 8 yatay şerit (bozulmada ayrı ayrı kayar) + iki renk kopyası ──
+global.SERIT = 8;
+logo_src = resim("logo");
+lgw = logo_src.GetWidth(); lgh = logo_src.GetHeight();
+if (global.donme == 90 || global.donme == 270) { lgw = logo_src.GetHeight(); lgh = logo_src.GetWidth(); }
+global.lh = Math.Int(global.vh * 0.22);
+global.lw = Math.Int(lgw * global.lh / lgh);
+global.lx = Math.Int((global.vw - global.lw) / 2);
+global.ly = Math.Int(global.vh * 0.44 - global.lh / 2);
+
+y = 0;
+for (i = 0; i < global.SERIT; i++) {
+    s = resim("serit" + i);
+    sgh = s.GetHeight();
+    if (global.donme == 90 || global.donme == 270) sgh = s.GetWidth();
+    h = Math.Int(sgh * global.lh / lgh + 0.5);
+    if (i == global.SERIT - 1) h = global.lh - y;
+    serit[i].sprite = Sprite(kutu(s, global.lw, h));
+    serit[i].y = global.ly + y;
+    serit[i].h = h;
+    yerlestir(serit[i].sprite, global.lx, serit[i].y, global.lw, h, 5);
+    y = y + h;
+}
+kirmizi.sprite = Sprite(kutu(resim("kirmizi"), global.lw, global.lh));
+kirmizi.sprite.SetOpacity(0);
+camgobegi.sprite = Sprite(kutu(resim("camgobegi"), global.lw, global.lh));
+camgobegi.sprite.SetOpacity(0);
+yerlestir(kirmizi.sprite, global.lx, global.ly, global.lw, global.lh, 3);
+yerlestir(camgobegi.sprite, global.lx, global.ly, global.lw, global.lh, 4);
+
+# ── Parazit blokları ──
+global.BLOK = 7;
+global.blok_img[0] = Image("blok-beyaz.png");
+global.blok_img[1] = Image("blok-kirmizi.png");
+global.blok_img[2] = Image("blok-camgobegi.png");
+for (i = 0; i < global.BLOK; i++) { blok[i].sprite = Sprite(); blok[i].sprite.SetOpacity(0); }
+
+# ── Tarama çizgisi ──
+global.tarama_y = 0;
+tarama.sprite = Sprite(kutu(Image("blok-beyaz.png"), global.vw, 3));
+tarama.sprite.SetOpacity(0.05);
+
+# ── İlerleme çubuğu ──
+global.bar_w = 220;
+global.bar_h = 4;
+global.bar_x = Math.Int((global.vw - global.bar_w) / 2);
+global.bar_y = Math.Int(global.ly + global.lh + global.vh * 0.07);
+track.sprite = Sprite(kutu(Image("track.png"), global.bar_w, global.bar_h));
+yerlestir(track.sprite, global.bar_x, global.bar_y, global.bar_w, global.bar_h, 2);
+global.fill_src = Image("fill.png");
+fill.sprite = Sprite();
+
+global.acilis = 1;
+if (Plymouth.GetMode() == "shutdown" || Plymouth.GetMode() == "reboot") global.acilis = 0;
+if (global.acilis == 0) track.sprite.SetOpacity(0);
+
+# ── Bozulma ──
+global.patlama = 14;          # ilk açılışta logo bozulmuş bir sinyalle "yakalanır"
+fun sakin() {
+    for (i = 0; i < global.SERIT; i++) yerlestir(serit[i].sprite, global.lx, serit[i].y, global.lw, serit[i].h, 5);
+    kirmizi.sprite.SetOpacity(0);
+    camgobegi.sprite.SetOpacity(0);
+    for (i = 0; i < global.BLOK; i++) blok[i].sprite.SetOpacity(0);
+}
+fun boz() {
+    siddet = 0.03 + Math.Random() * 0.09;
+    for (i = 0; i < global.SERIT; i++) {
+        dx = 0;
+        if (Math.Random() < 0.45) dx = Math.Int(rastgele(-1, 1) * global.lw * siddet * 2);
+        yerlestir(serit[i].sprite, global.lx + dx, serit[i].y, global.lw, serit[i].h, 5);
+    }
+    ayr = Math.Int(rastgele(3, 10));
+    dy = Math.Int(rastgele(-2, 2));
+    yerlestir(kirmizi.sprite, global.lx - ayr, global.ly + dy, global.lw, global.lh, 3);
+    yerlestir(camgobegi.sprite, global.lx + ayr, global.ly - dy, global.lw, global.lh, 4);
+    kirmizi.sprite.SetOpacity(0.75);
+    camgobegi.sprite.SetOpacity(0.75);
+    for (i = 0; i < global.BLOK; i++) {
+        if (Math.Random() < 0.6) {
+            w = Math.Int(rastgele(global.lw * 0.1, global.lw * 1.4));
+            h = Math.Int(rastgele(2, 9));
+            x = Math.Int(global.vw / 2 + rastgele(-1, 1) * global.lw * 1.1 - w / 2);
+            y = Math.Int(global.ly + rastgele(-0.2, 1.2) * global.lh);
+            blok[i].sprite.SetImage(kutu(global.blok_img[Math.Int(Math.Random() * 2.99)], w, h));
+            yerlestir(blok[i].sprite, x, y, w, h, 6);
+            blok[i].sprite.SetOpacity(rastgele(0.35, 0.85));
+        } else blok[i].sprite.SetOpacity(0);
+    }
+}
+fun yenile() {
+    if (global.patlama > 0) {
+        boz();
+        global.patlama = global.patlama - 1;
+        if (global.patlama == 0) sakin();
+    } else if (Math.Random() < 0.018) {
+        global.patlama = Math.Int(rastgele(3, 11));
+    }
+    global.tarama_y = global.tarama_y + 4;
+    if (global.tarama_y > global.vh) global.tarama_y = 0 - 3;
+    yerlestir(tarama.sprite, 0, global.tarama_y, global.vw, 3, 7);
+}
+Plymouth.SetRefreshFunction(yenile);
+
+global.shown = 0;
+fun progress_cb(duration, progress) {
+    if (global.acilis == 0) return;
+    target = progress;
+    if (target < global.shown) target = global.shown;
+    global.shown = global.shown + (target - global.shown) * 0.25;
+    w = Math.Int(global.bar_w * global.shown);
+    if (w < global.bar_h) w = global.bar_h;
+    fill.sprite.SetImage(kutu(global.fill_src, w, global.bar_h));
+    yerlestir(fill.sprite, global.bar_x, global.bar_y, w, global.bar_h, 3);
+}
+Plymouth.SetBootProgressFunction(progress_cb);
+
+fun quit_cb() {
+    sakin();
+    tarama.sprite.SetOpacity(0);
+    track.sprite.SetOpacity(0);
+    fill.sprite.SetOpacity(0);
+}
+Plymouth.SetQuitFunction(quit_cb);

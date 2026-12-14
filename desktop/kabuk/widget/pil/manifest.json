@@ -1,0 +1,11 @@
+{
+  "id": "pil",
+  "ad": "Piller",
+  "aciklama": "Bilgisayarın ve bağlı Bluetooth cihazlarının (kulaklık, fare, klavye…) pil düzeyleri.",
+  "kategori": "Sistem",
+  "simge": "F0079",
+  "renk": "#30D158",
+  "sira": 300,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": []
+}

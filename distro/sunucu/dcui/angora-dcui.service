@@ -1,0 +1,28 @@
+# AngoraOS Server / Hypervisor konsol ekranı: tty1'de giriş istemi yerine durum ekranı (ESXi DCUI gibi).
+# Diğer konsollar (Alt+F2…F6) normal giriş istemidir. Canlı (kurulum) ortamında açılmaz: orada kurucu çalışır.
+[Unit]
+Description=AngoraOS konsol ekranı
+After=systemd-user-sessions.service network.target
+Conflicts=getty@tty1.service
+Before=getty.target
+ConditionPathExists=!/run/live/medium
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/angora/angora-dcui
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=TERM=linux LANG=tr_TR.UTF-8
+Restart=always
+RestartSec=2
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+[Install]
+WantedBy=multi-user.target

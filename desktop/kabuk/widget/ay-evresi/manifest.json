@@ -1,0 +1,11 @@
+{
+  "id": "ay-evresi",
+  "ad": "Ay Evresi",
+  "aciklama": "Ayın bugünkü evresi, aydınlık oranı, sıradaki dolunay ve yeni ay (Meeus yöntemiyle hesaplanır).",
+  "kategori": "Hava",
+  "simge": "F0F67",
+  "renk": "#5E5CE6",
+  "sira": 28,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

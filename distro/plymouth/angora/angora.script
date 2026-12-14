@@ -1,0 +1,114 @@
+# AngoraOS açılış ekranı (Rust prototipindeki ekranın Linux karşılığı).
+# Siyah zemin, ortada logo (ekran yüksekliğinin ~%22'si), altında ince çubuk,
+# yükleme sürerken en altta "Esc  Günlük" ipucu (Esc, Plymouth'ta kayıtları gösterir).
+# Açılış bitince çubuk ve ipucu kalkar, sadece logo kalır; masaüstü ortamı devralır.
+# Şifreli diskte parola burada sorulur (BitLocker benzeri); şifresiz diskte parola yok.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+
+logo_src = Image("logo.png");
+lh = Math.Int(sh * 0.22);
+lw = Math.Int(logo_src.GetWidth() * lh / logo_src.GetHeight());
+logo.sprite = Sprite(logo_src.Scale(lw, lh));
+logo.sprite.SetPosition(Math.Int((sw - lw) / 2), Math.Int(sh * 0.44 - lh / 2), 1);
+logo_bottom = Math.Int(sh * 0.44 + lh / 2);
+
+bar_w = 220;
+bar_h = 6;
+bar_x = Math.Int((sw - bar_w) / 2);
+bar_y = Math.Int(logo_bottom + sh * 0.07);
+track.sprite = Sprite(Image("track.png").Scale(bar_w, bar_h));
+track.sprite.SetPosition(bar_x, bar_y, 2);
+fill_src = Image("fill.png");
+fill.sprite = Sprite();
+fill.sprite.SetPosition(bar_x, bar_y, 3);
+
+hint.sprite = Sprite();
+# Metinler: initramfs oluşturulurken sistem diline göre çevrilir (zz-angora-plymouth kancası)
+txt_unlock = "Diskin kilidini açmak için parolayı girin";
+txt_wrong = "Parola yanlış, yeniden deneyin";
+txt_log = "Esc  Günlük";
+hint_img = Image.Text(txt_log, 0.54, 0.54, 0.56, 1, "Sans 11");
+hint.sprite.SetImage(hint_img);
+hint.sprite.SetPosition(Math.Int((sw - hint_img.GetWidth()) / 2), sh - 64, 4);
+
+# Kapanışta / yeniden başlatmada yalnız logo (ilerleme çubuğu ve günlük ipucu yalnız açılışta)
+global.acilis = 1;
+if (Plymouth.GetMode() == "shutdown" || Plymouth.GetMode() == "reboot") global.acilis = 0;
+if (global.acilis == 0) {
+    track.sprite.SetOpacity(0);
+    hint.sprite.SetOpacity(0);
+}
+
+# Plymouth betiğinde fonksiyon içinde atanan değişkenler yereldir: kalıcı olanlar global.* ile tutulur.
+global.shown = 0;
+fun progress_cb(duration, progress) {
+    if (global.acilis == 0) return;
+    target = progress;
+    if (target < global.shown) target = global.shown;
+    global.shown = global.shown + (target - global.shown) * 0.25;
+    w = Math.Int(bar_w * global.shown);
+    if (w < bar_h) w = bar_h;
+    fill.sprite.SetImage(fill_src.Scale(w, bar_h));
+}
+Plymouth.SetBootProgressFunction(progress_cb);
+
+fun quit_cb() {
+    track.sprite.SetOpacity(0);
+    fill.sprite.SetOpacity(0);
+    hint.sprite.SetOpacity(0);
+}
+Plymouth.SetQuitFunction(quit_cb);
+
+# ── Şifreli disk: kilit açma ──
+# Kilit simgesi yerine yuvarlak alan: koyu kapsül, içinde parola noktaları
+field_w = 260;
+field_h = 34;
+field_x = Math.Int((sw - field_w) / 2);
+field_y = bar_y + 18;
+global.lock_msg = Sprite();
+global.lock_field = Sprite(Image("track.png").Scale(field_w, field_h));
+global.lock_field.SetPosition(field_x, field_y, 5);
+global.lock_field.SetOpacity(0);
+global.lock_dots = Sprite();
+global.lock_tries = 0;
+global.lock_last = 0;
+
+fun password_cb(prompt, bullets) {
+    track.sprite.SetOpacity(0);
+    fill.sprite.SetOpacity(0);
+    global.lock_last = 1;
+    msg = txt_unlock;
+    if (global.lock_tries > 0) msg = txt_wrong;
+    msg_img = Image.Text(msg, 0.95, 0.95, 0.95, 1, "Sans 13");
+    global.lock_msg.SetImage(msg_img);
+    global.lock_msg.SetPosition(Math.Int((sw - msg_img.GetWidth()) / 2), bar_y - 18, 5);
+    global.lock_msg.SetOpacity(1);
+    global.lock_field.SetOpacity(1);
+    dots = "";
+    for (i = 0; i < bullets && i < 24; i++) dots = dots + "•";
+    if (dots == "") dots = " ";
+    pw_img = Image.Text(dots, 0.95, 0.95, 0.95, 1, "Sans 16");
+    global.lock_dots.SetImage(pw_img);
+    global.lock_dots.SetPosition(Math.Int((sw - pw_img.GetWidth()) / 2), Math.Int(field_y + (field_h - pw_img.GetHeight()) / 2), 6);
+    global.lock_dots.SetOpacity(1);
+}
+Plymouth.SetDisplayPasswordFunction(password_cb);
+
+fun normal_cb() {
+    # Parola ekranı kapanıp yeniden açılırsa önceki parola yanlıştı
+    if (global.lock_last == 1) global.lock_tries++;
+    global.lock_last = 0;
+    global.lock_msg.SetOpacity(0);
+    global.lock_field.SetOpacity(0);
+    global.lock_dots.SetOpacity(0);
+    if (global.acilis == 0) return;
+    track.sprite.SetOpacity(1);
+    fill.sprite.SetOpacity(1);
+    hint.sprite.SetOpacity(1);
+}
+Plymouth.SetDisplayNormalFunction(normal_cb);

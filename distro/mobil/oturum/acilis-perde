@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# AngoraOS Mobile açılış perdesi: Plymouth'un son karesinin (siyah zemin, ortada logo) birebir aynısını PNG olarak
+# üretir. phoc ekranı Android'in hwcomposer'ından devralınca kabuk hazır olana dek (birkaç saniye) ekranda siyah
+# kalıyordu; mobil-ici bu resmi swaybg ile hemen arka plana koyar, kilit ekranı da aynı logodan açılır
+# (KilitEkrani.qml "Açılış girişi"). Konum/boy hesabı distro/plymouth/angora-mobil/angora-mobil.script ile aynıdır.
+# Kullanım: acilis-perde <çıktı.png>
+import os, sys
+from PySide6.QtGui import QGuiApplication, QImage, QPainter, QColor
+from PySide6.QtCore import Qt
+
+LOGO = "/usr/share/plymouth/themes/angora-mobil/logo.png"
+
+
+def panel():
+    """Panelin doğal (dönmemiş) boyu: /sys/class/graphics/fb0/modes → "U:1200x1920p-0" (Plymouth'un gördüğü)."""
+    try:
+        with open("/sys/class/graphics/fb0/modes") as f:
+            g, y = f.readline().split(":")[1].split("p")[0].split("x")
+            return int(g), int(y)
+    except (OSError, ValueError, IndexError):
+        return 1200, 1920
+
+
+def donme():
+    try:
+        with open("/etc/angora/phoc.ini") as f:
+            for satir in f:
+                if satir.strip().startswith("rotate"):
+                    return satir.split("=")[1].strip()
+    except OSError:
+        pass
+    return "normal"
+
+
+def main():
+    cikti = sys.argv[1]
+    QGuiApplication(sys.argv[:1] + ["-platform", "offscreen"])
+    sw, sh = panel()
+    # Kullanıcının gördüğü yön (swaybg resmi phoc'un döndürülmüş çıkışına göre yerleştirir)
+    vw, vh = (sh, sw) if donme() in ("90", "270", "flipped-90", "flipped-270") else (sw, sh)
+    logo = QImage(LOGO)
+    if logo.isNull():
+        return 1
+    # angora-mobil.script: lh = vh*0.22, lw oranlı, yatayda ortada, logonun ortası ekranın %44'ünde
+    lh = int(vh * 0.22)
+    lw = int(logo.width() * lh / logo.height())
+    lx = int((vw - lw) / 2)
+    ly = int(vh * 0.44 - lh / 2)
+    img = QImage(vw, vh, QImage.Format_RGB32)
+    img.fill(QColor(0, 0, 0))
+    p = QPainter(img)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawImage(lx, ly, logo.scaled(lw, lh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+    p.end()
+    gecici = cikti + ".yeni.png"
+    if not img.save(gecici):
+        return 1
+    os.replace(gecici, cikti)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

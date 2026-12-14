@@ -1,0 +1,16 @@
+[Unit]
+# Android'in ışık hizmeti (lights HAL) kapta çalışmıyor; önyükleyiciden sonra ekran ışığı 0'da kalabiliyor.
+# Açılışta son kullanılan parlaklık (yoksa %60) geri yüklenir, kapanışta saklanır; ışık ve titreşim dosyaları
+# video grubuna açılır (kabuk doğrudan yazar). Yollar aygıt profilinden ya da algılamayla (/usr/lib/angora/aygit-yol).
+Description=AngoraOS ekran ışığı ve titreşim izni
+After=lxc@android.service
+Before=angora-mobil.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/angora/arka-isik baslat
+ExecStop=/usr/lib/angora/arka-isik kaydet
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+NAME="AngoraOS"
+VERSION="0.1 (Zemin)"
+ID=angoraos
+ID_LIKE=debian
+PRETTY_NAME="AngoraOS 0.1"
+VERSION_ID="0.1"
+HOME_URL="https://angoraos.com.tr/"
+SUPPORT_URL="https://nitrobyte.com.tr/"
+BUG_REPORT_URL="https://nitrobyte.com.tr/"

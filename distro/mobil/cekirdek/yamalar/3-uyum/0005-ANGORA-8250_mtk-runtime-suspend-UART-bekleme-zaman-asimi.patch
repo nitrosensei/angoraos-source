@@ -1,0 +1,43 @@
+From e41dfb8e9c9e8d27a6a02c127f7c8721c4e544ee Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.invalid>
+Date: Sun, 15 Nov 2026 11:14:07 +0000
+Subject: [PATCH] =?UTF-8?q?ANGORA:=208250=5Fmtk:=20runtime=20suspend'de=20?=
+ =?UTF-8?q?s=C4=B1n=C4=B1rs=C4=B1z=20UART=20bekleme=20d=C3=B6ng=C3=BCs?=
+ =?UTF-8?q?=C3=BCne=20zaman=20a=C5=9F=C4=B1m=C4=B1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Saat kapalıyken MTK_UART_DEBUG0 hiç sıfırlanmıyor; CPU0 kworker'ı kilitleniyor, lru_add_drain_all bekleyen umount donuyordu (X606F'de açılış logo ekranında kalıyordu).
+---
+ drivers/tty/serial/8250/8250_mtk.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/tty/serial/8250/8250_mtk.c b/drivers/tty/serial/8250/8250_mtk.c
+index 64c0d649a..9148ebe42 100644
+--- a/drivers/tty/serial/8250/8250_mtk.c
++++ b/drivers/tty/serial/8250/8250_mtk.c
+@@ -463,9 +463,17 @@ static int __maybe_unused mtk8250_runtime_suspend(struct device *dev)
+ 	struct mtk8250_data *data = dev_get_drvdata(dev);
+ 	struct uart_8250_port *up = serial8250_get_port(data->line);
+ 
+-	/*wait until UART in idle status*/
+-	while
+-		(serial_in(up, MTK_UART_DEBUG0));
++	/*
++	 * AngoraOS: UART boşa çıkana dek bekle, ama en fazla ~10 ms. Özgün döngü sınırsızdı; saat kapalıyken
++	 * (printk.disable_uart=1) yazmaç hiç sıfırlanmıyor, CPU0 kworker sonsuza dek dönüyor ve aynı havuzdaki
++	 * işler (lru_add_drain_all → umount) kilitleniyordu.
++	 */
++	{
++		unsigned int bekle = 10000;
++
++		while (serial_in(up, MTK_UART_DEBUG0) && --bekle)
++			udelay(1);
++	}
+ 
+ 	if (data->clk_count == 0U)
+ 		pr_debug("%s clock count is 0\n", __func__);
+-- 
+2.47.3
+

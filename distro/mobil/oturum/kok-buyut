@@ -1,0 +1,29 @@
+#!/bin/sh
+# AngoraOS Mobile: kök dosya sistemini (userdata'daki seyrek rootfs.img) userdata'nın tamamına yayar.
+# Görüntü seyrek dosyadır; dışarıda kalan veriler (Android verisi, kurtarma yedekleri) için 4 GiB pay bırakılır,
+# yoksa görüntü dolarken altındaki userdata biter ve yazma hatası olur. Her açılışta çalışır; büyütülecek bir
+# şey yoksa hiçbir şey yapmaz. Yalnız büyütür, asla küçültmez.
+set -eu
+PAY_MB=4096
+DEV=/dev/loop0
+[ -r /sys/block/loop0/loop/backing_file ] || exit 0
+IMG=$(cat /sys/block/loop0/loop/backing_file)
+[ -f "$IMG" ] || exit 0
+DIR=$(dirname "$IMG")
+
+toplam=$(df -B1M --output=size "$DIR" | tail -1 | tr -d ' ')
+dolu=$(df -B1M --output=used "$DIR" | tail -1 | tr -d ' ')
+imaj_gercek=$(du -sm "$IMG" | cut -f1)                       # görüntünün diskte tuttuğu yer
+imaj_boy=$(du -sm --apparent-size "$IMG" | cut -f1)           # görüntünün boyu
+disari=$(( dolu - imaj_gercek ))                               # görüntü dışındaki veriler
+hedef=$(( toplam - disari - PAY_MB ))
+hedef=$(( hedef / 1024 * 1024 ))                               # GiB'e yuvarla
+
+if [ "$hedef" -le $(( imaj_boy + 1024 )) ]; then
+  echo "kok-buyut: gerek yok (görüntü ${imaj_boy} MB, hedef ${hedef} MB)"
+  exit 0
+fi
+echo "kok-buyut: ${imaj_boy} MB → ${hedef} MB"
+truncate -s "${hedef}M" "$IMG"
+losetup -c "$DEV"
+resize2fs "$DEV"

@@ -1,0 +1,1526 @@
+#!/usr/bin/python3
+"""AngoraOS Kurtarma araçları (kök yetkisiyle; kurtarma ortamındaki "AngoraOS Kurtarma" ekranı çağırır).
+Kullanım: angora-kurtarma-arac <komut>   (girdi stdin'den JSON, çıktı satır satır; son satır JSON sonuç)
+Satırlar: "ILERLEME <0-100> <bayt/sn> <kalan sn> <metin>", "SATIR <metin>", "HATA <metin>", son satır JSON.
+
+  durum                 Kurulu AngoraOS: disk, şifreli mi, kilidi açık mı, sürüm, hesaplar, anlık görüntüler
+  kilit-ac              {"sifre"}: şifreli diskin kilidini açar (disk parolası ya da kurtarma anahtarı)
+  dogrula               {"kullanici","sifre"}: yönetici parolası doğru mu (yalnız sudo grubundakiler)
+  parola                {"kullanici","sifre"}: hesabın parolasını değiştirir
+  geri-don              {"yol"}: sistemi anlık görüntüye döndürür (dosyalar etkilenmez, şimdiki hâl saklanır)
+  ilk-yardim            {"onar": bool}: dosya sistemlerini ve disk sağlığını denetler
+  disk-testi            diskin kısa kendi sınaması (SMART)
+  bellek-testi          bir sonraki açılışta bellek testi, yeniden başlatır
+  hedefler              dosya kurtarma için takılı USB bellek / harici diskler
+  kopyala               {"kim","hedef"}: ev klasörünü hedefe kopyalar (ilerleme, hız, kalan süre)
+  baslangic             açılabilecek sistemler; {"id"} verilirse bir sonraki açılış ona yönlendirilir
+  guvenlik              Güvenli Önyükleme durumu ve açılış parolası; {"parola": "..."|""} ile ayarlar/kaldırır
+  rapor                 donanım özeti ve kurulu sistemin son açılıştaki hataları
+  surumler              imzalı sürüm listesi (angora.org.tr ya da yedek sunucular)
+  surum-indir           {"surum"}: o sürümün kurtarma görüntüsünü indirir, açılışı ona yönlendirir"""
+import ctypes
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+os.environ["LC_ALL"] = "C"
+KILIT = "angora_kok"
+TOP = "/run/angora-kurtarma/kok"          # btrfs üst düzey (@, @home, @anlik…)
+BOOTM = "/run/angora-kurtarma/boot"
+ANAHTAR = "/usr/share/angora/kurtarma/kurtarma-genel.pem"
+ANA_SUNUCU = "https://angora.org.tr/kurtarma/v1"
+ANLIK_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
+
+
+def yaz(*a):
+    print(*a, flush=True)
+
+
+def calis(*k, girdi=None, zaman=None):
+    try:
+        r = subprocess.run(list(k), input=girdi, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, r.stdout + r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def sonuc(d):
+    yaz(json.dumps(d, ensure_ascii=False))
+    sys.exit(0)
+
+
+def hata(m):
+    yaz("HATA " + m)
+    sonuc({"tamam": False, "hata": m})
+
+
+# ── Kurulu AngoraOS ──────────────────────────────────────────────
+def agac():
+    k, c = calis("lsblk", "-J", "-b", "-p", "-o", "NAME,TYPE,FSTYPE,LABEL,PARTLABEL,UUID,SIZE,MODEL,VENDOR,RM,TRAN,MOUNTPOINTS,PKNAME")
+    try:
+        return json.loads(c).get("blockdevices") or []
+    except ValueError:
+        return []
+
+
+def duz(liste, ust=None):
+    for d in liste:
+        d["_ust"] = ust
+        yield d
+        yield from duz(d.get("children") or [], d)
+
+
+def kurulu():
+    """{"disk","kok","sifreli","acik","boot","esp"} ya da None. Canlı ortamın kendi belleği atlanır."""
+    canli = calis("findmnt", "-no", "SOURCE", "/run/live/medium")[1].strip()
+    for disk in agac():
+        if disk.get("type") != "disk" or (canli and canli.startswith(disk["name"])):
+            continue
+        parca = [c for c in disk.get("children") or [] if c.get("type") == "part"]
+        kok = next((c for c in parca if c.get("fstype") == "btrfs" and c.get("label") == "AngoraOS"), None)
+        sifreli = None
+        if not kok:
+            sifreli = next((c for c in parca if c.get("fstype") == "crypto_LUKS" and c.get("partlabel") == "AngoraOS"), None)
+            if not sifreli:
+                continue
+        boot = next((c for c in parca if c.get("fstype") == "ext4" and c.get("label") == "boot"), None)
+        esp = next((c for c in parca if c.get("fstype") == "vfat"), None)
+        m = {"disk": disk["name"], "model": " ".join(x for x in ((disk.get("vendor") or "").strip(), (disk.get("model") or "").strip()) if x),
+             "kok": kok["name"] if kok else "", "sifreli": bool(sifreli), "luks": sifreli["name"] if sifreli else "",
+             "boot": boot["name"] if boot else "", "bootUuid": (boot or {}).get("uuid") or "", "esp": esp["name"] if esp else ""}
+        if sifreli:
+            m["acik"] = os.path.exists("/dev/mapper/" + KILIT)
+            if m["acik"]:
+                m["kok"] = "/dev/mapper/" + KILIT
+        else:
+            m["acik"] = True
+        return m
+    return None
+
+
+def bagla(m, rw=False):
+    os.makedirs(TOP, exist_ok=True)
+    if os.path.ismount(TOP):
+        calis("umount", TOP)
+    k, c = calis("mount", "-t", "btrfs", "-o", ("rw" if rw else "ro") + ",subvolid=5", m["kok"], TOP)
+    if k != 0:
+        hata("Sistem diski açılamadı.")
+
+
+def coz():
+    if os.path.ismount(TOP):
+        calis("umount", TOP)
+
+
+def boot_bagla(m, rw=True):
+    if not m.get("boot"):
+        return False
+    os.makedirs(BOOTM, exist_ok=True)
+    if os.path.ismount(BOOTM):
+        return True
+    return calis("mount", "-o", "rw" if rw else "ro", m["boot"], BOOTM)[0] == 0
+
+
+def boot_coz():
+    if os.path.ismount(BOOTM):
+        calis("umount", BOOTM)
+
+
+def surum_oku(kok):
+    for y in (kok + "/etc/os-release", kok + "/usr/lib/os-release"):
+        try:
+            for s in open(y, encoding="utf-8"):
+                if s.startswith("VERSION_ID="):
+                    return s.split("=", 1)[1].strip().strip('"')
+        except OSError:
+            pass
+    return ""
+
+
+def hesaplar(kok):
+    sudo = set()
+    try:
+        for s in open(kok + "/etc/group", encoding="utf-8"):
+            p = s.strip().split(":")
+            if len(p) >= 4 and p[0] in ("sudo", "wheel", "admin"):
+                sudo |= set(x for x in p[3].split(",") if x)
+    except OSError:
+        pass
+    l = []
+    try:
+        for s in open(kok + "/etc/passwd", encoding="utf-8"):
+            p = s.strip().split(":")
+            if len(p) >= 7 and p[2].isdigit() and 1000 <= int(p[2]) < 60000:
+                ad = p[4].split(",")[0] or p[0]
+                resim = ""
+                for r in (f"{kok}/var/lib/AccountsService/icons/{p[0]}",):
+                    if os.path.isfile(r):
+                        resim = r
+                l.append({"kullanici": p[0], "ad": ad, "yonetici": p[0] in sudo, "resim": resim})
+    except OSError:
+        pass
+    return l
+
+
+def anliklar(top):
+    l = []
+    d = os.path.join(top, "@anlik")
+    if os.path.isdir(d):
+        for a in os.listdir(d):
+            if not ANLIK_RE.match(a):
+                continue
+            try:
+                neden = open(os.path.join(d, a + ".neden"), encoding="utf-8").read().strip()
+            except OSError:
+                neden = ""
+            l.append({"yol": "@anlik/" + a, "zaman": a, "neden": neden or "Otomatik"})
+    for a in os.listdir(top):
+        if a.startswith("@donmeden-") and ANLIK_RE.match(a[10:]):
+            l.append({"yol": a, "zaman": a[10:], "neden": "Geri dönmeden önce"})
+    if os.path.isdir(os.path.join(top, "@onceki")):
+        z = calis("btrfs", "subvolume", "show", os.path.join(top, "@onceki"))[1]
+        m = re.search(r"Creation time:\s*(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})", z)
+        zaman = f"{m.group(1)}_{m.group(2)}-{m.group(3)}-{m.group(4)}" if m else "0000-00-00_00-00-00"
+        l.append({"yol": "@onceki", "zaman": zaman, "neden": "Yeniden yüklemeden önce"})
+    for a in l:
+        try:
+            a["surum"] = surum_oku(os.path.join(top, a["yol"]))
+        except OSError:
+            a["surum"] = ""
+    l.sort(key=lambda a: a["zaman"], reverse=True)
+    return l
+
+
+YETKI = "/run/angora-kurtarma/.yetki"
+
+
+def yetki_ver():
+    os.makedirs(os.path.dirname(YETKI), mode=0o700, exist_ok=True)
+    with open(YETKI, "w") as f:
+        f.write(str(time.time()))
+    os.chmod(YETKI, 0o600)
+
+
+def yetki_gerek(sifresiz_serbest=False):
+    """Sistem diskine yazan ya da kişisel dosyaları okuyan işlemler: önce yönetici parolası (ya da şifreli diskte disk
+    parolası/kurtarma anahtarı) doğrulanmış olmalı. 'Parolanızı mı unuttunuz?' şifresiz diskte serbesttir."""
+    if os.path.exists(YETKI):
+        return
+    if sifresiz_serbest:
+        m = kurulu()
+        if m and not m["sifreli"]:
+            return
+    hata("Önce yönetici parolasıyla giriş yapın.")
+
+
+def girdi():
+    try:
+        return json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return {}
+
+
+def durum():
+    m = kurulu()
+    if not m:
+        sonuc({"var": False})
+    d = dict(m, var=True, hesaplar=[], anliklar=[], surum="")
+    if m["acik"]:
+        bagla(m)
+        try:
+            d["surum"] = surum_oku(TOP + "/@")
+            d["hesaplar"] = hesaplar(TOP + "/@")
+            d["anliklar"] = anliklar(TOP)
+            # Disk İzlencesi'nin bölümü açabilmesi için bırakılır
+        finally:
+            coz()
+    if boot_bagla(m, rw=False):
+        d["bellekTesti"] = any(f.startswith("memtest86+") for f in os.listdir(BOOTM))
+        boot_coz()
+    d["diskTesti"] = bool(shutil.which("smartctl")) and any(
+        "self-test" in calis("smartctl", "-c", x["name"])[1].lower()
+        for x in agac() if x.get("type") == "disk" and not x["name"].startswith(("/dev/loop", "/dev/sr", "/dev/zram")))
+    sonuc(d)
+
+
+def kilit_ac():
+    m = kurulu()
+    if not m or not m["sifreli"]:
+        sonuc({"tamam": True})
+    if m["acik"]:
+        sonuc({"tamam": True})
+    s = girdi().get("sifre", "")
+    r = subprocess.run(["cryptsetup", "open", "--key-file", "-", m["luks"], KILIT], input=s, capture_output=True, text=True)
+    if r.returncode != 0:
+        hata("Parola yanlış." if r.returncode == 2 else "Diskin kilidi açılamadı.")
+    yetki_ver()          # disk parolasını / kurtarma anahtarını bilen sahibidir
+    sonuc({"tamam": True})
+
+
+# ── Parolalar (libcrypt: yescrypt, sha512…) ──────────────────────
+_lc = None
+
+
+def libcrypt():
+    global _lc
+    if _lc is None:
+        _lc = ctypes.CDLL("libcrypt.so.1")
+        _lc.crypt.restype = ctypes.c_char_p
+        _lc.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        _lc.crypt_gensalt.restype = ctypes.c_char_p
+        _lc.crypt_gensalt.argtypes = [ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p, ctypes.c_int]
+    return _lc
+
+
+def ozet_dogru(sifre, ozet):
+    if not ozet or ozet[0] in "!*":
+        return False
+    r = libcrypt().crypt(sifre.encode(), ozet.encode())
+    return bool(r) and r.decode() == ozet
+
+
+def yeni_ozet(sifre):
+    tuz = libcrypt().crypt_gensalt(b"$y$", 0, None, 0)
+    return libcrypt().crypt(sifre.encode(), tuz).decode()
+
+
+def dogrula():
+    g = girdi()
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m)
+    try:
+        h = {a["kullanici"]: a for a in hesaplar(TOP + "/@")}
+        k = g.get("kullanici", "")
+        if k not in h or not h[k]["yonetici"]:
+            hata("Bu hesap yönetici değil.")
+        ozet = next((s.split(":")[1] for s in open(TOP + "/@/etc/shadow", encoding="utf-8") if s.split(":")[0] == k), "")
+        ok = ozet_dogru(g.get("sifre", ""), ozet)
+    finally:
+        coz()
+    if not ok:
+        time.sleep(1.5)
+        hata("Parola yanlış.")
+    yetki_ver()
+    sonuc({"tamam": True})
+
+
+def parola():
+    g = girdi()
+    yetki_gerek(sifresiz_serbest=True)
+    k, s = g.get("kullanici", ""), g.get("sifre", "")
+    if not s:
+        hata("Parola boş olamaz.")
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m, rw=True)
+    try:
+        y = TOP + "/@/etc/shadow"
+        satir = open(y, encoding="utf-8").read().splitlines()
+        gun = str(int(time.time() // 86400))
+        bulundu = False
+        for i, x in enumerate(satir):
+            p = x.split(":")
+            if p[0] == k and len(p) >= 3:
+                p[1], p[2] = yeni_ozet(s), gun
+                satir[i] = ":".join(p)
+                bulundu = True
+        if not bulundu:
+            hata("Hesap bulunamadı.")
+        geci = y + ".angora-yeni"
+        with open(geci, "w", encoding="utf-8") as f:
+            f.write("\n".join(satir) + "\n")
+        st = os.stat(y)
+        os.chmod(geci, st.st_mode)
+        os.chown(geci, st.st_uid, st.st_gid)
+        os.replace(geci, y)
+        calis("sync")
+    finally:
+        coz()
+    sonuc({"tamam": True})
+
+
+# ── Zamanda geri dön ─────────────────────────────────────────────
+def geri_don():
+    yetki_gerek()
+    yol = girdi().get("yol", "")
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    if not (yol == "@onceki" or re.fullmatch(r"@anlik/[0-9_-]+|@donmeden-[0-9_-]+", yol)):
+        hata("Geçersiz seçim.")
+    bagla(m, rw=True)
+    T = time.strftime("%Y-%m-%d_%H-%M-%S")
+    try:
+        if not os.path.isdir(os.path.join(TOP, yol)):
+            hata("Anlık görüntü bulunamadı.")
+        yaz("ILERLEME 20 0 0 Sistem hazırlanıyor…")
+        os.rename(TOP + "/@", TOP + "/@donmeden-" + T)
+        k, c = calis("btrfs", "subvolume", "snapshot", os.path.join(TOP, yol), TOP + "/@")
+        if k != 0:
+            os.rename(TOP + "/@donmeden-" + T, TOP + "/@")
+            hata("Geri dönülemedi; sistem olduğu gibi bırakıldı.")
+        yaz("ILERLEME 60 0 0 Açılış ayarlanıyor…")
+        S = TOP + "/@"
+        if boot_bagla(m):
+            ad = os.path.basename(yol)
+            bd = os.path.join(TOP, "@anlik", ad + ".boot")
+            if os.path.isdir(bd):
+                for f in os.listdir(bd):
+                    if not os.path.exists(os.path.join(BOOTM, f)):
+                        shutil.copy2(os.path.join(bd, f), os.path.join(BOOTM, f))
+            calis("mount", "--bind", BOOTM, S + "/boot")
+            for d in ("proc", "sys", "dev"):
+                calis("mount", "--bind", "/" + d, f"{S}/{d}")
+            if m.get("esp"):
+                calis("mount", m["esp"], S + "/boot/efi")
+            # Geri dönülen sistemde sürücüleri olmayan çekirdekler menüden çıkarılır (dosyaları saklanır)
+            for f in os.listdir(S + "/boot"):
+                if f.startswith("vmlinuz-") and not os.path.isdir(f"{S}/lib/modules/{f[8:]}"):
+                    os.makedirs(S + "/boot/.angora-cikarilan", exist_ok=True)
+                    for o in ("vmlinuz-", "initrd.img-", "config-", "System.map-"):
+                        if os.path.exists(f"{S}/boot/{o}{f[8:]}"):
+                            os.replace(f"{S}/boot/{o}{f[8:]}", f"{S}/boot/.angora-cikarilan/{o}{f[8:]}")
+            calis("chroot", S, "grub-mkconfig", "-o", "/boot/grub/grub.cfg", zaman=300)
+            for d in ("boot/efi", "dev", "sys", "proc", "boot"):
+                calis("umount", f"{S}/{d}")
+            boot_coz()
+        # En fazla 3 "geri dönmeden önce" hâli saklanır
+        eski = sorted((a for a in os.listdir(TOP) if a.startswith("@donmeden-")), reverse=True)
+        for a in eski[3:]:
+            calis("btrfs", "subvolume", "delete", os.path.join(TOP, a))
+        calis("sync")
+        yaz("ILERLEME 100 0 0 Tamam")
+    finally:
+        coz()
+    sonuc({"tamam": True})
+
+
+# ── Disk İlk Yardım / donanım ────────────────────────────────────
+def smart(disk):
+    if not shutil.which("smartctl"):
+        return None
+    k, c = calis("smartctl", "-H", disk)
+    if re.search(r"PASSED|: OK", c):
+        return True
+    if re.search(r"FAILED", c):
+        return False
+    return None
+
+
+def bolum_adi(c):
+    l, t = c.get("label") or "", c.get("fstype") or ""
+    if l == "AngoraOS" or c["name"] == "/dev/mapper/" + KILIT:
+        return "AngoraOS sistemi"
+    if l == "boot" and t == "ext4":
+        return "AngoraOS açılış bölümü"
+    if t == "vfat":
+        return "Açılış (EFI) bölümü" if (c.get("size") or 0) < 2e9 else (l or "USB bellek")
+    if t == "ntfs":
+        return "Windows" + (f" ({l})" if l else "")
+    return l or os.path.basename(c["name"])
+
+
+def ilk_yardim():
+    onar = bool(girdi().get("onar"))
+    if onar:
+        yetki_gerek()
+    coz()
+    rapor, sorun = [], False
+    diskler = [d for d in agac() if d.get("type") == "disk" and not d["name"].startswith(("/dev/loop", "/dev/sr", "/dev/zram"))]
+    canli = calis("findmnt", "-no", "SOURCE", "/run/live/medium")[1].strip()
+    for i, d in enumerate(diskler):
+        if canli and canli.startswith(d["name"]):
+            continue
+        ad = " ".join(x for x in ((d.get("vendor") or "").strip(), (d.get("model") or "").strip()) if x) or os.path.basename(d["name"])
+        s = smart(d["name"])
+        disk = {"ad": ad, "boyut": d.get("size") or 0, "saglik": "iyi" if s else "sorun" if s is False else "", "bolumler": []}
+        if s is False:
+            sorun = True
+        for c in duz(d.get("children") or []):
+            t = c.get("fstype") or ""
+            if t not in ("btrfs", "ext4", "ext3", "ext2", "vfat"):
+                continue
+            if c.get("mountpoints") and any(c["mountpoints"]):
+                for mp in c["mountpoints"]:
+                    if mp:
+                        calis("umount", mp)
+            yaz(f"ILERLEME {int(100 * i / max(1, len(diskler)))} 0 0 {bolum_adi(c)} denetleniyor…")
+            if t == "btrfs":
+                k, _ = calis("btrfs", "check", "--readonly", c["name"], zaman=3600)
+                durum_ = "iyi" if k == 0 else "kurtar"
+            elif t == "vfat":
+                k, _ = calis("fsck.fat", "-n", c["name"])
+                durum_ = "iyi" if k == 0 else "hata"
+                if k and onar:
+                    durum_ = "onarildi" if calis("fsck.fat", "-a", c["name"])[0] <= 1 else "onarilamadi"
+            else:
+                k, _ = calis("e2fsck", "-n", "-f", c["name"], zaman=3600)
+                durum_ = "iyi" if k == 0 else "hata"
+                if k and onar:
+                    durum_ = "onarildi" if calis("e2fsck", "-p", "-f", c["name"], zaman=3600)[0] < 4 else "onarilamadi"
+            sorun |= durum_ not in ("iyi", "onarildi")
+            disk["bolumler"].append({"ad": bolum_adi(c), "durum": durum_})
+        rapor.append(disk)
+    yaz("ILERLEME 100 0 0 Tamam")
+    rapor_kaydet("Disk İlk Yardım", json.dumps(rapor, ensure_ascii=False, indent=1))
+    sonuc({"tamam": True, "diskler": rapor, "sorun": sorun})
+
+
+def rapor_kaydet(ad, metin):
+    m = kurulu()
+    if m and boot_bagla(m):
+        try:
+            os.makedirs(BOOTM + "/kurtarma", exist_ok=True)
+            with open(BOOTM + "/kurtarma/rapor-" + time.strftime("%Y-%m-%d_%H-%M") + ".txt", "w", encoding="utf-8") as f:
+                f.write(f"AngoraOS {ad} — {time.strftime('%d.%m.%Y %H:%M')}\n{metin}\n")
+        finally:
+            boot_coz()
+
+
+def disk_testi():
+    sonuclar = []
+    diskler = [d for d in agac() if d.get("type") == "disk" and not d["name"].startswith(("/dev/loop", "/dev/sr", "/dev/zram"))]
+    for d in diskler:
+        if "Self-test" not in calis("smartctl", "-c", d["name"])[1] and "self-test" not in calis("smartctl", "-c", d["name"])[1]:
+            continue
+        ad = (d.get("model") or os.path.basename(d["name"])).strip()
+        calis("smartctl", "-t", "short", d["name"])
+        for _ in range(200):
+            c = calis("smartctl", "-c", d["name"])[1]
+            m = re.search(r"(\d+)% of test remaining", c)
+            if not m and "in progress" not in c:
+                break
+            kalan = int(m.group(1)) if m else 50
+            yaz(f"ILERLEME {100 - kalan} 0 0 {ad} sınanıyor…")
+            time.sleep(3)
+        c = calis("smartctl", "-l", "selftest", d["name"])[1]
+        ilk = next((s for s in c.splitlines() if re.match(r"#\s*1\s", s)), "")
+        sonuclar.append({"ad": ad, "iyi": "without error" in ilk.lower()})
+    yaz("ILERLEME 100 0 0 Tamam")
+    rapor_kaydet("Donanım testi", "\n".join(f"{s['ad']}: {'sorunsuz' if s['iyi'] else 'SORUNLU'}" for s in sonuclar))
+    sonuc({"tamam": True, "diskler": sonuclar})
+
+
+def sonraki_acilis(giris, yeniden=True):
+    m = kurulu()
+    if not m or not boot_bagla(m):
+        hata("Açılış bölümü bulunamadı.")
+    try:
+        cfg = open(BOOTM + "/grub/grub.cfg", encoding="utf-8", errors="replace").read()
+        if f"--id {giris}" not in cfg and f"'{giris}'" not in cfg:
+            hata("Bu seçenek açılış menüsünde yok.")
+        if calis("grub-editenv", BOOTM + "/grub/grubenv", "set", "next_entry=" + giris)[0] != 0:
+            hata("Açılış ayarlanamadı.")
+    finally:
+        boot_coz()
+    calis("sync")
+    if yeniden:
+        subprocess.Popen(["systemctl", "reboot"])
+    sonuc({"tamam": True})
+
+
+def baslangic():
+    g = girdi()
+    if g.get("id"):
+        sonraki_acilis(g["id"])
+    m = kurulu()
+    l = []
+    if m and boot_bagla(m, rw=False):
+        try:
+            cfg = open(BOOTM + "/grub/grub.cfg", encoding="utf-8", errors="replace").read()
+        except OSError:
+            cfg = ""
+        finally:
+            boot_coz()
+        for x in re.finditer(r"^menuentry '([^']+)'[^{]*\$menuentry_id_option '([^']+)'", cfg, re.M):
+            ad, id_ = x.group(1), x.group(2)
+            tur = "angora" if id_.startswith("gnulinux") else "windows" if "Windows" in ad else "diger"
+            l.append({"ad": "AngoraOS" if tur == "angora" else ad, "id": id_, "tur": tur})
+    sonuc({"sistemler": l})
+
+
+# ── Başlangıç Güvenliği ──────────────────────────────────────────
+def secure_boot():
+    for f in os.listdir("/sys/firmware/efi/efivars") if os.path.isdir("/sys/firmware/efi/efivars") else []:
+        if f.startswith("SecureBoot-"):
+            try:
+                return open("/sys/firmware/efi/efivars/" + f, "rb").read()[-1] == 1
+            except OSError:
+                return None
+    return None
+
+
+PAROLA_BETIK = "/etc/grub.d/01_angora_parola"
+
+
+def guvenlik():
+    g = girdi()
+    m = kurulu()
+    efi = os.path.isdir("/sys/firmware/efi")
+    if "parola" not in g:
+        var = False
+        if m and m["acik"]:
+            bagla(m)
+            var = os.path.exists(TOP + "/@" + PAROLA_BETIK)
+            coz()
+        sonuc({"efi": efi, "secureBoot": secure_boot(), "acilisParolasi": var, "kurulu": bool(m and m["acik"])})
+    yetki_gerek()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m, rw=True)
+    S = TOP + "/@"
+    try:
+        p = g.get("parola") or ""
+        if p:
+            k, c = calis("grub-mkpasswd-pbkdf2", girdi=f"{p}\n{p}\n")
+            ozet = re.search(r"(grub\.pbkdf2\.\S+)", c)
+            if not ozet:
+                hata("Parola hazırlanamadı.")
+            with open(S + PAROLA_BETIK, "w") as f:
+                f.write("#!/bin/sh\n# AngoraOS Başlangıç Güvenliği: açılış menüsünü düzenlemek, başka sistemi ya da kurtarmayı\n"
+                        "# başlatmak için parola (AngoraOS'un kendisi parolasız açılır)\n"
+                        "cat <<'EOF'\nset superusers=\"angora\"\n"
+                        f"password_pbkdf2 angora {ozet.group(1)}\nEOF\n")
+            os.chmod(S + PAROLA_BETIK, 0o755)
+            # AngoraOS'un olağan girdisi parolasız kalır
+            y = S + "/etc/grub.d/10_linux"
+            t = open(y, encoding="utf-8").read()
+            if "--unrestricted" not in t:
+                t = t.replace('CLASS="--class gnu-linux --class gnu --class os"',
+                              'CLASS="--class gnu-linux --class gnu --class os --unrestricted"')
+                open(y, "w", encoding="utf-8").write(t)
+        elif os.path.exists(S + PAROLA_BETIK):
+            os.remove(S + PAROLA_BETIK)
+        if boot_bagla(m):
+            calis("mount", "--bind", BOOTM, S + "/boot")
+            for d in ("proc", "sys", "dev"):
+                calis("mount", "--bind", "/" + d, f"{S}/{d}")
+            k, c = calis("chroot", S, "grub-mkconfig", "-o", "/boot/grub/grub.cfg", zaman=300)
+            for d in ("dev", "sys", "proc", "boot"):
+                calis("umount", f"{S}/{d}")
+            boot_coz()
+            if k != 0:
+                hata("Açılış menüsü güncellenemedi.")
+        calis("sync")
+    finally:
+        coz()
+    sonuc({"tamam": True})
+
+
+# ── Dosyaları kurtar ─────────────────────────────────────────────
+def hedefler():
+    m = kurulu()
+    l = []
+    for d in agac():
+        if d.get("type") != "disk" or (m and d["name"] == m["disk"]) or d["name"].startswith(("/dev/loop", "/dev/sr", "/dev/zram")):
+            continue
+        if calis("findmnt", "-no", "SOURCE", "/run/live/medium")[1].strip().startswith(d["name"]):
+            continue
+        model = " ".join(x for x in ((d.get("vendor") or "").strip(), (d.get("model") or "").strip()) if x) or os.path.basename(d["name"])
+        for c in duz(d.get("children") or [d]):
+            t = c.get("fstype") or ""
+            if t not in ("vfat", "exfat", "ntfs", "ext4", "btrfs"):
+                continue
+            with tempfile.TemporaryDirectory() as td:
+                if calis("mount", "-t", "ntfs3" if t == "ntfs" else t, c["name"], td)[0] != 0:
+                    continue
+                st = os.statvfs(td)
+                yazilir = os.access(td, os.W_OK)
+                calis("umount", td)
+            if yazilir:
+                l.append({"aygit": c["name"], "tur": t, "ad": model + (f" — {c['label']}" if c.get("label") else ""),
+                          "bos": st.f_bavail * st.f_frsize, "usb": (d.get("tran") or "") == "usb" or bool(d.get("rm"))})
+    sonuc({"hedefler": l})
+
+
+def ev_boyutlari():
+    yetki_gerek()
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    ev = "/run/angora-kurtarma/ev"
+    os.makedirs(ev, exist_ok=True)
+    calis("mount", "-o", "ro,subvol=@home", m["kok"], ev)
+    l = []
+    try:
+        for a in sorted(os.listdir(ev)):
+            if a == "lost+found" or not os.path.isdir(os.path.join(ev, a)):
+                continue
+            k, c = calis("du", "-sb", os.path.join(ev, a), zaman=600)
+            l.append({"kim": a, "boyut": int(c.split()[0]) if c.split() and c.split()[0].isdigit() else 0})
+    finally:
+        calis("umount", ev)
+    sonuc({"evler": l})
+
+
+def kopyala():
+    yetki_gerek()
+    g = girdi()
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    kim, hedef = g.get("kim", ""), g.get("hedef", "")
+    if not re.fullmatch(r"[a-z_][a-z0-9_.-]*", kim) or not hedef.startswith("/dev/"):
+        hata("Geçersiz seçim.")
+    ev, hd = "/run/angora-kurtarma/ev", "/run/angora-kurtarma/hedef"
+    os.makedirs(ev, exist_ok=True)
+    os.makedirs(hd, exist_ok=True)
+    t = calis("blkid", "-s", "TYPE", "-o", "value", hedef)[1].strip()
+    if calis("mount", "-o", "ro,subvol=@home", m["kok"], ev)[0] != 0:
+        hata("Ev klasörleri açılamadı.")
+    if calis("mount", "-t", "ntfs3" if t == "ntfs" else t, hedef, hd)[0] != 0:
+        calis("umount", ev)
+        hata("Hedef disk açılamadı.")
+    klasor = os.path.join(hd, "AngoraOS Kurtarılan Dosyalar " + time.strftime("%Y-%m-%d %H.%M"))
+    os.makedirs(klasor, exist_ok=True)
+    try:
+        toplam = int((calis("du", "-sb", os.path.join(ev, kim), zaman=600)[1].split() or ["0"])[0])
+        sahip = t in ("ext4", "btrfs")
+        komut = ["rsync", "-r", "-l", "-t", "--info=progress2", "--no-inc-recursive"] + (["-a"] if sahip else []) + \
+                [os.path.join(ev, kim), klasor + "/"]
+        s = subprocess.Popen(komut, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        bas = time.time()
+        tampon = ""
+        while True:
+            ch = s.stdout.read(1)
+            if not ch:
+                break
+            if ch in "\r\n":
+                x = re.match(r"\s*([\d,]+)\s+(\d+)%", tampon)
+                if x:
+                    b = int(x.group(1).replace(",", ""))
+                    gecen = max(1, time.time() - bas)
+                    hiz = int(b / gecen)
+                    kalan = int((toplam - b) / hiz) if hiz > 0 and toplam > b else 0
+                    yaz(f"ILERLEME {x.group(2)} {hiz} {kalan} Kopyalanıyor…")
+                tampon = ""
+            else:
+                tampon += ch
+        hatalar = s.stderr.read()
+        s.wait()
+        calis("sync")
+    finally:
+        calis("umount", hd)
+        calis("umount", ev)
+    eksik = len([x for x in hatalar.splitlines() if x.startswith("rsync:")])
+    sonuc({"tamam": s.returncode in (0, 23, 24), "eksik": eksik, "klasor": os.path.basename(klasor)})
+
+
+# ── Sistem raporu ────────────────────────────────────────────────
+def rapor():
+    s = []
+    model = " ".join(open(f"/sys/class/dmi/id/{x}").read().strip() for x in ("sys_vendor", "product_name")
+                     if os.path.exists(f"/sys/class/dmi/id/{x}"))
+    s.append("Bilgisayar: " + (model or "bilinmiyor"))
+    cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "")
+    s.append("İşlemci: " + cpu)
+    bel = next((int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal")), 0)
+    s.append(f"Bellek: {bel / 1048576:.1f} GB")
+    s.append("Açılış: " + ("UEFI" if os.path.isdir("/sys/firmware/efi") else "BIOS"))
+    s.append("")
+    s.append("Diskler:")
+    for d in agac():
+        if d.get("type") == "disk" and not d["name"].startswith(("/dev/loop", "/dev/zram", "/dev/sr")):
+            sg = smart(d["name"])
+            s.append(f"  {(d.get('model') or d['name']).strip()}  {d.get('size', 0) / 1e9:.0f} GB"
+                     + ("  — sağlık: iyi" if sg else "  — sağlık: SORUN" if sg is False else ""))
+    s.append("")
+    s.append("Ekran kartı ve ağ:")
+    for l in calis("lspci")[1].splitlines():
+        if re.search(r"VGA|3D|Display|Network|Ethernet", l):
+            s.append("  " + l.split(": ", 1)[-1])
+    m = kurulu()
+    if m and m["acik"]:
+        bagla(m)
+        try:
+            s.append("")
+            s.append(f"Kurulu sistem: AngoraOS {surum_oku(TOP + '/@')}")
+            j = TOP + "/@/var/log/journal"
+            if os.path.isdir(j):
+                k, c = calis("journalctl", "--directory", j, "-b", "-1", "-p", "3", "--no-pager", "-o", "short", "-n", "60", zaman=60)
+                s.append("Son açılıştaki hatalar:")
+                s += ["  " + x for x in (c.strip().splitlines() or ["(yok)"])][-60:]
+        finally:
+            coz()
+    sonuc({"metin": "\n".join(s)})
+
+
+# ── Sürümler ─────────────────────────────────────────────────────
+def sunucular():
+    l = [ANA_SUNUCU]
+    try:
+        l += [x.strip() for x in open("/etc/angora/kurtarma-aynalar") if x.strip().startswith("https://")]
+    except OSError:
+        pass
+    return l
+
+
+def imzali_bilgi():
+    for s in sunucular():
+        with tempfile.TemporaryDirectory() as td:
+            b, i = td + "/bilgi.txt", td + "/bilgi.txt.sig"
+            if calis("curl", "-fsS", "--max-time", "30", "-o", b, s + "/bilgi.txt")[0] or \
+               calis("curl", "-fsS", "--max-time", "30", "-o", i, s + "/bilgi.txt.sig")[0]:
+                continue
+            k, c = calis("openssl", "pkeyutl", "-verify", "-pubin", "-inkey", ANAHTAR, "-rawin", "-in", b, "-sigfile", i)
+            if "Signature Verified Successfully" not in c:
+                continue
+            metin = open(b, encoding="utf-8").read()
+        v = dict(re.findall(r"^(surum|mark|dosya|boyut|sha256)=(.*)$", metin, re.M))
+        l = [{"surum": v.get("surum", ""), "mark": v.get("mark", ""), "dosya": v.get("dosya", ""),
+              "boyut": int(v.get("boyut", "0") or 0), "sha256": v.get("sha256", "")}]
+        for no, geri in re.findall(r"^surum\.([0-9.]+)=(.*)$", metin, re.M):
+            a = dict(x.split("=", 1) for x in geri.split() if "=" in x)
+            l.append({"surum": no, "mark": a.get("mark", ""), "dosya": a.get("dosya", ""),
+                      "boyut": int(a.get("boyut", "0") or 0), "sha256": a.get("sha256", "")})
+        l = [x for x in l if re.fullmatch(r"[A-Za-z0-9._-]+\.iso", x["dosya"]) and re.fullmatch(r"[0-9a-f]{64}", x["sha256"])]
+        if l:
+            return s, l
+    return None, []
+
+
+def surumler():
+    s, l = imzali_bilgi()
+    calisan = ""
+    try:
+        calisan = open("/etc/angora_version").read().strip()
+    except OSError:
+        pass
+    calisan = surum_oku("") or calisan
+    sonuc({"sunucu": s or "", "surumler": l, "calisan": calisan})
+
+
+def surum_indir():
+    yetki_gerek()
+    istenen = girdi().get("surum", "")
+    s, l = imzali_bilgi()
+    v = next((x for x in l if x["surum"] == istenen), None)
+    if not v:
+        hata("Bu sürüm sunucuda bulunamadı.")
+    m = kurulu()
+    if not m or not m["acik"] or m["sifreli"]:
+        hata("İndirilecek yer bulunamadı.")
+    bagla(m, rw=True)
+    try:
+        os.makedirs(TOP + "/kurtarma", exist_ok=True)
+        st = os.statvfs(TOP)
+        if st.f_bavail * st.f_frsize < v["boyut"] + 256 * 2 ** 20:
+            hata("Diskte yeterli boş yer yok.")
+        P = TOP + "/kurtarma/angoraos.iso.part"
+        s_ = subprocess.Popen(["curl", "-fsSL", "--retry", "5", "-C", "-", "-o", P, s + "/" + v["dosya"]],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        son, hiz = os.path.getsize(P) if os.path.exists(P) else 0, 0
+        while s_.poll() is None:
+            time.sleep(1)
+            b = os.path.getsize(P) if os.path.exists(P) else 0
+            hiz = int(hiz * 0.8 + (b - son) * 0.2) if hiz else b - son
+            son = b
+            kalan = int((v["boyut"] - b) / hiz) if hiz > 0 else 0
+            yaz(f"ILERLEME {int(100 * b / max(1, v['boyut']))} {hiz} {kalan} İndiriliyor…")
+        if s_.returncode != 0:
+            hata("İndirme yarıda kaldı; yeniden denediğinizde kaldığı yerden sürer.")
+        yaz("ILERLEME 100 0 0 Doğrulanıyor…")
+        if calis("sha256sum", P, zaman=1800)[1].split()[:1] != [v["sha256"]]:
+            os.remove(P)
+            hata("İndirilen dosya doğrulanamadı ve silindi.")
+        os.replace(P, TOP + "/kurtarma/angoraos.iso")
+        calis("sync")
+    finally:
+        coz()
+    sonraki_acilis("angora-kurtarma-iso")
+
+
+# ── Gelişmiş araçlar ─────────────────────────────────────────────
+# Her iş {"tamam", "ozet" (sade sonuç), "ne" (başarısızsa ne yapmalı), "cikti" (ham çıktı)} döndürür.
+SISTEM = "/run/angora-kurtarma/sistem"
+VEKIL = "/run/angora-kurtarma/vekil"
+
+
+class KuruluSistem:
+    """Kurulu AngoraOS'u /run/angora-kurtarma/sistem'e bağlar (@, @home, /boot, /boot/efi, proc/sys/dev/run) ve
+    çıkışta tersine sırayla ayırır. Şifreli disk önceden açılmış olmalı (kilit-ac)."""
+    def __enter__(self):
+        m = kurulu()
+        if not m or not m["acik"]:
+            hata("Sistem diski kilitli ya da bulunamadı.")
+        self.m = m
+        self.bagli = []
+        os.makedirs(SISTEM, exist_ok=True)
+
+        def bag(*k, hedef):
+            if calis("mount", *k, hedef)[0] == 0:
+                self.bagli.append(hedef)
+                return True
+            return False
+        if not bag("-o", "subvol=@", m["kok"], hedef=SISTEM):
+            hata("Kurulu sistem açılamadı.")
+        bag("-o", "subvol=@home", m["kok"], hedef=SISTEM + "/home")
+        if m.get("boot"):
+            bag(m["boot"], hedef=SISTEM + "/boot")
+        if m.get("esp") and os.path.isdir(SISTEM + "/boot/efi"):
+            bag(m["esp"], hedef=SISTEM + "/boot/efi")
+        for d in ("proc", "sys", "dev", "dev/pts", "run"):
+            bag("--bind", "/" + d, hedef=f"{SISTEM}/{d}")
+        if os.path.isdir("/sys/firmware/efi/efivars"):
+            bag("-t", "efivarfs", "efivarfs", hedef=SISTEM + "/sys/firmware/efi/efivars")
+        # İnternet (paket onarımı, sürüm düşürme): kurulu sistemin resolv.conf'u normal dosyaysa kurtarma ortamınınki
+        # üstüne bağlanır; /run'a bağlantıysa (systemd-resolved) /run zaten kurtarma ortamınınkidir.
+        rc = SISTEM + "/etc/resolv.conf"
+        if os.path.isfile(rc) and not os.path.islink(rc):
+            bag("--bind", "/etc/resolv.conf", hedef=rc)
+        return SISTEM
+
+    def __exit__(self, *_):
+        calis("sync")
+        for h in reversed(self.bagli):
+            if calis("umount", h)[0] != 0:
+                calis("umount", "-l", h)
+        return False
+
+
+def cr(*k, zaman=1800):
+    """Kurulu sistemde komut (chroot), internet ve dil ayarıyla."""
+    ortam = ["LC_ALL=C.UTF-8", "DEBIAN_FRONTEND=noninteractive", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"]
+    if os.path.exists(VEKIL):
+        v = open(VEKIL).read().strip()
+        ortam += [f"http_proxy={v}", f"https_proxy={v}"]
+    r = calis("chroot", SISTEM, "/usr/bin/env", "-i", *ortam, *k, zaman=zaman)
+    return r
+
+
+def sonuc_is(ok, ozet, ne="", cikti=""):
+    sonuc({"tamam": bool(ok), "ozet": ozet, "ne": "" if ok else ne, "cikti": (cikti or "")[-20000:]})
+
+
+def g_grub_onar(g):
+    yetki_gerek()
+    with KuruluSistem():
+        m = kurulu()
+        if os.path.isdir("/sys/firmware/efi"):
+            yaz("ILERLEME 30 0 0 Açılış yükleyicisi (UEFI) kuruluyor…")
+            k, c = cr("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--bootloader-id=AngoraOS", "--recheck")
+        else:
+            yaz("ILERLEME 30 0 0 Açılış yükleyicisi (BIOS) kuruluyor…")
+            k, c = cr("grub-install", "--target=i386-pc", "--recheck", m["disk"])
+        if k == 0:
+            yaz("ILERLEME 70 0 0 Açılış menüsü yeniden oluşturuluyor…")
+            k2, c2 = cr("update-grub")
+            k, c = k2, c + c2
+    sonuc_is(k == 0, "Açılış yükleyicisi yeniden kuruldu ve menü yenilendi." if k == 0 else "Açılış yükleyicisi kurulamadı.",
+             "Disk İlk Yardım'ı çalıştırın; açılış (EFI) bölümünde sorun olabilir.", c)
+
+
+def g_efi_liste(g):
+    k, c = calis("efibootmgr", "-v")
+    if k != 0:
+        sonuc_is(False, "Açılış girdileri okunamadı.", "Bu bilgisayar eski BIOS kipinde açılıyor olabilir; UEFI girdisi yoktur.", c)
+    sira = re.search(r"BootOrder:\s*(\S+)", c)
+    satir = []
+    for x in re.finditer(r"^Boot([0-9A-F]{4})(\*?)\s+(.+?)(?:\t|\s{2,}|$)", c, re.M):
+        satir.append(f"{x.group(1)}  {'açık  ' if x.group(2) else 'kapalı'}  {x.group(3)}")
+    sonuc_is(True, "Açılış sırası: " + (sira.group(1) if sira else "?") + "\n" + "\n".join(satir), "", c)
+
+
+def g_efi_sira(g):
+    yetki_gerek()
+    s = re.sub(r"\s", "", g.get("sira", ""))
+    if not re.fullmatch(r"[0-9A-Fa-f]{4}(,[0-9A-Fa-f]{4})*", s):
+        sonuc_is(False, "Sıra anlaşılamadı.", "Girdi numaralarını virgülle yazın, ör. 0001,0000")
+    k, c = calis("efibootmgr", "-o", s)
+    sonuc_is(k == 0, "Açılış sırası değiştirildi." if k == 0 else "Açılış sırası değiştirilemedi.", "Numaraları listeden denetleyin.", c)
+
+
+def g_efi_sil(g):
+    yetki_gerek()
+    n = g.get("no", "").strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{4}", n):
+        sonuc_is(False, "Girdi numarası anlaşılamadı.", "Listeden dört haneli numarayı yazın, ör. 0003")
+    k, c = calis("efibootmgr", "-b", n, "-B")
+    sonuc_is(k == 0, f"Boot{n} girdisi silindi." if k == 0 else "Girdi silinemedi.", "Numarayı denetleyin.", c)
+
+
+def g_initramfs(g):
+    yetki_gerek()
+    with KuruluSistem():
+        yaz("ILERLEME 20 0 0 Açılış dosyaları yeniden üretiliyor…")
+        k, c = cr("update-initramfs", "-u", "-k", "all")
+        if k == 0:
+            k2, c2 = cr("update-grub")
+            k, c = k2, c + c2
+    sonuc_is(k == 0, "Çekirdek açılış dosyaları (initramfs) yeniden üretildi." if k == 0 else "Açılış dosyaları üretilemedi.",
+             "Paket onarımını çalıştırıp yeniden deneyin.", c)
+
+
+def _grub_cfg():
+    m = kurulu()
+    if not m or not boot_bagla(m, rw=False):
+        return m, ""
+    try:
+        return m, open(BOOTM + "/grub/grub.cfg", encoding="utf-8", errors="replace").read()
+    except OSError:
+        return m, ""
+    finally:
+        boot_coz()
+
+
+def g_cekirdekler(g):
+    m, cfg = _grub_cfg()
+    alt = re.search(r"^submenu '[^']*'[^{]*\$menuentry_id_option '([^']+)'", cfg, re.M)
+    l = []
+    for x in re.finditer(r"^\s+menuentry '([^']+)'[^{]*\$menuentry_id_option '(gnulinux-([^']+?)-advanced-[^']+)'", cfg, re.M):
+        if "recovery" in x.group(2):
+            continue
+        l.append({"ad": x.group(1), "id": (alt.group(1) + ">" if alt else "") + x.group(2), "surum": x.group(3)})
+    sonuc({"tamam": True, "cekirdekler": l, "ozet": "\n".join(c["ad"] for c in l) or "Çekirdek bulunamadı.", "ne": "", "cikti": ""})
+
+
+def g_eski_cekirdek(g):
+    yetki_gerek()
+    i = g.get("id", "")
+    if not re.fullmatch(r"[A-Za-z0-9._>-]+", i):
+        sonuc_is(False, "Çekirdek seçilmedi.", "Listeden bir çekirdek seçin.")
+    sonraki_acilis(i, yeniden=True)
+
+
+def g_dpkg(g):
+    yetki_gerek()
+    with KuruluSistem():
+        yaz("ILERLEME 20 0 0 Yarım kalan paket kurulumları tamamlanıyor…")
+        k, c = cr("dpkg", "--configure", "-a")
+        yaz("ILERLEME 60 0 0 Eksik bağımlılıklar düzeltiliyor…")
+        k2, c2 = cr("apt-get", "-y", "-f", "install")
+    ok = k == 0 and k2 == 0
+    sonuc_is(ok, "Paketler onarıldı; yarım kalan kurulumlar tamamlandı." if ok else "Paketler tam onarılamadı.",
+             "İnternet bağlantısını denetleyip yeniden deneyin; olmazsa Zamanda Geri Dön ile güncellemeden önceki hâle dönün.", c + c2)
+
+
+def g_guncelleme_tamamla(g):
+    yetki_gerek()
+    with KuruluSistem():
+        yaz("ILERLEME 10 0 0 Yarım kalan kurulumlar tamamlanıyor…")
+        k, c = cr("dpkg", "--configure", "-a")
+        yaz("ILERLEME 30 0 0 Paket listeleri yenileniyor…")
+        k2, c2 = cr("apt-get", "update")
+        yaz("ILERLEME 50 0 0 Güncelleme tamamlanıyor…")
+        k3, c3 = cr("apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", "full-upgrade", zaman=7200)
+    ok = k == 0 and k3 == 0
+    sonuc_is(ok, "Güncelleme tamamlandı." if ok else "Güncelleme tamamlanamadı.",
+             "İnternet bağlantısını denetleyin. Güncellemeyi geri almak için Zamanda Geri Dön'ü kullanın.", c + c2 + c3)
+
+
+def g_surum_dusur(g):
+    yetki_gerek()
+    yaz("ILERLEME 5 0 0 Önce anlık görüntü alınıyor…")
+    if anlik_al("Sürüm düşürmeden önce")[0] != 0:
+        sonuc_is(False, "Anlık görüntü alınamadığı için sürüm düşürülmedi.", "Diskte yer açıp yeniden deneyin.")
+    with KuruluSistem():
+        yaz("ILERLEME 10 0 0 AngoraOS paket deposu okunuyor…")
+        cr("apt-get", "update")
+        k, c = cr("dpkg-query", "-W", "-f", "${Package} ${Version}\n")
+        paketler = [s.split() for s in c.splitlines() if s.startswith("angora") and len(s.split()) == 2]
+        hedef = []
+        for ad, surum in paketler:
+            _, m_ = cr("apt-cache", "madison", ad)
+            surumler = [x.split("|")[1].strip() for x in m_.splitlines() if x.count("|") >= 2]
+            eski = [v for v in surumler if v != surum and calis("dpkg", "--compare-versions", v, "lt", surum)[0] == 0]
+            if eski:
+                hedef.append(f"{ad}={eski[0]}")
+        if not hedef:
+            sonuc_is(False, "Depoda daha eski AngoraOS paketi bulunamadı.",
+                     "Zamanda Geri Dön ile güncellemeden önceki hâle dönebilir ya da Yeniden Yükle'de bir önceki sürümü seçebilirsiniz.", c)
+        yaz("ILERLEME 40 0 0 Önceki AngoraOS paketleri yükleniyor…")
+        k, c2 = cr("apt-get", "-y", "--allow-downgrades", "install", *hedef, zaman=3600)
+    sonuc_is(k == 0, "Önceki AngoraOS paketlerine dönüldü:\n" + "\n".join(hedef) if k == 0 else "Önceki paketlere dönülemedi.",
+             "İnternet bağlantısını denetleyin; ya da Zamanda Geri Dön'ü kullanın.", c2)
+
+
+def g_alt_birimler(g):
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m)
+    try:
+        k, c = calis("btrfs", "subvolume", "list", TOP)
+        _, v = calis("btrfs", "subvolume", "get-default", TOP)
+    finally:
+        coz()
+    l = [s.split(" path ")[-1] for s in c.splitlines() if " path " in s]
+    sonuc_is(k == 0, "Alt birimler:\n" + "\n".join(l) + "\n\nVarsayılan: " + v.strip().split(" path ")[-1]
+             + "\n(AngoraOS her zaman “@” alt biriminden açılır; başka bir ana dönmek için Zamanda Geri Dön'ü kullanın.)", "", c)
+
+
+def g_anlik_al(g):
+    yetki_gerek()
+    k, c = anlik_al(g.get("neden") or "Elle alındı (Kurtarma)")
+    sonuc_is(k == 0, "Anlık görüntü alındı." if k == 0 else "Anlık görüntü alınamadı.", "Diskte yer kalmamış olabilir.", c)
+
+
+def anlik_al(neden):
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m, rw=True)
+    try:
+        ad = time.strftime("%Y-%m-%d_%H-%M-%S")
+        os.makedirs(TOP + "/@anlik", exist_ok=True)
+        k, c = calis("btrfs", "subvolume", "snapshot", "-r", TOP + "/@", f"{TOP}/@anlik/{ad}")
+        if k == 0:
+            open(f"{TOP}/@anlik/{ad}.neden", "w").write(neden + "\n")
+            if boot_bagla(m, rw=False):
+                os.makedirs(f"{TOP}/@anlik/{ad}.boot", exist_ok=True)
+                for f in os.listdir(BOOTM):
+                    if f.startswith(("vmlinuz-", "initrd.img-", "config-", "System.map-")):
+                        shutil.copy2(os.path.join(BOOTM, f), f"{TOP}/@anlik/{ad}.boot/")
+                boot_coz()
+    finally:
+        coz()
+    return k, c
+
+
+def g_anlik_sil(g):
+    yetki_gerek()
+    yol = g.get("yol", "")
+    if not re.fullmatch(r"@anlik/[0-9_-]+|@donmeden-[0-9_-]+|@onceki", yol):
+        sonuc_is(False, "Silinecek anlık görüntü seçilmedi.", "Listeden seçin.")
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m, rw=True)
+    try:
+        k, c = calis("btrfs", "subvolume", "delete", os.path.join(TOP, yol))
+        for ek in (".neden", ".boot"):
+            p = os.path.join(TOP, yol + ek)
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.exists(p):
+                os.remove(p)
+    finally:
+        coz()
+    sonuc_is(k == 0, "Anlık görüntü silindi." if k == 0 else "Silinemedi.", "", c)
+
+
+def _diskler():
+    return [d for d in agac() if d.get("type") == "disk" and not d["name"].startswith(("/dev/loop", "/dev/sr", "/dev/zram"))]
+
+
+def _disk_sec(g):
+    d = g.get("disk") or (kurulu() or {}).get("disk") or (_diskler()[0]["name"] if _diskler() else "")
+    if not re.fullmatch(r"/dev/[a-z0-9]+", d or ""):
+        sonuc_is(False, "Disk seçilmedi.", "Bir disk seçin.")
+    return d
+
+
+def g_smart_tam(g):
+    d = _disk_sec(g)
+    k, c = calis("smartctl", "-x", d, zaman=60)
+    s = smart(d)
+    sonuc_is(True, f"{d}: " + ("disk sağlığı iyi" if s else "disk sağlığında SORUN var — dosyaları hemen yedekleyin" if s is False
+                                else "bu disk sağlık bilgisi vermiyor"), "", c)
+
+
+def g_tablo(g):
+    d = _disk_sec(g)
+    k, c = calis("sfdisk", "-l", d)
+    sonuc_is(k == 0, "Bölüm tablosu: " + ("GPT" if "gpt" in c.lower() else "MBR (eski tür)"), "", c)
+
+
+def _hedef_bagla(g):
+    h = g.get("hedef", "")
+    if not h.startswith("/dev/"):
+        sonuc_is(False, "Kayıt yeri seçilmedi.", "Bir USB bellek takıp seçin.")
+    t = calis("blkid", "-s", "TYPE", "-o", "value", h)[1].strip()
+    hd = "/run/angora-kurtarma/hedef"
+    os.makedirs(hd, exist_ok=True)
+    if calis("mount", "-t", "ntfs3" if t == "ntfs" else t, h, hd)[0] != 0:
+        sonuc_is(False, "USB bellek açılamadı.", "Belleği çıkarıp yeniden takın.")
+    k = os.path.join(hd, "AngoraOS Kurtarma")
+    os.makedirs(k, exist_ok=True)
+    return hd, k
+
+
+def g_tablo_yedek(g):
+    yetki_gerek()
+    d = _disk_sec(g)
+    hd, k = _hedef_bagla(g)
+    try:
+        ad = f"{os.path.basename(d)}-bolum-tablosu-{time.strftime('%Y-%m-%d_%H-%M')}"
+        if "gpt" in calis("sfdisk", "-l", d)[1].lower():
+            r, c = calis("sgdisk", f"--backup={k}/{ad}.gpt", d)
+        else:
+            r, c = calis("sfdisk", "-d", d)
+            if r == 0:
+                open(f"{k}/{ad}.sfdisk", "w").write(c)
+        calis("sync")
+    finally:
+        calis("umount", hd)
+    sonuc_is(r == 0, f"Bölüm tablosu USB belleğe kaydedildi: AngoraOS Kurtarma/{ad}" if r == 0 else "Yedeklenemedi.", "", c)
+
+
+def g_tablo_geri(g):
+    yetki_gerek()
+    d = _disk_sec(g)
+    hd, k = _hedef_bagla(g)
+    try:
+        yedekler = sorted(f for f in os.listdir(k) if f.startswith(os.path.basename(d) + "-bolum-tablosu-"))
+        if not yedekler:
+            calis("umount", hd)
+            sonuc_is(False, "Bu disk için USB bellekte yedek bulunamadı.", "Önce “Bölüm tablosunu yedekle”yi kullanın.")
+        f = os.path.join(k, yedekler[-1])
+        if f.endswith(".gpt"):
+            r, c = calis("sgdisk", f"--load-backup={f}", d)
+        else:
+            r, c = calis("sfdisk", d, girdi=open(f).read())
+        calis("partprobe", d)
+    finally:
+        calis("umount", hd)
+    sonuc_is(r == 0, f"Bölüm tablosu {os.path.basename(f)} yedeğinden geri yüklendi." if r == 0 else "Geri yüklenemedi.",
+             "Diske dokunulmamış olabilir; Disk İzlencesi'nde denetleyin.", c)
+
+
+def g_fs_denetle(g):
+    kip = g.get("kip", "salt")
+    if kip != "salt":
+        yetki_gerek()
+    b = g.get("bolum", "")
+    if not b.startswith("/dev/"):
+        sonuc_is(False, "Bölüm seçilmedi.", "Bir bölüm seçin.")
+    calis("umount", b)
+    t = calis("blkid", "-s", "TYPE", "-o", "value", b)[1].strip()
+    if t == "btrfs":
+        if kip == "derin":
+            os.makedirs("/run/angora-kurtarma/scrub", exist_ok=True)
+            calis("mount", b, "/run/angora-kurtarma/scrub")
+            k, c = calis("btrfs", "scrub", "start", "-B", "/run/angora-kurtarma/scrub", zaman=14400)
+            calis("umount", "/run/angora-kurtarma/scrub")
+        else:
+            k, c = calis("btrfs", "check", "--readonly", b, zaman=7200)
+    elif t.startswith("ext"):
+        k, c = calis("e2fsck", {"salt": "-n", "onar": "-p", "derin": "-fy"}.get(kip, "-n"), "-f", b, zaman=7200)
+        k = 0 if k in (0, 1) else k
+    elif t == "vfat":
+        k, c = calis("fsck.fat", "-n" if kip == "salt" else "-a", b)
+        k = 0 if k <= 1 else k
+    else:
+        sonuc_is(False, "Bu dosya sistemi denetlenemiyor.", "")
+    sonuc_is(k == 0, "Denetim bitti: sorun yok." if k == 0 else "Hatalar bulundu.",
+             "“Onar” ile yeniden deneyin; btrfs hatalarında önce dosyaları kurtarın.", c)
+
+
+def g_luks_yedek(g):
+    yetki_gerek()
+    m = kurulu()
+    if not m or not m["sifreli"]:
+        sonuc_is(False, "Disk şifreli değil.", "")
+    hd, k = _hedef_bagla(g)
+    try:
+        f = f"{k}/luks-baslik-{time.strftime('%Y-%m-%d_%H-%M')}.img"
+        r, c = calis("cryptsetup", "luksHeaderBackup", m["luks"], "--header-backup-file", f)
+        calis("sync")
+    finally:
+        calis("umount", hd)
+    sonuc_is(r == 0, "Şifreleme başlığı USB belleğe kaydedildi. Bu dosyayı güvenli bir yerde saklayın." if r == 0 else "Yedeklenemedi.", "", c)
+
+
+def g_luks_geri(g):
+    yetki_gerek()
+    m = kurulu()
+    if not m or not m["sifreli"]:
+        sonuc_is(False, "Disk şifreli değil.", "")
+    hd, k = _hedef_bagla(g)
+    try:
+        y = sorted(f for f in os.listdir(k) if f.startswith("luks-baslik-"))
+        if not y:
+            calis("umount", hd)
+            sonuc_is(False, "USB bellekte şifreleme başlığı yedeği yok.", "")
+        r, c = calis("cryptsetup", "luksHeaderRestore", m["luks"], "--header-backup-file", os.path.join(k, y[-1]), "-q")
+    finally:
+        calis("umount", hd)
+    sonuc_is(r == 0, "Şifreleme başlığı geri yüklendi; disk parolası yedeğin alındığı andaki paroladır." if r == 0 else "Geri yüklenemedi.", "", c)
+
+
+def g_ag_bilgi(g):
+    c = calis("ip", "-br", "address")[1] + "\n" + calis("ip", "route")[1] + "\n"
+    try:
+        c += open("/etc/resolv.conf").read()
+    except OSError:
+        pass
+    gecit = re.search(r"default via (\S+)", c)
+    dns = re.findall(r"^nameserver\s+(\S+)", c, re.M)
+    adr = [s.split()[0] + ": " + " ".join(s.split()[2:]) for s in calis("ip", "-br", "address")[1].splitlines() if not s.startswith("lo")]
+    v = open(VEKIL).read().strip() if os.path.exists(VEKIL) else ""
+    sonuc_is(True, "\n".join(adr) + f"\nAğ geçidi: {gecit.group(1) if gecit else 'yok'}\nDNS: {', '.join(dns) or 'yok'}"
+             + (f"\nVekil sunucu: {v}" if v else ""), "", c)
+
+
+def g_ping(g):
+    a = g.get("adres") or "angora.org.tr"
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", a):
+        sonuc_is(False, "Adres anlaşılamadı.", "")
+    k, c = calis("ping", "-c", "4", "-W", "3", a, zaman=30)
+    kayip = re.search(r"(\d+)% packet loss", c)
+    sonuc_is(k == 0, (f"{a} yanıt veriyor" + (f" (kayıp %{kayip.group(1)})" if kayip else "")) if k == 0 else f"{a} yanıt vermiyor.",
+             "Kablo ya da Wi-Fi bağlantısını, DNS'i ve ağ geçidini denetleyin.", c)
+
+
+def g_iz(g):
+    a = g.get("adres") or "angora.org.tr"
+    if not re.fullmatch(r"[A-Za-z0-9.:-]+", a):
+        sonuc_is(False, "Adres anlaşılamadı.", "")
+    arac = shutil.which("traceroute") or shutil.which("tracepath")
+    if not arac:
+        sonuc_is(False, "Yol izleme aracı bulunamadı.", "")
+    k, c = calis(arac, a, zaman=90)
+    sonuc_is(k == 0, f"{a} adresine giden yol aşağıda.", "", c)
+
+
+def g_statik_ip(g):
+    yetki_gerek()
+    ay, ad, gc, dns = g.get("aygit", ""), g.get("adres", ""), g.get("gecit", ""), g.get("dns", "")
+    con = calis("nmcli", "-g", "GENERAL.CONNECTION", "device", "show", ay)[1].strip() if re.fullmatch(r"[A-Za-z0-9._-]+", ay) else ""
+    if not con or not re.fullmatch(r"[\d.]+/\d+", ad):
+        sonuc_is(False, "Bilgiler eksik.", "Aygıt (ör. enp1s0) ve adres (ör. 192.168.1.50/24) yazın.")
+    k, c = calis("nmcli", "connection", "modify", con, "ipv4.method", "manual", "ipv4.addresses", ad,
+                 "ipv4.gateway", gc, "ipv4.dns", dns.replace(",", " "))
+    if k == 0:
+        k, c2 = calis("nmcli", "connection", "up", con, zaman=30)
+        c += c2
+    sonuc_is(k == 0, "Sabit IP ayarlandı." if k == 0 else "Ayarlanamadı.", "Adres ve ağ geçidini ağ yöneticinizden doğrulayın.", c)
+
+
+def g_vekil(g):
+    v = (g.get("adres") or "").strip()
+    if v and not re.fullmatch(r"https?://[A-Za-z0-9.:@_-]+/?", v):
+        sonuc_is(False, "Adres anlaşılamadı.", "ör. http://vekil.kurum.local:8080")
+    if v:
+        open(VEKIL, "w").write(v)
+    elif os.path.exists(VEKIL):
+        os.remove(VEKIL)
+    sonuc_is(True, ("Vekil sunucu ayarlandı: " + v + "\nKurtarmadaki indirmeler ve paket onarımı bunu kullanır.") if v else "Vekil sunucu kaldırıldı.")
+
+
+def g_gizli_wifi(g):
+    ad, p = g.get("ad", ""), g.get("parola", "")
+    if not ad:
+        sonuc_is(False, "Ağ adı yazılmadı.", "")
+    k, c = calis("nmcli", "device", "wifi", "connect", ad, *(["password", p] if p else []), "hidden", "yes", zaman=60)
+    sonuc_is(k == 0, f"“{ad}” ağına bağlanıldı." if k == 0 else "Bağlanılamadı.", "Ağ adını ve parolayı denetleyin.", c)
+
+
+def g_onceki_gunluk(g):
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    bagla(m)
+    try:
+        j = TOP + "/@/var/log/journal"
+        k, c = calis("journalctl", "--directory", j, "-b", "-1", "--no-pager", "-o", "short", "-n", "3000", zaman=120)
+        _, e = calis("journalctl", "--directory", j, "-b", "-1", "-p", "3", "--no-pager", "-o", "cat", "-n", "30", zaman=60)
+    finally:
+        coz()
+    sonuc_is(k == 0, ("Önceki açılıştaki hatalar:\n" + (e.strip() or "(hata kaydı yok)")) if k == 0 else "Önceki açılışın günlüğü bulunamadı.",
+             "Sistem kalıcı günlük tutmuyor olabilir.", c)
+
+
+def g_panik(g):
+    parca = []
+    if os.path.isdir("/sys/fs/pstore"):
+        for f in sorted(os.listdir("/sys/fs/pstore")):
+            parca.append(f"== {f}\n" + open(os.path.join("/sys/fs/pstore", f), errors="replace").read()[-6000:])
+    m = kurulu()
+    if m and m["acik"]:
+        bagla(m)
+        try:
+            d = TOP + "/@/var/lib/systemd/pstore"
+            for r, _, fs in os.walk(d):
+                for f in sorted(fs)[-6:]:
+                    parca.append(f"== {os.path.relpath(os.path.join(r, f), d)}\n" + open(os.path.join(r, f), errors="replace").read()[-6000:])
+        finally:
+            coz()
+    sonuc_is(True, f"{len(parca)} çökme kaydı bulundu (ayrıntılar aşağıda)." if parca else "Çökme (çekirdek paniği) kaydı yok.", "", "\n\n".join(parca))
+
+
+def g_tanilama(g):
+    import zipfile
+    hd, k = _hedef_bagla(g)
+    ad = f"angoraos-tanilama-{time.strftime('%Y-%m-%d_%H-%M')}.zip"
+    try:
+        with zipfile.ZipFile(os.path.join(k, ad), "w", zipfile.ZIP_DEFLATED) as z:
+            for isim, komut in (("donanim.txt", ["lspci", "-k"]), ("usb.txt", ["lsusb"]), ("diskler.txt", ["lsblk", "-f"]),
+                                ("efi.txt", ["efibootmgr", "-v"]), ("kurtarma-dmesg.txt", ["dmesg"])):
+                z.writestr(isim, calis(*komut)[1])
+            m = kurulu()
+            if m and m["acik"]:
+                bagla(m)
+                try:
+                    j = TOP + "/@/var/log/journal"
+                    for b in ("-1", "-2"):
+                        z.writestr(f"gunluk{b}.txt", calis("journalctl", "--directory", j, "-b", b, "--no-pager", zaman=120)[1])
+                    for f in ("var/log/angora-guncelleme.log", "var/log/apt/history.log", "var/log/dpkg.log"):
+                        if os.path.isfile(f"{TOP}/@/{f}"):
+                            z.write(f"{TOP}/@/{f}", f.replace("/", "_"))
+                finally:
+                    coz()
+        calis("sync")
+    finally:
+        calis("umount", hd)
+    sonuc_is(True, f"Tanılama paketi USB belleğe kaydedildi: AngoraOS Kurtarma/{ad}\nİçinde parola ya da kişisel dosya yoktur; "
+                   "destek isterseniz bu dosyayı paylaşabilirsiniz.")
+
+
+def g_gunluk_aktar(g):
+    m = kurulu()
+    if not m or not m["acik"]:
+        hata("Sistem diski kilitli.")
+    hd, k = _hedef_bagla(g)
+    try:
+        bagla(m)
+        try:
+            f = f"{k}/gunluk-onceki-acilis-{time.strftime('%Y-%m-%d_%H-%M')}.txt"
+            open(f, "w").write(calis("journalctl", "--directory", TOP + "/@/var/log/journal", "-b", "-1", "--no-pager", zaman=120)[1])
+        finally:
+            coz()
+        calis("sync")
+    finally:
+        calis("umount", hd)
+    sonuc_is(True, "Önceki açılışın günlüğü USB belleğe kaydedildi (AngoraOS Kurtarma klasörü).")
+
+
+def g_donanim_bilgi(g):
+    s = []
+    cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "")
+    bel = next((int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemTotal")), 0)
+    s.append(f"İşlemci: {cpu} ({os.cpu_count()} çekirdek)")
+    s.append(f"Bellek: {bel / 1048576:.1f} GB")
+    for d in _diskler():
+        s.append(f"Disk: {(d.get('model') or d['name']).strip()} — {d.get('size', 0) / 1e9:.0f} GB")
+    pk = calis("lspci", "-k")[1]
+    for blok in re.split(r"\n(?=\S)", pk):
+        ilk = blok.splitlines()[0] if blok.strip() else ""
+        surucu = re.search(r"Kernel driver in use:\s*(\S+)", blok)
+        for desen, ad in ((r"VGA|3D controller|Display", "Ekran kartı"), (r"Network controller", "Wi-Fi kartı"),
+                          (r"Ethernet", "Kablolu ağ kartı"), (r"Audio", "Ses kartı")):
+            if re.search(desen, ilk):
+                s.append(f"{ad}: {ilk.split(': ', 1)[-1]} — sürücü: {surucu.group(1) if surucu else 'YOK (çalışmıyor olabilir)'}")
+    sonuc_is(True, "\n".join(s), "", pk + "\n\n" + calis("lsusb")[1])
+
+
+def g_mok(g):
+    k, c = calis("mokutil", "--sb-state")
+    _, l = calis("mokutil", "--list-enrolled")
+    n = len(re.findall(r"^\[key \d+\]", l, re.M))
+    durum_ = "Güvenli Önyükleme: açık" if "enabled" in c else "Güvenli Önyükleme: kapalı" if "disabled" in c else "Güvenli Önyükleme durumu okunamadı."
+    sonuc_is(True, durum_ + f"\nKayıtlı ek (MOK) anahtar: {n}", "", c + "\n" + l)
+
+
+def g_mok_kaydet(g):
+    yetki_gerek()
+    p = g.get("parola", "")
+    if len(p) < 4:
+        sonuc_is(False, "Tek kullanımlık parola en az 4 karakter olmalı.", "")
+    with KuruluSistem() as S:
+        anahtar = next((S + y for y in ("/var/lib/dkms/mok.pub", "/var/lib/shim-signed/mok/MOK.der") if os.path.isfile(S + y)), "")
+        if not anahtar:
+            sonuc_is(False, "Kurulu sistemde kaydedilecek sürücü imza anahtarı yok.", "Ek sürücü (ör. ekran kartı sürücüsü) kurulmamış olabilir.")
+        k0, ozet = calis("mokutil", "--generate-hash=" + p)
+        hf = "/run/angora-kurtarma/mok-ozet"
+        open(hf, "w").write(ozet)
+        k, c = calis("mokutil", "--import", anahtar, "--hash-file", hf)
+        os.remove(hf)
+    sonuc_is(k == 0, "Anahtar kayda hazır. Yeniden başlatınca mavi “MOK” ekranında “Enroll MOK”u seçip bu parolayı girin." if k == 0
+             else "Anahtar kaydedilemedi.", "", c)
+
+
+def g_fw_denetle(g):
+    calis("fwupdmgr", "refresh", "--force", zaman=120)
+    k, c = calis("fwupdmgr", "get-updates", "--no-unreported-check", zaman=120)
+    yok = k == 2 or "no updates" in c.lower() or "no upgrades" in c.lower()
+    sonuc_is(True, "Aygıt yazılımı güncel." if yok else "Aygıt yazılımı güncellemesi var (ayrıntılar aşağıda).", "", c)
+
+
+def g_fw_uygula(g):
+    yetki_gerek()
+    k, c = calis("fwupdmgr", "update", "-y", "--no-reboot-check", zaman=3600)
+    sonuc_is(k in (0, 2), ("Aygıt yazılımı güncellendi; bazıları yeniden başlatınca uygulanır." if k == 0 else "Uygulanacak güncelleme yok."),
+             "Bilgisayarı prize takıp yeniden deneyin.", c)
+
+
+GELISMIS = {"grub-onar": g_grub_onar, "efi-liste": g_efi_liste, "efi-sira": g_efi_sira, "efi-sil": g_efi_sil,
+            "initramfs": g_initramfs, "cekirdekler": g_cekirdekler, "eski-cekirdek": g_eski_cekirdek,
+            "dpkg": g_dpkg, "guncelleme-tamamla": g_guncelleme_tamamla, "surum-dusur": g_surum_dusur,
+            "alt-birimler": g_alt_birimler, "anlik-al": g_anlik_al, "anlik-sil": g_anlik_sil,
+            "smart-tam": g_smart_tam, "tablo": g_tablo, "tablo-yedek": g_tablo_yedek, "tablo-geri": g_tablo_geri,
+            "fs-denetle": g_fs_denetle, "luks-yedek": g_luks_yedek, "luks-geri": g_luks_geri,
+            "ag-bilgi": g_ag_bilgi, "ping": g_ping, "iz": g_iz, "statik-ip": g_statik_ip, "vekil": g_vekil, "gizli-wifi": g_gizli_wifi,
+            "onceki-gunluk": g_onceki_gunluk, "panik": g_panik, "tanilama": g_tanilama, "gunluk-aktar": g_gunluk_aktar,
+            "donanim-bilgi": g_donanim_bilgi, "mok": g_mok, "mok-kaydet": g_mok_kaydet, "fw-denetle": g_fw_denetle, "fw-uygula": g_fw_uygula}
+
+
+def gelismis():
+    g = girdi()
+    f = GELISMIS.get(g.get("is", ""))
+    if not f:
+        hata("Bilinmeyen işlem.")
+    f(g)
+
+
+def diskler_listesi():
+    l = []
+    for d in _diskler():
+        bol = [{"aygit": c["name"], "ad": bolum_adi(c), "tur": c.get("fstype") or ""} for c in duz(d.get("children") or [])
+               if (c.get("fstype") or "") in ("btrfs", "ext4", "ext3", "ext2", "vfat")]
+        l.append({"aygit": d["name"], "ad": (" ".join(x for x in ((d.get("vendor") or "").strip(), (d.get("model") or "").strip()) if x)
+                                             or os.path.basename(d["name"])), "boyut": d.get("size") or 0, "bolumler": bol})
+    sonuc({"diskler": l})
+
+
+def kabuk():
+    """Terminal (kök): Türkçe istem ve sık komutlar. 'kurulu' verilirse kurulu sisteme girilir (çıkışta ayrılır)."""
+    yetki_gerek()
+    rc = "/run/angora-kurtarma/kabukrc"
+    os.makedirs(os.path.dirname(rc), exist_ok=True)
+    kurulu_mu = len(sys.argv) > 2 and sys.argv[2] == "kurulu"
+    ad = "kurulu sistem" if kurulu_mu else "kurtarma"
+    giris = ("Kurulu AngoraOS'tasınız (kök). Değişiklikler kurulu sisteme yazılır. Çıkmak için: exit" if kurulu_mu
+             else "AngoraOS Kurtarma — kök terminali. Çıkmak için: exit")
+    with open(rc, "w") as f:
+        f.write("[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc\n"
+                f"PS1='\\[\\e[1;32m\\]{ad}\\[\\e[0m\\] \\w # '\n"
+                f"printf '%s\\n\\n' '{giris}'\n"
+                "printf '%s\\n' 'Sık kullanılanlar:' "
+                "'  Kurulu sisteme gir:      /usr/lib/angora/angora-kurtarma-arac kabuk kurulu' "
+                "'  Diskler ve bölümler:     lsblk -f            Disk sağlığı: smartctl -H /dev/sda' "
+                "'  Ağ:                      ip -br a            nmcli device wifi list     ping angora.org.tr' "
+                "'  Açılış girdileri:        efibootmgr -v' "
+                "'  Paket onarımı (içeride): dpkg --configure -a && apt-get -f install' ''\n")
+    if not kurulu_mu:
+        os.execvp("bash", ["bash", "--rcfile", rc, "-i"])
+    with KuruluSistem() as S:
+        shutil.copy(rc, S + "/run/angora-kabukrc")
+        subprocess.call(["chroot", S, "/bin/bash", "--rcfile", "/run/angora-kabukrc", "-i"])
+
+
+KOMUTLAR = {"durum": durum, "kilit-ac": kilit_ac, "dogrula": dogrula, "parola": parola, "geri-don": geri_don,
+            "ilk-yardim": ilk_yardim, "disk-testi": disk_testi, "bellek-testi": lambda: sonraki_acilis("angora-bellek-testi"),
+            "hedefler": hedefler, "evler": ev_boyutlari, "kopyala": kopyala, "baslangic": baslangic, "guvenlik": guvenlik,
+            "rapor": rapor, "surumler": surumler, "surum-indir": surum_indir, "gelismis": gelismis,
+            "diskler": diskler_listesi, "kabuk": kabuk}
+
+if __name__ == "__main__":
+    if os.geteuid() != 0 or len(sys.argv) < 2 or sys.argv[1] not in KOMUTLAR:
+        print(__doc__)
+        sys.exit(2)
+    try:
+        KOMUTLAR[sys.argv[1]]()
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001
+        hata("Beklenmeyen bir sorun oluştu: " + str(e))

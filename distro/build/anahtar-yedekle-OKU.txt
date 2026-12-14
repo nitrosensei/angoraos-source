@@ -1,0 +1,9 @@
+AngoraOS imza anahtarları — şifreli yedek
+
+Bu dosya, AngoraOS güncellemelerini ve ağdan kurtarma dosyalarını imzalayan gizli anahtarları içerir.
+Kaybolursa kurulu bilgisayarlara bir daha güncelleme ve kurtarma gönderilemez. Başkasının eline geçerse
+sahte güncelleme imzalanabilir. Parolasını ayrı bir yerde saklayın.
+
+Geri yükleme (derleme makinesi yeniden kurulursa):
+  gpg -d angora-anahtarlar-TARIH.tar.gpg | tar -C /root/iso -xf -
+  chmod 700 /root/iso/imza/gnupg

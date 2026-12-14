@@ -1,0 +1,2 @@
+# Angora kaynak ağacına (hangi Angora paketinden gelirse gelsin) dosya eklenince/değişince masaüstü yeniden uygulanır
+interest-noawait /usr/share/angora/kaynak

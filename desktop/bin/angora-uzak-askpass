@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""Uzak Masaüstü SSH_ASKPASS yardımcısı. ssh bunu soru metniyle çağırır (argv[1]); yanıtı stdout'a yazarız.
+- İlk parola sorusunda kayıtlı parola anahtarlıktan okunur (ANGORA_UZAK_KIMLIK = bağlantı kimliği; parola argv'de/ortamda yok).
+- Sonraki denemeler ve diğer sorular (ana makine anahtarı onayı "yes/no", anahtar parolası…) terminalde kullanıcıya sorulur.
+Deneme sayacı oturuma özel çalışma dizinindedir (tmpfs), ssh işlemi başına (PPID) ayrı tutulur."""
+import os
+import subprocess
+import sys
+
+soru = sys.argv[1] if len(sys.argv) > 1 else "Parola: "
+kimlik = os.environ.get("ANGORA_UZAK_KIMLIK", "")
+parola_sorusu = "password" in soru.lower() or "parola" in soru.lower()
+
+
+def tty_sor(gizli):
+    try:
+        tty = open("/dev/tty", "r+")
+    except OSError:
+        return None
+    with tty:
+        tty.write(soru)
+        tty.flush()
+        if gizli:
+            import termios
+            eski = termios.tcgetattr(tty)
+            yeni = list(eski)
+            yeni[3] &= ~termios.ECHO
+            try:
+                termios.tcsetattr(tty, termios.TCSADRAIN, yeni)
+                yanit = tty.readline()
+            finally:
+                termios.tcsetattr(tty, termios.TCSADRAIN, eski)
+                tty.write("\n")
+        else:
+            yanit = tty.readline()
+    return yanit.rstrip("\n")
+
+
+def kayitli():
+    if not kimlik or not kimlik.isalnum():
+        return None
+    sayac = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "angora-uzak-ssh-%s-%d" % (kimlik, os.getppid()))
+    if os.path.exists(sayac):
+        return None                      # kayıtlı parola zaten denendi ve reddedildi: kullanıcıya sor
+    try:
+        open(sayac, "w").close()
+    except OSError:
+        return None
+    try:
+        r = subprocess.run(["secret-tool", "lookup", "uygulama", "angora-uzak", "baglanti", kimlik, "tur", "parola"],
+                           capture_output=True, text=True, timeout=60)
+        return r.stdout if r.returncode == 0 and r.stdout else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+yanit = kayitli() if parola_sorusu and "passphrase" not in soru.lower() else None
+if yanit is None:
+    yanit = tty_sor(gizli="yes/no" not in soru and "fingerprint" not in soru.lower())
+if yanit is None:
+    sys.exit(1)
+sys.stdout.write(yanit + "\n")

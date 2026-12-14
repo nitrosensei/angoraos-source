@@ -1,0 +1,352 @@
+#!/usr/bin/python3
+"""Kayıtlı bir yedekleme işini başsız çalıştırır (systemd kullanıcı zamanlayıcısı ve Yedekleme uygulaması çağırır).
+Kullanım: angora-yedek-calistir <iş-kimliği> [--resync] [--canli] [--sessiz]
+  --resync  çift yönlü eşitlemeyi baştan kurar (ilk çalıştırmada kendiliğinden eklenir)
+  --canli   ilerlemeyi satır satır JSON olarak stdout'a da yazar
+  --sessiz  bitince masaüstü bildirimi gönderme
+İş tanımları: ~/.config/angora/yedek/isler.json
+Durum, geçmiş ve günlükler: ~/.local/state/angora/yedek/
+Bu dosya Qt'ye bağımlı değildir; arayüzdeki karşılığı angora/yedek_arka.py'dedir (hedef_kok/birlestir aynı kalmalı)."""
+import fcntl
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+AYAR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "angora", "yedek")
+ISLER = os.path.join(AYAR, "isler.json")
+DURUM = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "angora", "yedek")
+GUNLUK = os.path.join(DURUM, "gunluk")
+GECMIS = os.path.join(DURUM, "gecmis.jsonl")
+SIFRELI_ONEK = "angora-sifreli-"
+SAKLANACAK_GUNLUK = 30
+ORTAK = ["--use-json-log", "--stats", "1s", "--stats-log-level", "NOTICE", "-v",
+         "--ask-password=false", "--stats-file-name-length", "0", "--skip-links"]
+
+
+# ── Ortak yardımcılar (yedek_arka.py ile aynı mantık) ────────────
+def birlestir(a, b):
+    if not b:
+        return a
+    return a + b if a.endswith((":", "/")) else a + "/" + b
+
+
+def hedef_kok(is_):
+    """İşin hedef kökü: şifreliyse crypt sarmalayıcısı, değilse hesap:klasör ya da yerel yol."""
+    if is_.get("sifrele"):
+        return SIFRELI_ONEK + is_["id"] + ":"
+    if is_.get("hedefTur") == "yerel":
+        return is_.get("yerelYol", "").rstrip("/") or "/"
+    return is_.get("hesap", "") + ":" + is_.get("uzakKlasor", "").strip("/")
+
+
+def ham_hedef(is_):
+    """Şifreleme sarmalayıcısının altındaki gerçek hedef."""
+    if is_.get("hedefTur") == "yerel":
+        return is_.get("yerelYol", "").rstrip("/") or "/"
+    return is_.get("hesap", "") + ":" + is_.get("uzakKlasor", "").strip("/")
+
+
+def kaynak_adlari(kaynaklar):
+    """Her kaynak klasörün hedefteki alt klasör adı; aynı adlar çakışırsa üst klasör adı eklenir."""
+    adlar, sonuc = {}, []
+    for k in kaynaklar:
+        ad = os.path.basename(k.rstrip("/")) or "Kök"
+        if ad in adlar:
+            ad = (os.path.basename(os.path.dirname(k.rstrip("/"))) or "Kök") + " - " + ad
+        while ad in adlar:
+            ad += "_"
+        adlar[ad] = k
+        sonuc.append((k, ad))
+    return sonuc
+
+
+def yaz_json(yol, veri):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    gecici = yol + ".yeni"
+    with open(gecici, "w", encoding="utf-8") as f:
+        json.dump(veri, f, ensure_ascii=False)
+    os.replace(gecici, yol)
+
+
+def oku_json(yol, varsayilan):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return varsayilan
+
+
+def boyut_yazi(b):
+    b = float(b or 0)
+    birimler = ["bayt", "KB", "MB", "GB", "TB"]
+    i = 0
+    while b >= 1000 and i < 4:
+        b /= 1000
+        i += 1
+    return (f"{b:.0f}" if i == 0 else f"{b:.1f}".replace(".", ",")) + " " + birimler[i]
+
+
+def bildir(baslik, govde):
+    if not shutil.which("notify-send"):
+        return
+    try:
+        subprocess.run(["notify-send", "-a", "Yedekleme", "-i", "angora-yedek", "-u", "normal",
+                        baslik, govde], timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+# ── Çalıştırıcı ──────────────────────────────────────────────────
+class Calistirici:
+    def __init__(self, is_, resync=False, canli=False):
+        self.is_ = is_
+        self.kimlik = is_["id"]
+        self.resync = resync
+        self.canli = canli
+        self.surec = None
+        self.iptal = False
+        self.basla = time.time()
+        damga = time.strftime("%Y%m%d-%H%M%S")
+        os.makedirs(GUNLUK, exist_ok=True)
+        self.gunluk_yolu = os.path.join(GUNLUK, f"{self.kimlik}-{damga}.log")
+        self.gunluk = open(self.gunluk_yolu, "w", encoding="utf-8", buffering=1)
+        self.durum_yolu = os.path.join(DURUM, self.kimlik + ".json")
+        self.son_yazim = 0
+        self.d = {"id": self.kimlik, "durum": "calisiyor", "baslangic": self.basla, "bitis": 0, "pid": os.getpid(),
+                  "rclonePid": 0, "asama": "", "asamaNo": 0, "asamaSayi": 0, "bayt": 0, "toplamBayt": 0, "hiz": 0,
+                  "eta": -1, "dosya": "", "aktarilan": 0, "toplamAktarim": 0, "hata": 0, "ileti": "",
+                  "gunluk": self.gunluk_yolu, "oran": 0}
+        self.toplam = {"bayt": 0, "aktarilan": 0, "hata": 0, "silinen": 0}
+        self.son_hatalar = []
+
+    def kaydet(self, zorla=False):
+        simdi = time.time()
+        if not zorla and simdi - self.son_yazim < 0.8:
+            return
+        self.son_yazim = simdi
+        yaz_json(self.durum_yolu, self.d)
+        if self.canli:
+            print(json.dumps(self.d, ensure_ascii=False), flush=True)
+
+    def yaz(self, seviye, metin):
+        self.gunluk.write(time.strftime("%H:%M:%S") + f"  {seviye:<7} {metin}\n")
+
+    def sonlandir(self, *_):
+        self.iptal = True
+        if self.surec and self.surec.poll() is None:
+            try:
+                os.kill(self.surec.pid, signal.SIGCONT)   # duraklatılmışsa önce uyandır
+                self.surec.terminate()
+            except OSError:
+                pass
+
+    def satir_isle(self, satir):
+        satir = satir.strip()
+        if not satir:
+            return
+        try:
+            j = json.loads(satir)
+        except ValueError:
+            self.yaz("BİLGİ", satir)
+            return
+        seviye = (j.get("level") or "").lower()
+        ileti = (j.get("msg") or "").strip()
+        nesne = j.get("object") or ""
+        st = j.get("stats")
+        if isinstance(st, dict):
+            d = self.d
+            d["bayt"] = int(st.get("bytes") or 0)
+            d["toplamBayt"] = int(st.get("totalBytes") or 0)
+            d["hiz"] = float(st.get("speed") or 0)
+            eta = st.get("eta")
+            d["eta"] = int(eta) if isinstance(eta, (int, float)) else -1
+            d["aktarilan"] = int(st.get("transfers") or 0)
+            d["toplamAktarim"] = int(st.get("totalTransfers") or 0)
+            d["hata"] = self.toplam["hata"] + int(st.get("errors") or 0)
+            aktar = st.get("transferring") or []
+            d["dosya"] = aktar[0].get("name", "") if aktar else ""
+            parca = (d["bayt"] / d["toplamBayt"]) if d["toplamBayt"] else (1.0 if not aktar and d["aktarilan"] else 0.0)
+            n = max(1, d["asamaSayi"])
+            d["oran"] = round(((d["asamaNo"] - 1) + min(1.0, parca)) / n, 4)
+            self.kaydet()
+            return
+        if seviye == "error":
+            self.son_hatalar = (self.son_hatalar + [(nesne + ": " if nesne else "") + ileti])[-5:]
+            self.yaz("HATA", (nesne + ": " if nesne else "") + ileti)
+        elif nesne:
+            if ileti.startswith("Deleted"):
+                self.toplam["silinen"] += 1
+            self.yaz("BİLGİ", nesne + ": " + ileti)
+        elif ileti:
+            self.yaz(seviye.upper() or "BİLGİ", ileti)
+
+    def rclone(self, komut):
+        self.yaz("KOMUT", " ".join(komut))
+        try:
+            self.surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE, text=True, errors="replace")
+        except OSError as e:
+            self.son_hatalar.append(str(e))
+            return 127
+        self.d["rclonePid"] = self.surec.pid
+        self.kaydet(True)
+        for satir in self.surec.stderr:
+            self.satir_isle(satir)
+        kod = self.surec.wait()
+        self.d["rclonePid"] = 0
+        return kod
+
+    def calistir(self):
+        is_ = self.is_
+        rclone = shutil.which("rclone")
+        if not rclone:
+            return self.bitir("hatali", "rclone kurulu değil.")
+        kok = hedef_kok(is_)
+        if is_.get("hedefTur") == "yerel":
+            yol = is_.get("yerelYol", "")
+            if not yol or not os.path.isdir(os.path.dirname(yol.rstrip("/")) or "/"):
+                return self.bitir("hatali", "Hedef disk bulunamadı. Diskin takılı olduğundan emin olun.")
+            try:
+                os.makedirs(yol, exist_ok=True)
+            except OSError as e:
+                return self.bitir("hatali", f"Hedef klasör oluşturulamadı: {e.strerror}")
+        kaynaklar = [k for k in is_.get("kaynaklar", []) if k]
+        eslesme = kaynak_adlari(kaynaklar)
+        mevcut = [(k, a) for k, a in eslesme if os.path.isdir(k)]
+        eksik = [k for k, a in eslesme if not os.path.isdir(k)]
+        for k in eksik:
+            self.yaz("UYARI", f"Kaynak bulunamadı, atlandı: {k}")
+        if not mevcut:
+            return self.bitir("hatali", "Yedeklenecek klasörlerin hiçbiri bulunamadı.")
+        mod = is_.get("mod", "yedekle")
+        tarih = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(self.basla))
+        ek = []
+        for desen in is_.get("haric", []):
+            if desen.strip():
+                ek += ["--exclude", desen.strip()]
+        if is_.get("bant"):
+            ek += ["--bwlimit", str(is_["bant"])]
+        bisync_yolu = os.path.join(DURUM, self.kimlik + ".bisync")
+        hazir = set(oku_json(bisync_yolu, []))
+        self.d["asamaSayi"] = len(mevcut)
+        for no, (kaynak, ad) in enumerate(mevcut, 1):
+            if self.iptal:
+                break
+            self.d.update({"asama": ad, "asamaNo": no, "bayt": 0, "toplamBayt": 0, "dosya": "", "eta": -1})
+            self.kaydet(True)
+            hedef = birlestir(kok, ad)
+            self.yaz("AŞAMA", f"{kaynak} → {hedef}")
+            if mod == "cift":
+                subprocess.run([rclone, "mkdir", hedef, "--ask-password=false"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+                komut = [rclone, "bisync", kaynak, hedef] + ORTAK + ek
+                if self.resync or kaynak not in hazir:
+                    komut.append("--resync")
+            else:
+                komut = [rclone, "sync" if mod == "esitle" else "copy", kaynak, hedef] + ORTAK + ek
+                if is_.get("eskiSurum"):
+                    komut += ["--backup-dir", birlestir(kok, f".eski/{tarih}/{ad}")]
+            kod = self.rclone(komut)
+            st = self.d
+            self.toplam["bayt"] += st["bayt"]
+            self.toplam["aktarilan"] += st["aktarilan"]
+            onceki = self.toplam["hata"]
+            self.toplam["hata"] = max(onceki, st["hata"])
+            if kod != 0 and not self.iptal:
+                if self.toplam["hata"] == onceki:   # rclone hata saymadan düştüyse (ağ, yetki…) yine de say
+                    self.toplam["hata"] += 1
+                self.yaz("HATA", f"rclone {kod} koduyla bitti ({ad})")
+            elif mod == "cift" and kod == 0:
+                hazir.add(kaynak)
+                yaz_json(bisync_yolu, sorted(hazir))
+        if self.iptal:
+            return self.bitir("iptal", "İptal edildi.")
+        if self.toplam["hata"]:
+            ileti = self.son_hatalar[-1] if self.son_hatalar else "Bazı dosyalar aktarılamadı."
+            if mod == "cift" and "resync" in " ".join(self.son_hatalar).lower():
+                ileti = "Çift yönlü eşitlemenin yeniden kurulması gerekiyor. Uygulamada “Yeniden Eşitle”yi seçin."
+            return self.bitir("hatali", ileti)
+        if eksik:
+            return self.bitir("uyari", f"{len(eksik)} kaynak klasör bulunamadığı için atlandı.")
+        return self.bitir("basarili", "")
+
+    def bitir(self, durum, ileti):
+        t = self.toplam
+        self.d.update({"durum": durum, "ileti": ileti, "bitis": time.time(), "rclonePid": 0, "pid": 0,
+                       "bayt": t["bayt"], "aktarilan": t["aktarilan"], "hata": t["hata"], "dosya": "", "hiz": 0,
+                       "eta": -1, "oran": 1 if durum == "basarili" else self.d.get("oran", 0)})
+        self.yaz("SONUÇ", f"{durum} — {t['aktarilan']} dosya, {boyut_yazi(t['bayt'])}" + (f" — {ileti}" if ileti else ""))
+        self.gunluk.close()
+        self.kaydet(True)
+        kayit = {"id": self.kimlik, "ad": self.is_.get("ad", ""), "baslangic": self.basla, "bitis": self.d["bitis"],
+                 "durum": durum, "bayt": t["bayt"], "aktarilan": t["aktarilan"], "silinen": t["silinen"],
+                 "hata": t["hata"], "ileti": ileti, "gunluk": self.gunluk_yolu}
+        os.makedirs(DURUM, exist_ok=True)
+        with open(GECMIS, "a", encoding="utf-8") as f:
+            f.write(json.dumps(kayit, ensure_ascii=False) + "\n")
+        self.gunlukleri_buda()
+        return {"basarili": 0, "uyari": 0, "iptal": 3}.get(durum, 1)
+
+    def gunlukleri_buda(self):
+        try:
+            l = sorted(f for f in os.listdir(GUNLUK) if f.startswith(self.kimlik + "-") and f.endswith(".log"))
+            for f in l[:-SAKLANACAK_GUNLUK]:
+                os.remove(os.path.join(GUNLUK, f))
+        except OSError:
+            pass
+
+
+def main():
+    argumanlar = [a for a in sys.argv[1:] if not a.startswith("--")]
+    bayraklar = {a for a in sys.argv[1:] if a.startswith("--")}
+    if len(argumanlar) != 1:
+        print(__doc__)
+        return 2
+    kimlik = argumanlar[0]
+    if not kimlik.isalnum():
+        print("Geçersiz iş kimliği.", file=sys.stderr)
+        return 2
+    # systemd kullanıcı servisi bildirim veriyolunu her zaman miras almayabilir
+    if "DBUS_SESSION_BUS_ADDRESS" not in os.environ:
+        yol = f"/run/user/{os.getuid()}/bus"
+        if os.path.exists(yol):
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + yol
+    isler = oku_json(ISLER, {"isler": []}).get("isler", [])
+    is_ = next((i for i in isler if i.get("id") == kimlik), None)
+    if not is_:
+        print(f"İş bulunamadı: {kimlik}", file=sys.stderr)
+        return 2
+    os.makedirs(DURUM, exist_ok=True)
+    kilit = open(os.path.join(DURUM, kimlik + ".kilit"), "w")
+    try:
+        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("Bu iş zaten çalışıyor.", file=sys.stderr)
+        return 0
+    c = Calistirici(is_, resync="--resync" in bayraklar, canli="--canli" in bayraklar)
+    signal.signal(signal.SIGTERM, c.sonlandir)
+    signal.signal(signal.SIGINT, c.sonlandir)
+    signal.signal(signal.SIGHUP, c.sonlandir)
+    try:
+        kod = c.calistir()
+    except Exception as e:  # beklenmeyen hata da durum dosyasına düşsün
+        kod = c.bitir("hatali", f"Beklenmeyen hata: {e}")
+    if "--sessiz" not in bayraklar:
+        d, ad = c.d, is_.get("ad") or "Yedekleme"
+        if d["durum"] == "basarili":
+            bildir("Yedekleme tamamlandı", f"{ad}: {d['aktarilan']} dosya, {boyut_yazi(d['bayt'])} aktarıldı.")
+        elif d["durum"] == "uyari":
+            bildir("Yedekleme tamamlandı (uyarıyla)", f"{ad}: {d['ileti']}")
+        elif d["durum"] == "hatali":
+            bildir("Yedekleme başarısız", f"{ad}: {d['ileti']}")
+    return kod
+
+
+if __name__ == "__main__":
+    socket.setdefaulttimeout(30)
+    sys.exit(main())

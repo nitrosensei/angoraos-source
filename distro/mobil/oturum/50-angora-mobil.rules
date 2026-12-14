@@ -1,0 +1,20 @@
+// AngoraOS Mobile: cihazın sahibi (angora, sudo grubu) ağ, Bluetooth ve güç işlemlerini parola sormadan yapar
+// (iPad gibi: Wi-Fi'ye bağlanmak, ağ eklemek, Bluetooth eşleştirmek, kapatıp yeniden başlatmak).
+polkit.addRule(function (action, subject) {
+    if (!subject.isInGroup("sudo") && !subject.isInGroup("netdev"))
+        return polkit.Result.NOT_HANDLED;
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+        action.id.indexOf("org.bluez.") === 0 ||
+        action.id.indexOf("org.freedesktop.ModemManager1.") === 0 ||
+        action.id.indexOf("org.freedesktop.login1.power-off") === 0 ||
+        action.id.indexOf("org.freedesktop.login1.reboot") === 0 ||
+        action.id.indexOf("org.freedesktop.login1.suspend") === 0 ||
+        action.id === "org.freedesktop.timedate1.set-timezone" ||
+        action.id === "org.freedesktop.locale1.set-locale")
+        return polkit.Result.YES;
+    // Donanım Testi → "Kurtarmada Test Et": yalnız angora-kurtarmaya-gec@*.service başlatılabilir
+    if (action.id === "org.freedesktop.systemd1.manage-units" && action.lookup("verb") === "start" &&
+        /^angora-kurtarmaya-gec@[a-z]+\.service$/.test(action.lookup("unit") || ""))
+        return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

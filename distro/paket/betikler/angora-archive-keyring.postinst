@@ -1,0 +1,43 @@
+#!/bin/sh
+# angora-archive-keyring: AngoraOS güncelleme deposunun kaydı.
+# Dosya yoksa oluşturulur. "angora-yonetir" satırı duruyorsa adres listesi (URIs) her güncellemede bu paketteki
+# listeye eşitlenir (yeni aynalar böyle dağıtılır).
+# Akış (Suites): her AngoraOS sürümü kendi akışından güncellenir (mark6, mark8…; docs/surum-politikasi.md).
+#   Bu paket hangi sürümün akışından geldiyse kayıt o akışa çevrilir: eski "kararli" kayıtları (0.6 ve öncesi)
+#   ilk güncellemede kendi akışlarına (mark6) geçer. "deneme" seçen kullanıcının seçimi her zaman korunur.
+# Kendi adreslerinizi/akışınızı kullanmak için "# angora-yonetir" satırını silin.
+set -e
+S=/etc/apt/sources.list.d/angora.sources
+# Ana sunucu + aynalar (boşlukla ayrılır). apt bir adres yanıt vermezse aynı dosyayı sıradakinden dener.
+URIS="https://angora.org.tr/depo"
+# Bu paketin ait olduğu sürümün akışı (paketle.sh derlerken yazar, ör. mark8)
+AKIS="@AKIS@"
+case "$AKIS" in mark[0-9]*) ;; *) AKIS=kararli ;; esac
+
+if [ "$1" = configure ]; then
+  if [ ! -e "$S" ]; then
+    cat > "$S" <<EOF
+# angora-yonetir
+# AngoraOS güncellemeleri (Ayarlar → Genel → Yazılım Güncelleme).
+# Akış: bu sürümün kendi akışı ($AKIS, önerilen) ya da deneme (en yeni, sınanmamış paketler).
+# Değiştirmek için: sudo /usr/lib/angora/angora-guncelleme kanal deneme   (geri: kanal kararli)
+# Yeni sürüme yükseltme: Ayarlar → Yazılım Güncelleme → Yükselt
+Types: deb
+URIs: $URIS
+Suites: $AKIS
+Components: main
+Signed-By: /usr/share/keyrings/angora-archive-keyring.gpg
+EOF
+    chmod 644 "$S"
+  elif grep -q '^# angora-yonetir' "$S"; then
+    sed -i "s|^URIs:.*|URIs: $URIS|" "$S"
+    # Eski kanal adı ya da başka bir sürüm akışı → bu paketin akışı (deneme dokunulmaz).
+    # Yükseltmede angora-guncelleme akışı önce kendisi çevirir; burası yalnız aynı sonuca götürür.
+    if grep -Eq '^Suites:[[:space:]]*(kararli|mark[0-9]+)[[:space:]]*$' "$S"; then
+      sed -i -E "s|^Suites:.*|Suites: $AKIS|" "$S"
+      # Eski açıklama satırları yeni akış anlatımına çevrilir
+      sed -i -E "s|^# Kanal: kararli \(önerilen\) ya da deneme\..*|# Akış: bu sürümün kendi akışı ($AKIS, önerilen) ya da deneme (en yeni, sınanmamış paketler).|" "$S"
+    fi
+  fi
+fi
+exit 0

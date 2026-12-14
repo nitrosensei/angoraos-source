@@ -1,0 +1,16 @@
+{
+  "id": "fotograf-cercevesi",
+  "ad": "Fotoğraf Çerçevesi",
+  "aciklama": "Sevdiğiniz tek bir fotoğraf, paspartulu bir çerçevede ve isterseniz kendi notunuzla.",
+  "kategori": "Fotoğraflar",
+  "simge": "F0E49",
+  "renk": "#FF9F0A",
+  "sira": 110,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "foto", "tur": "foto", "baslik": "Fotoğraf" },
+    { "ad": "yazi", "tur": "metin", "baslik": "Alt yazı", "ipucu": "ör. Kapadokya, 2024", "varsayilan": "" },
+    { "ad": "cerceve", "tur": "secim", "baslik": "Çerçeve", "varsayilan": "beyaz",
+      "secenekler": [{ "deger": "beyaz", "yazi": "Beyaz paspartu" }, { "deger": "koyu", "yazi": "Koyu" }, { "deger": "yok", "yazi": "Kenarsız" }] }
+  ]
+}

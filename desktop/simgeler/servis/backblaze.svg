@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Backblaze B2: kırmızı zemin üstünde beyaz alev -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#E21E29"/>
+  <path d="M33 12c2 8-6 11-6 19 0-4-4-6-4-6-3 5-5 9-5 14a14 14 0 0 0 28 0c0-11-8-16-13-27z" fill="#fff"/>
+  <path d="M32 33c1 4-4 6-4 10a5 5 0 0 0 10 0c0-4-3-6-6-10z" fill="#E21E29"/>
+</svg>

@@ -1,0 +1,898 @@
+#!/usr/bin/python3
+"""AngoraOS donanım tanıma ve kurulum.
+
+  angora-donanim tara              Donanımı tanır, JSON yazar (ekran kartı, ekran, kablosuz, dokunmatik yüzey…)
+  angora-donanim uygula [--kok D]  (root) Donanıma göre sürücü/servis ayarlar. Kurulumda --kok hedef diskle
+                                   çağrılır; açılışta angora-donanim.service donanım değiştiyse yeniden çalıştırır.
+  angora-donanim olcek [--zorla]   (oturum) Ekranın piksel yoğunluğuna göre ölçeği ayarlar (ilk girişte bir kez).
+  angora-donanim rapor             Ayarlar → Hakkında için sade donanım listesi (JSON: [{etiket, deger}]).
+
+Ekran kartı:
+  AMD    amdgpu + Mesa (RADV Vulkan, VA-API). Firmware ISO'da.
+  Intel  i915/xe + Mesa (ANV) + intel-media-va-driver, thermald.
+  NVIDIA Varsayılan nouveau + NVK (Mesa Vulkan) + GSP firmware: kutudan çıktığı gibi çalışır.
+         Angora deposunda Mark6'ya göre derlenmiş "angora-nvidia" paketi varsa ve ağ açıksa o kurulur.
+         Tescilli sürücü (angora-nvidia / nvidia-*-dkms) kuruluysa nouveau kara listeye alınır,
+         nvidia-drm modeset=1 fbdev=1 yazılır ve initramfs yenilenir; kaldırılınca nouveau geri gelir.
+  İki kart (hibrit)  switcheroo-control açılır ("Ayrık ekran kartıyla aç").
+
+Mac (Apple):
+  DMI'dan tanınır. hid_apple fnmode=2 (F tuşları doğrudan F1-F12, medya tuşları Fn ile).
+  T2 çipli Mac'lerde (PCI 106b:1801/1802) Touch Bar modülleri yüklenir; dahili klavye/dokunmatik
+  yüzey/ses apple-bce sürücüsü ister (henüz pakette yok, donanim.json'a not düşülür)."""
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+DURUM = "/var/lib/angora/donanim.json"
+SATICI = {"10de": "nvidia", "1002": "amd", "8086": "intel", "1af4": "sanal", "1234": "sanal", "15ad": "sanal",
+          "80ee": "sanal", "1b36": "sanal"}
+# Parmak izi okuyucular: libfprint'in kendi listesi (desteklenen sürücüler + "Known unsupported devices")
+PARMAK_HWDB = ("/usr/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb", "/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb")
+# Bunlardan biri kuruluysa NVIDIA tescilli sürücü kullanılır (nouveau kara listeye alınır)
+NVIDIA_TESCILLI = ("angora-nvidia", "nvidia-kernel-dkms", "nvidia-open-kernel-dkms", "nvidia-driver",
+                   "nvidia-kernel-open-dkms", "nvidia-open")
+
+
+def oku(yol, varsayilan=""):
+    try:
+        with open(yol, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return varsayilan
+
+
+def calis(komut, kok=None, zaman=600):
+    if kok and kok != "/":
+        komut = ["chroot", kok] + komut
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as h:
+        return 1, str(h)
+
+
+def lspci_adi(adres):
+    k, c = calis(["lspci", "-mm", "-s", adres])
+    p = re.findall(r'"([^"]*)"', c) if k == 0 else []
+    return f"{p[1]} {p[2]}".strip() if len(p) >= 3 else ""
+
+
+# ── Tanıma ────────────────────────────────────────────────────
+def ekran_kartlari():
+    kartlar = []
+    for d in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        sinif = oku(d + "/class")
+        if not sinif.startswith("0x03"):
+            continue
+        satici = oku(d + "/vendor")[2:]
+        surucu = os.path.basename(os.readlink(d + "/driver")) if os.path.islink(d + "/driver") else ""
+        kartlar.append({"adres": os.path.basename(d), "satici": SATICI.get(satici, satici),
+                        "kimlik": satici + ":" + oku(d + "/device")[2:], "surucu": surucu,
+                        "ad": lspci_adi(os.path.basename(d)), "birincil": oku(d + "/boot_vga") == "1"})
+    return kartlar
+
+
+def edid_coz(veri):
+    """EDID → (en px, boy px, en mm, boy mm, ad)."""
+    if len(veri) < 128 or veri[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return None
+    t = veri[54:72]
+    en = t[2] | ((t[4] & 0xF0) << 4)
+    boy = t[5] | ((t[7] & 0xF0) << 4)
+    en_mm = t[12] | ((t[14] & 0xF0) << 4)
+    boy_mm = t[13] | ((t[14] & 0x0F) << 8)
+    if not en_mm:
+        en_mm, boy_mm = veri[21] * 10, veri[22] * 10
+    ad = ""
+    for i in range(54, 126, 18):
+        b = veri[i:i + 18]
+        if b[:3] == b"\x00\x00\x00" and b[3] == 0xFC:
+            ad = b[5:18].decode("ascii", "replace").split("\n")[0].strip()
+    return en, boy, en_mm, boy_mm, ad
+
+
+def onerilen_olcek(en, en_mm, dahili):
+    """macOS'taki gibi: yazılar ~110 (dizüstü) / ~100 (masaüstü) mantıksal DPI'da görünsün."""
+    if not en or not en_mm:
+        return 1.0
+    dpi = en / (en_mm / 25.4)
+    hedef = 125 if dahili else 110
+    olcek = max(1.0, round((dpi / hedef) * 4) / 4)   # 0.25'lik adımlar
+    return min(olcek, 3.0)
+
+
+def ekranlar():
+    liste = []
+    for d in sorted(glob.glob("/sys/class/drm/card*-*")):
+        if oku(d + "/status") != "connected":
+            continue
+        try:
+            with open(d + "/edid", "rb") as f:
+                e = edid_coz(f.read())
+        except OSError:
+            e = None
+        baglanti = os.path.basename(d).split("-", 1)[1]     # card1-eDP-1 → eDP-1
+        dahili = baglanti.startswith(("eDP", "LVDS", "DSI"))
+        if e:
+            en, boy, en_mm, boy_mm, ad = e
+            inc = round(((en_mm ** 2 + boy_mm ** 2) ** 0.5) / 25.4, 1) if en_mm else 0
+            liste.append({"cikis": baglanti, "ad": ad, "en": en, "boy": boy, "inc": inc, "dahili": dahili,
+                          "dpi": round(en / (en_mm / 25.4)) if en_mm else 0,
+                          "olcek": onerilen_olcek(en, en_mm, dahili)})
+        else:
+            liste.append({"cikis": baglanti, "ad": "", "dahili": dahili, "olcek": 1.0})
+    return liste
+
+
+def giris_aygitlari():
+    metin = oku("/proc/bus/input/devices")
+    bloklar = metin.split("\n\n")
+    ad = lambda b: (re.search(r'N: Name="([^"]*)"', b) or [None, ""])[1]
+    return {"dokunmatik_yuzey": [ad(b) for b in bloklar if re.search(r"touchpad|trackpad|glidepoint", b, re.I)],
+            "dokunmatik_ekran": [ad(b) for b in bloklar if re.search(r"touchscreen|wacom|elan.*touch", ad(b), re.I)]}
+
+
+def mac_bilgisi():
+    """Apple Mac mi? DMI satıcı/model + T2 çipi (PCI 106b:1801 / 106b:1802). Mac değilse None."""
+    if oku("/sys/class/dmi/id/sys_vendor") not in ("Apple Inc.", "Apple Computer, Inc."):
+        return None
+    t2 = any(oku(d + "/vendor") == "0x106b" and oku(d + "/device") in ("0x1801", "0x1802")
+             for d in glob.glob("/sys/bus/pci/devices/*"))
+    return {"model": oku("/sys/class/dmi/id/product_name"), "t2": t2}
+
+
+def usb_kimlikleri():
+    """Takılı USB aygıtları: {"vvvv:pppp", …}"""
+    return {(oku(d + "/idVendor") + ":" + oku(d + "/idProduct")).lower()
+            for d in glob.glob("/sys/bus/usb/devices/*") if os.path.exists(d + "/idVendor")}
+
+
+def parmak_izi_okuyucu():
+    """libfprint'in desteklediği ya da bilinen ama desteklemediği USB parmak izi okuyucu takılı mı?
+    {"durum": "destekli"|"desteksiz", "kimlik": "27c6:xxxx", "surucu": "goodixmoc"} ya da None.
+    Liste libfprint paketiyle gelir; okuyucu takılıysa fprintd zaten görür, bu yalnız kullanıcıya bilgi içindir."""
+    destekli, desteksiz = {}, set()
+    for yol in PARMAK_HWDB:
+        metin = oku(yol, None)
+        if metin is None:
+            continue
+        bolum = None
+        for s in metin.splitlines():
+            if s.startswith("# Supported by libfprint driver"):
+                bolum = s.split()[-1]
+            elif s.startswith("# Known unsupported"):
+                bolum = ""
+            m = re.match(r"usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4})", s)
+            if m and bolum is not None:
+                k = (m.group(1) + ":" + m.group(2)).lower()
+                if bolum:
+                    destekli[k] = bolum
+                else:
+                    desteksiz.add(k)
+        break
+    takili = usb_kimlikleri()
+    for k in sorted(takili):
+        if k in destekli:
+            return {"durum": "destekli", "kimlik": k, "surucu": destekli[k]}
+    for k in sorted(takili):
+        if k in desteksiz:
+            return {"durum": "desteksiz", "kimlik": k, "surucu": ""}
+    return None
+
+
+# ── Sistem raporu (Ayarlar → Hakkında) ────────────────────────
+# macOS "Bu Mac Hakkında" gibi: marka + model + özellik. Okunamayan satır hiç yazılmaz (tahmin yok).
+# Kullanıcı olarak çalışır; yalnız bellek modülü bilgisi (dmidecode) root ister: açılışta "uygula" onu
+# RAPOR_ONBELLEK'e yazar, kullanıcı tarafı oradan okur.
+RAPOR_ONBELLEK = "/var/lib/angora/donanim-rapor.json"
+SATICI_KISA = {
+    "intel": "Intel", "advanced micro devices": "AMD", "amd": "AMD", "nvidia": "NVIDIA", "mediatek": "MediaTek",
+    "realtek": "Realtek", "qualcomm": "Qualcomm", "broadcom": "Broadcom", "samsung": "Samsung", "kingston": "Kingston",
+    "western digital": "WD", "wdc": "WD", "sandisk": "SanDisk", "micron": "Micron", "sk hynix": "SK hynix", "hynix": "SK hynix",
+    "kioxia": "Kioxia", "toshiba": "Toshiba", "seagate": "Seagate", "crucial": "Crucial", "phison": "Phison",
+    "silicon motion": "Silicon Motion", "acer": "Acer", "lenovo": "Lenovo", "asustek": "ASUS", "asus": "ASUS",
+    "hewlett-packard": "HP", "hp": "HP", "dell": "Dell", "micro-star": "MSI", "apple": "Apple", "microsoft": "Microsoft",
+    "huawei": "Huawei", "gigabyte": "Gigabyte", "timi": "Xiaomi", "xiaomi": "Xiaomi", "framework": "Framework",
+    "razer": "Razer", "lg electronics": "LG", "fujitsu": "Fujitsu", "medion": "Medion", "chuwi": "Chuwi",
+    "shenzhen goodix": "Goodix", "goodix": "Goodix", "elan": "ELAN", "synaptics": "Synaptics", "focaltech": "FocalTech",
+    "egis": "Egis", "validity": "Synaptics", "chicony": "Chicony", "azurewave": "AzureWave", "foxconn": "Foxconn",
+    "quanta": "Quanta", "sunplus": "Sunplus", "liteon": "Lite-On", "lite-on": "Lite-On", "cirrus": "Cirrus Logic",
+    "conexant": "Conexant", "red hat": "Red Hat", "vmware": "VMware", "innotek": "VirtualBox", "qemu": "QEMU",
+}
+DMI_BOS = ("to be filled", "system product name", "system version", "default string", "not applicable", "none",
+           "not specified", "type1productconfigid", "invalid", "0123456789", "x.x", "o.e.m", "system manufacturer",
+           "base board", "unknown", "standard")
+# Kablosuz/yonga adlarının sonundaki genel sözcükler: "MT7921 802.11ax PCI Express Wireless Network Adapter" → "MT7921"
+GENEL_SOZ = {"pci", "express", "pcie", "wireless", "network", "adapter", "controller", "wlan", "card", "module",
+             "dual", "band", "802.11ax", "802.11ac", "802.11n", "802.11be", "802.11abgn", "160mhz", "320mhz", "80mhz",
+             "lan", "device", "interface"}
+
+
+def satici_kisa(ad):
+    k = (ad or "").strip().lower()
+    for anahtar in sorted(SATICI_KISA, key=len, reverse=True):
+        if re.match(re.escape(anahtar) + r"(\b|$)", k):
+            return SATICI_KISA[anahtar]
+    return re.sub(r",?\s+(Inc\.?|Corporation|Corp\.?|Co\.,?\s*Ltd\.?|Ltd\.?|Limited|GmbH|LLC|Technology|"
+                  r"Technologies|Semiconductor|Electronics|International|Computer)\b.*$", "", (ad or "").strip()).strip()
+
+
+def dmi(alan):
+    v = oku("/sys/class/dmi/id/" + alan)
+    return "" if not v or any(b in v.lower() for b in DMI_BOS) else re.sub(r"\s+", " ", v)
+
+
+def ondalik(sayi, basamak=1):
+    """Türkçe ondalık: 15.6 → "15,6", 16.0 → "16"."""
+    m = f"{sayi:.{basamak}f}".rstrip("0").rstrip(".")
+    return m.replace(".", ",")
+
+
+def pci_ad(adres):
+    """lspci -vmm → (satıcı kısa adı, aygıt adı, alt sistem adı)."""
+    k, c = calis(["lspci", "-vmm", "-s", adres], zaman=5)
+    alan = dict(re.findall(r"^(\w+):\s*(.*)$", c, re.M)) if k == 0 else {}
+    return satici_kisa(alan.get("Vendor", "")), alan.get("Device", ""), \
+        (alan.get("SDevice", "") if alan.get("SVendor", "") == alan.get("Vendor", "") else "")
+
+
+def usb_ad(kimlik, yol=""):
+    """usb.ids adı ("8087:0033 Intel Corp. AX211 Bluetooth") → (satıcı, ürün). Yoksa aygıtın kendi dizgeleri."""
+    k, c = calis(["lsusb", "-d", kimlik], zaman=5)
+    m = re.search(r"ID [0-9a-f]{4}:[0-9a-f]{4}\s+(.*)", c) if k == 0 else None
+    satici, urun = "", ""
+    if m:
+        metin = m.group(1).strip()
+        for anahtar in sorted(SATICI_KISA, key=len, reverse=True):
+            if re.match(re.escape(anahtar) + r"(\b|$)", metin.lower()):
+                satici = SATICI_KISA[anahtar]
+                urun = re.sub(r"^[^ ]*(\s+(Corp\.|Corporation|Inc\.?|Co\.,\s*Ltd\.?|Technology Co\.,\s*Ltd\.?|"
+                              r"Semiconductor Corp\.|Technology|Technologies|International|Electronics|Co\.,Ltd\.))*",
+                              "", metin[len(anahtar):]).strip(" ,.")
+                break
+    if yol and not urun:
+        urun = oku(yol + "/product")
+        satici = satici or satici_kisa(oku(yol + "/manufacturer"))
+    return satici, urun
+
+
+def sadele(ad):
+    ad = re.sub(r"\((802\.11\w*|R|TM|tm)\)", " ", ad)
+    ad = re.sub(r"\s+", " ", ad).strip()
+    soz = ad.split()
+    while soz and soz[-1].lower().strip(",") in GENEL_SOZ:
+        soz.pop()
+    return " ".join(soz)
+
+
+def bilgisayar_adi():
+    satici = satici_kisa(dmi("sys_vendor"))
+    urun, surum = dmi("product_name"), dmi("product_version")
+    if satici == "Lenovo" and surum and not re.fullmatch(r"[\w.]*\d[\w.]*", surum):
+        urun = surum                                   # Lenovo modeli product_version'da: "ThinkPad X1 Carbon Gen 9"
+    if not urun:                                       # masaüstü: kart adı
+        satici, urun = satici_kisa(dmi("board_vendor")), dmi("board_name")
+    if not urun:
+        return ""
+    return urun if urun.lower().startswith(satici.lower()) or not satici else f"{satici} {urun}"
+
+
+def islemci_bilgisi():
+    cpu = oku("/proc/cpuinfo")
+    m = re.search(r"model name\s*:\s*(.*)", cpu)
+    if not m:
+        return ""
+    ad = re.sub(r"\((R|TM|tm)\)", "", m.group(1))
+    ad = re.sub(r"\b\d+(st|nd|rd|th) Gen\b|\bCPU\b|@.*$|\s\d+-Core Processor|\bProcessor\b|"
+                r"\bwith Radeon.*$|\bw/ Radeon.*$", "", ad)
+    ad = re.sub(r"\s+", " ", ad).strip()
+    cekirdek = {(f.group(1), f.group(2)) for f in re.finditer(r"physical id\s*:\s*(\d+).*?core id\s*:\s*(\d+)", cpu, re.S)}
+    is_parcacigi = os.cpu_count() or 0
+    parca = [ad]
+    if cekirdek:
+        n = len(cekirdek)
+        parca.append(f"{n} çekirdek" + (f" ({is_parcacigi} iş parçacığı)" if is_parcacigi > n else ""))
+    try:
+        enfazla = max(int(oku(y, "0")) for y in glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq"))
+        if enfazla > 0:
+            parca.append(ondalik(enfazla / 1e6) + " GHz'e kadar")
+    except ValueError:
+        pass
+    return " · ".join(parca)
+
+
+def bellek_modulleri():
+    """(root) dmidecode -t 17 → {"toplam_gb", "tur", "hiz"}; okunamazsa {}."""
+    k, c = calis(["dmidecode", "-t", "17"], zaman=10)
+    if k != 0:
+        return {}
+    toplam, turler, hizlar = 0, set(), set()
+    for blok in c.split("Memory Device")[1:]:
+        m = re.search(r"^\s*Size:\s*(\d+)\s*(MB|GB|TB)", blok, re.M)
+        if not m:
+            continue
+        toplam += int(m.group(1)) * {"MB": 1, "GB": 1024, "TB": 1048576}[m.group(2)]
+        t = re.search(r"^\s*Type:\s*(\S+)", blok, re.M)
+        if t and t.group(1).upper().startswith(("DDR", "LPDDR")):
+            turler.add(t.group(1))
+        h = re.search(r"^\s*Configured (?:Memory|Clock) Speed:\s*(\d+)", blok, re.M) or \
+            re.search(r"^\s*Speed:\s*(\d+)", blok, re.M)
+        if h:
+            hizlar.add(int(h.group(1)))
+    if not toplam:
+        return {}
+    return {"toplam_gb": round(toplam / 1024), "tur": "/".join(sorted(turler)),
+            "hiz": min(hizlar) if hizlar else 0}
+
+
+def bellek_bilgisi():
+    b = bellek_modulleri()
+    if not b:
+        try:
+            with open(RAPOR_ONBELLEK, encoding="utf-8") as f:
+                b = json.load(f).get("bellek") or {}
+        except (OSError, ValueError):
+            b = {}
+    if b.get("toplam_gb"):
+        return " ".join(x for x in (f"{b['toplam_gb']} GB", b.get("tur", ""),
+                                    f"{b['hiz']} MHz" if b.get("hiz") else "") if x)
+    m = re.search(r"MemTotal:\s+(\d+)", oku("/proc/meminfo"))
+    # Çekirdeğin ayırdığı birkaç yüz MB düşülmüş görünür; takılı bellek bir üst tam GB'dır
+    return f"{-(-int(m.group(1)) // 1048576)} GB" if m else ""
+
+
+def ekran_karti_satirlari():
+    nv = {}
+    k, c = calis(["nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total", "--format=csv,noheader,nounits"], zaman=8)
+    if k == 0:
+        for s in c.splitlines():
+            p = [x.strip() for x in s.split(",")]
+            if len(p) == 3:
+                nv[p[0].lower()[-12:]] = (p[1], p[2])
+    satirlar = []
+    for g in ekran_kartlari():
+        satici, aygit, _ = pci_ad(g["adres"])
+        parca = re.findall(r"\[([^\]]+)\]", aygit)
+        model = parca[-1] if parca else aygit
+        ad = model if model.lower().startswith(satici.lower()) or not satici else f"{satici} {model}"
+        bellek = ""
+        n = nv.get(g["adres"].lower()[-12:])
+        if n:
+            ad = n[0] if n[0].upper().startswith("NVIDIA") else "NVIDIA " + n[0]
+            if n[1].isdigit() and int(n[1]) > 0:
+                bellek = f"{round(int(n[1]) / 1024)} GB"
+        vram = oku(f"/sys/bus/pci/devices/{g['adres']}/mem_info_vram_total")
+        if vram.isdigit() and int(vram) >= 1 << 30:          # AMD; tümleşik kartın küçük ayrılmış alanı yazılmaz
+            bellek = f"{round(int(vram) / (1 << 30))} GB"
+        ad = ad.replace(" / Mobile", " Laptop").replace(" Mobile", " Laptop").replace(" Max-Q", "")
+        if ad:
+            satirlar.append(ad + (", " + bellek if bellek else ""))
+    return list(dict.fromkeys(satirlar))
+
+
+STANDART_INC = (11.6, 12.5, 13.3, 13.4, 13.5, 14.0, 14.5, 15.6, 16.0, 16.1, 17.3, 18.0, 21.5, 23.8, 24.0, 24.5,
+                27.0, 28.0, 31.5, 32.0, 34.0, 38.0, 40.0, 42.0, 43.0, 48.0, 49.0, 50.0, 55.0, 65.0,
+                75.0, 77.0, 85.0)
+
+
+def edid_ayrinti(veri):
+    """EDID → (ad, en, boy, inç, en yüksek yenileme Hz)."""
+    e = edid_coz(veri)
+    if not e:
+        return None
+    en, boy, en_mm, boy_mm, ad = e
+    if not ad:
+        pnp = (veri[8] << 8) | veri[9]
+        kod = "".join(chr(((pnp >> s) & 0x1F) + 64) for s in (10, 5, 0))
+        ad = {"SAM": "Samsung", "GSM": "LG", "DEL": "Dell", "AUS": "ASUS", "ACR": "Acer", "BNQ": "BenQ",
+              "AOC": "AOC", "HWP": "HP", "LEN": "Lenovo", "PHL": "Philips", "VSC": "ViewSonic", "MSI": "MSI",
+              "GBT": "Gigabyte", "HPN": "HP", "XMI": "Xiaomi", "AAA": "", "APP": "Apple"}.get(kod, "")
+    hz = 0
+    blok = [veri[i:i + 18] for i in range(54, 126, 18)]
+    for ek in range(1, len(veri) // 128):                 # CTA uzantısındaki ayrıntılı zamanlamalar
+        u = veri[ek * 128:(ek + 1) * 128]
+        if u[:1] == b"\x02" and u[2] >= 4:
+            blok += [u[i:i + 18] for i in range(u[2], 110, 18)]
+    for t in blok:
+        saat = t[0] | (t[1] << 8)
+        if saat == 0 or len(t) < 18:
+            continue
+        ya, ye = t[2] | ((t[4] & 0xF0) << 4), t[3] | ((t[4] & 0x0F) << 8)
+        da, de = t[5] | ((t[7] & 0xF0) << 4), t[6] | ((t[7] & 0x0F) << 8)
+        if (ya, da) == (en, boy) and (ya + ye) and (da + de):
+            hz = max(hz, round(saat * 10000 / ((ya + ye) * (da + de))))
+    inc = ((en_mm ** 2 + boy_mm ** 2) ** 0.5) / 25.4 if en_mm else 0
+    if inc:
+        yakin = min(STANDART_INC, key=lambda s: abs(s - inc))
+        inc = yakin if abs(yakin - inc) <= 0.25 else round(inc, 1)
+    return ad, en, boy, inc, hz
+
+
+def ekran_satirlari():
+    kscreen = {}
+    k, c = calis(["kscreen-doctor", "-j"], zaman=8)
+    try:
+        for o in (json.loads(c).get("outputs", []) if k == 0 else []):
+            kscreen[o.get("name")] = o
+    except ValueError:
+        pass
+    satirlar = []
+    for d in sorted(glob.glob("/sys/class/drm/card*-*")):
+        if oku(d + "/status") != "connected":
+            continue
+        try:
+            with open(d + "/edid", "rb") as f:
+                a = edid_ayrinti(f.read())
+        except OSError:
+            a = None
+        if not a:
+            continue
+        ad, en, boy, inc, hz = a
+        cikis = os.path.basename(d).split("-", 1)[1]
+        o = kscreen.get(cikis) or {}
+        hzler = [m.get("refreshRate", 0) for m in o.get("modes", [])
+                 if (m.get("size") or {}).get("width") == en and (m.get("size") or {}).get("height") == boy]
+        if hzler:
+            hz = max(hz, round(max(hzler)))
+        dahili = cikis.startswith(("eDP", "LVDS", "DSI"))
+        ozellik = ", ".join(x for x in ((ondalik(inc) + " inç") if inc else "", f"{en} × {boy}",
+                                        f"{hz} Hz" if hz else "") if x)
+        satirlar.append(("Ekran" if dahili else "Harici ekran", ozellik if dahili or not ad else f"{ad}, {ozellik}"))
+    satirlar.sort(key=lambda s: s[0] != "Ekran")
+    return satirlar
+
+
+def depolama_satirlari():
+    satirlar = []
+    for d in sorted(glob.glob("/sys/block/*")):
+        ad = os.path.basename(d)
+        if not re.match(r"(nvme\d+n\d+|sd[a-z]+|vd[a-z]+|mmcblk\d+)$", ad) or oku(d + "/removable") == "1":
+            continue
+        gercek = os.path.realpath(d)
+        if "/usb" in gercek:
+            continue
+        try:
+            bayt = int(oku(d + "/size", "0")) * 512
+        except ValueError:
+            continue
+        if bayt < 1e9:
+            continue
+        gb = bayt / 1e9
+        boyut = f"{ondalik(gb / 1000)} TB" if gb >= 1000 else f"{round(gb)} GB"
+        model = re.sub(r"\s+", " ", oku(d + "/device/model"))
+        if model:
+            ilk = model.split()[0]
+            kisa = satici_kisa(ilk)
+            if kisa in set(SATICI_KISA.values()):
+                model = (kisa + " " + model[len(ilk):].strip()).strip()
+        tur = "NVMe" if ad.startswith("nvme") else ("eMMC" if ad.startswith("mmc") else
+                                                    ("HDD" if oku(d + "/queue/rotational") == "1" else "SSD"))
+        if ad.startswith("vd"):
+            tur = ""
+        satirlar.append(" ".join(x for x in (model, boyut, tur) if x))
+    return satirlar
+
+
+def wifi_satirlari():
+    satirlar = []
+    for d in sorted(glob.glob("/sys/class/net/*")):
+        if not (os.path.isdir(d + "/wireless") or os.path.isdir(d + "/phy80211")):
+            continue
+        ayg = os.path.realpath(d + "/device")
+        if "/usb" in ayg:
+            usb = os.path.dirname(ayg)
+            satici, urun = usb_ad(oku(usb + "/idVendor") + ":" + oku(usb + "/idProduct"), usb)
+        elif os.path.exists(ayg + "/vendor"):
+            satici, urun, alt_ad = pci_ad(os.path.basename(ayg))
+            if alt_ad and not alt_ad.lower().startswith("device "):
+                urun = alt_ad                              # Intel CNVi: "Wi-Fi 6 AX201 160MHz"
+        else:
+            continue
+        urun = sadele(re.sub(r"^.*\[(.+)\]$", r"\1", urun))
+        ad = urun if urun.lower().startswith(satici.lower()) or not satici else f"{satici} {urun}"
+        if ad.strip():
+            satirlar.append(ad.strip())
+    return list(dict.fromkeys(satirlar))
+
+
+def bluetooth_satirlari():
+    satirlar = []
+    for h in sorted(glob.glob("/sys/class/bluetooth/hci*")):
+        ayg = os.path.realpath(h + "/device")
+        usb = os.path.dirname(ayg) if os.path.exists(os.path.dirname(ayg) + "/idVendor") else ""
+        if not usb:
+            continue
+        satici, urun = usb_ad(oku(usb + "/idVendor") + ":" + oku(usb + "/idProduct"), usb)
+        urun = sadele(urun)
+        if not urun or urun.lower().replace("_", " ") in ("wireless device", "bluetooth radio", "bluetooth"):
+            urun = ""
+        ad = (urun if urun.lower().startswith(satici.lower()) else f"{satici} {urun}").strip()
+        if ad:
+            satirlar.append(ad)
+    return list(dict.fromkeys(satirlar))
+
+
+def ses_satirlari():
+    satirlar = []
+    for yol in sorted(glob.glob("/proc/asound/card*/codec#*")):
+        m = re.search(r"^Codec:\s*(.+)$", oku(yol), re.M)
+        if m and not re.search(r"HDMI|DisplayPort|\bDP\b|GPU", m.group(1)):
+            satirlar.append(m.group(1).strip())
+    return list(dict.fromkeys(satirlar))
+
+
+def kamera_satirlari():
+    satirlar = []
+    for d in sorted(glob.glob("/sys/class/video4linux/video*")):
+        ad = oku(d + "/name")
+        if oku(d + "/index", "0") != "0" or not ad or re.search(r"loopback|dummy|virtual|obs", ad, re.I):
+            continue
+        if re.search(r"\bIPU\d|ISYS|isp", ad, re.I):
+            ad = "Dahili kamera"
+        else:
+            ad = ad.split(":")[0].strip()
+            usb = os.path.realpath(d + "/device")
+            usb = os.path.dirname(usb) if os.path.exists(os.path.dirname(usb) + "/idVendor") else ""
+            if not usb:
+                continue                                   # USB olmayan video aygıtları (TV kartı, kodlayıcı) kamera değil
+        satirlar.append(ad)
+    return list(dict.fromkeys(satirlar))
+
+
+def parmak_izi_satiri():
+    o = parmak_izi_okuyucu()
+    if not o:
+        return ""
+    yol = next((d for d in glob.glob("/sys/bus/usb/devices/*") if os.path.exists(d + "/idVendor") and
+                (oku(d + "/idVendor") + ":" + oku(d + "/idProduct")).lower() == o["kimlik"]), "")
+    satici, _ = usb_ad(o["kimlik"], yol)
+    return satici
+
+
+def pil_satiri():
+    for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        def sayi(ad):
+            v = oku(f"{b}/{ad}")
+            return int(v) if v.isdigit() else 0
+        tasarim, dolu = sayi("energy_full_design"), sayi("energy_full")
+        wh = tasarim / 1e6
+        if not tasarim:
+            tasarim, dolu, v = sayi("charge_full_design"), sayi("charge_full"), sayi("voltage_min_design")
+            wh = tasarim * v / 1e12 if v else 0
+        parca = []
+        if wh >= 1:
+            parca.append(f"{round(wh)} Wh")
+        if tasarim and dolu:
+            parca.append(f"Pil sağlığı %{min(100, round(dolu * 100 / tasarim))}")
+        if sayi("cycle_count"):
+            parca.append(f"{sayi('cycle_count')} şarj döngüsü")
+        if parca:
+            return " · ".join(parca)
+    return ""
+
+
+def rapor():
+    """[{"etiket", "deger"}] — Hakkında'daki sıra. Boş satırlar atılır."""
+    satirlar = [("Bilgisayar", bilgisayar_adi()), ("İşlemci", islemci_bilgisi()), ("Bellek", bellek_bilgisi())]
+    satirlar += [("Ekran kartı", g) for g in ekran_karti_satirlari()]
+    satirlar += ekran_satirlari()
+    satirlar += [("Depolama", d) for d in depolama_satirlari()]
+    satirlar += [("Wi-Fi", w) for w in wifi_satirlari()]
+    satirlar += [("Bluetooth", b) for b in bluetooth_satirlari()]
+    satirlar += [("Ses", s) for s in ses_satirlari()]
+    satirlar += [("Kamera", k) for k in kamera_satirlari()]
+    satirlar += [("Parmak izi okuyucu", parmak_izi_satiri()), ("Pil", pil_satiri())]
+    return [{"etiket": e, "deger": d} for e, d in satirlar if d]
+
+
+def tara():
+    cpu = oku("/proc/cpuinfo")
+    model = (re.search(r"model name\s*:\s*(.*)", cpu) or [None, ""])[1]
+    kablosuz = []
+    for d in glob.glob("/sys/class/net/*"):
+        if os.path.isdir(d + "/wireless") or os.path.isdir(d + "/phy80211"):
+            surucu = os.readlink(d + "/device/driver") if os.path.islink(d + "/device/driver") else ""
+            kablosuz.append({"ad": os.path.basename(d), "surucu": os.path.basename(surucu)})
+    k, gunluk = calis(["journalctl", "-k", "-b", "--no-pager", "-q"], zaman=20)
+    eksik = sorted(set(re.findall(r"(?:Direct firmware load for|failed to load) ([\w./-]+\.(?:bin|ucode|fw|sbin|pnvm))",
+                                  gunluk if k == 0 else "")))
+    kartlar = ekran_kartlari()
+    parmak_okuyucu = parmak_izi_okuyucu()
+    sanal = calis(["systemd-detect-virt"])
+    return {
+        "islemci": {"model": model, "satici": "intel" if "GenuineIntel" in cpu else ("amd" if "AuthenticAMD" in cpu else "")},
+        "ekran_kartlari": kartlar,
+        "hibrit": len([g for g in kartlar if g["satici"] != "sanal"]) > 1,
+        "ekranlar": ekranlar(),
+        "kablosuz": kablosuz,
+        "bluetooth": bool(glob.glob("/sys/class/bluetooth/hci*")),
+        "pil": bool(glob.glob("/sys/class/power_supply/BAT*")),
+        "sensor": bool(glob.glob("/sys/bus/iio/devices/iio:device*")),
+        "parmak_izi": bool(parmak_okuyucu),
+        "parmak_izi_okuyucu": parmak_okuyucu,
+        "sanal_makine": sanal[1] if sanal[0] == 0 else "",
+        "eksik_firmware": eksik,
+        "mac": mac_bilgisi(),
+        "acer": acer_bilgisi(),
+        # Intel VMD / RST (PCI sınıfı 0x0104, Intel): diskler VMD denetleyicisinin arkasında
+        "vmd": any(oku(d + "/vendor") == "0x8086" and oku(d + "/class").startswith("0x0104")
+                   for d in glob.glob("/sys/bus/pci/devices/*")),
+        "nvme_disk": bool(glob.glob("/sys/block/nvme*")),
+        **giris_aygitlari(),
+    }
+
+
+def parmak(bilgi):
+    """Donanım değişti mi? PCI kimlikleri + parmak izi/pil/sensör."""
+    anahtar = json.dumps([[g["kimlik"] for g in bilgi["ekran_kartlari"]], bilgi["parmak_izi"],
+                          bilgi["pil"], bilgi["sensor"], bilgi["bluetooth"], bilgi.get("mac"), bilgi.get("acer")])
+    return hashlib.sha1(anahtar.encode()).hexdigest()
+
+
+# ── Uygulama (root) ───────────────────────────────────────────
+def paket_var(ad, kok):
+    return calis(["dpkg-query", "-W", "-f=${Status}", ad], kok)[1].endswith("installed")
+
+
+def servis(ad, ac, kok):
+    calis(["systemctl", "enable" if ac else "disable", ad], kok)
+
+
+def yaz(kok, yol, metin):
+    tam = os.path.join(kok, yol.lstrip("/"))
+    os.makedirs(os.path.dirname(tam), exist_ok=True)
+    with open(tam, "w", encoding="utf-8") as f:
+        f.write(metin)
+
+
+def yaz_degisirse(kok, yol, metin):
+    """Dosya içeriği farklıysa yazar; değiştiyse True."""
+    if oku(os.path.join(kok, yol.lstrip("/")), None) == metin.strip():
+        return False
+    yaz(kok, yol, metin)
+    return True
+
+
+NVIDIA_CONF = "/etc/modprobe.d/nvidia.conf"
+NVIDIA_CONF_KENAR = "/etc/modprobe.d/nvidia.conf.angora-kapali"   # .conf ile bitmez: modprobe okumaz
+
+
+def nvidia_conf_kenara(kok, kenara):
+    """NVIDIA paketinin nvidia.conf'unu (nouveau kara listesi) dpkg-divert ile kenara alır / geri koyar.
+    Değişiklik olduysa True (initramfs yenilenmeli)."""
+    _, liste = calis(["dpkg-divert", "--list", NVIDIA_CONF], kok, zaman=30)
+    saptirildi = NVIDIA_CONF_KENAR in liste
+    if kenara and not saptirildi and os.path.exists(os.path.join(kok, NVIDIA_CONF.lstrip("/"))):
+        return calis(["dpkg-divert", "--local", "--rename", "--divert", NVIDIA_CONF_KENAR, "--add", NVIDIA_CONF],
+                     kok, zaman=30)[0] == 0
+    if not kenara and saptirildi:
+        return calis(["dpkg-divert", "--local", "--rename", "--divert", NVIDIA_CONF_KENAR, "--remove", NVIDIA_CONF],
+                     kok, zaman=30)[0] == 0
+    return False
+
+
+def initramfs_yenile(kok):
+    """modprobe ayarları erken açılışta da geçerli olsun. Canlı ortamda (ISO) anlamsız, atlanır."""
+    if kok == "/" and os.path.isdir("/run/live/medium"):
+        return
+    calis(["update-initramfs", "-u", "-k", "all"], kok, zaman=900)
+
+
+def her_acilis(kok):
+    """Donanım değişmese de her açılışta: bellek bilgisini (dmidecode, root) Hakkında için önbelleğe yaz,
+    AMD işlemcide çekirdeğin enerji/performans tercihli (EPP) frekans sürücüsünü aç."""
+    b = bellek_modulleri()
+    if b:
+        yaz_degisirse(kok, RAPOR_ONBELLEK, json.dumps({"bellek": b}, ensure_ascii=False))
+    if kok == "/":
+        durum = "/sys/devices/system/cpu/amd_pstate/status"
+        # Mark6'da varsayılan "active"; ürün yazılımı CPPC'yi geç açan dizüstülerde "passive"/"guided" kalabilir.
+        # active'de power-profiles-daemon (Ayarlar → Pil → Güç modu) işlemcinin EPP tercihini doğrudan değiştirir.
+        if oku(durum) in ("passive", "guided"):
+            try:
+                with open(durum, "w") as f:
+                    f.write("active")
+            except OSError:
+                pass
+
+
+def acer_bilgisi():
+    """Acer Nitro / Predator: oyun dizüstüsü WMI arayüzü (fan, güç profili)."""
+    if satici_kisa(oku("/sys/class/dmi/id/sys_vendor")) != "Acer":
+        return None
+    urun = oku("/sys/class/dmi/id/product_name")
+    return {"model": urun, "oyun": bool(re.search(r"nitro|predator|\bAN[V]?\d|\bPH[NT]?\d|\bPHN", urun, re.I))}
+
+
+def uygula(kok, zorla=False):
+    her_acilis(kok)
+    bilgi = tara()
+    eski = {}
+    try:
+        with open(os.path.join(kok, DURUM.lstrip("/")), encoding="utf-8") as f:
+            eski = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if not zorla and eski.get("parmak") == parmak(bilgi):
+        return eski
+    yapilan, notlar = [], []
+    saticilar = {g["satici"] for g in bilgi["ekran_kartlari"]}
+
+    if "nvidia" in saticilar:
+        # Mark6'ya göre derlenmiş resmi sürücü depoda varsa onu kur; yoksa nouveau + NVK
+        k, c = calis(["apt-cache", "policy", "angora-nvidia"], kok, zaman=30)
+        aday = re.search(r"Candidate:\s*(\S+)", c)
+        if aday and aday.group(1) != "(none)":
+            k, c = calis(["apt-get", "install", "-y", "-qq", "angora-nvidia"], kok, zaman=1800)
+            if k == 0:
+                yapilan.append("NVIDIA sürücüsü kuruldu (angora-nvidia)")
+            else:
+                notlar.append("NVIDIA sürücüsü kurulamadı, açık sürücü (NVK) kullanılıyor")
+        # NVIDIA'nın açık çekirdek modülü (620) yalnızca Turing (RTX 20 / GTX 16) ve sonrasını sürer: bu kuşaklar
+        # GSP işlemcili ve PCI aygıt kimlikleri 0x1E00'dan başlar. Daha eski kartlarda nouveau kapatılırsa ekran
+        # kararır; o yüzden sürücü kurulu olsa da eski kartta nouveau + NVK kalır.
+        def yeni_nesil(g):
+            try:
+                return int(g["kimlik"].split(":")[1], 16) >= 0x1E00
+            except (IndexError, ValueError):
+                return False
+        nv_kartlar = [g for g in bilgi["ekran_kartlari"] if g["satici"] == "nvidia"]
+        tescilli = any(paket_var(p, kok) for p in NVIDIA_TESCILLI) and any(yeni_nesil(g) for g in nv_kartlar)
+        if not tescilli and any(paket_var(p, kok) for p in NVIDIA_TESCILLI):
+            notlar.append("Bu NVIDIA kartı yeni sürücüden eski (Turing öncesi); açık sürücü (nouveau + NVK) kullanılıyor")
+        if tescilli:
+            # Tescilli sürücü kurulu: nouveau yalnız bu durumda kara listede. modeset+fbdev Wayland (KWin) için
+            # şart; video belleğini korumak uykudan dönüşte görüntü bozulmasını önler.
+            degisti = yaz_degisirse(kok, "/etc/modprobe.d/angora-nvidia.conf",
+                "# AngoraOS: NVIDIA tescilli sürücü (angora-donanim yazar; elle değiştirmeyin)\n"
+                "blacklist nouveau\noptions nouveau modeset=0\n"
+                "options nvidia-drm modeset=1 fbdev=1\n"
+                "options nvidia NVreg_PreserveVideoMemoryAllocations=1 NVreg_TemporaryFilePath=/var/tmp\n")
+            for s in ("nvidia-suspend", "nvidia-resume", "nvidia-hibernate"):
+                if os.path.exists(os.path.join(kok, f"usr/lib/systemd/system/{s}.service")):
+                    servis(s, True, kok)
+            yapilan.append("NVIDIA: tescilli sürücü etkin (nouveau kapalı, modeset=1, fbdev=1)")
+        else:
+            # nvidia-kernel-support'un /etc/modprobe.d/nvidia.conf'u nouveau'yu her durumda kara listeye alır ve
+            # modprobe'da bir blacklist sonraki dosyayla geri alınamaz. Bu yüzden eski kartta (ya da sürücü yokken)
+            # o dosya dpkg-divert ile kenara alınır (paket güncellemesi geri getirmez), tescilli modüller de
+            # yüklenmesin diye kara listeye girer.
+            nv_paket = any(paket_var(p, kok) for p in NVIDIA_TESCILLI)
+            degisti = yaz_degisirse(kok, "/etc/modprobe.d/angora-nvidia.conf",
+                "# AngoraOS: NVIDIA için açık sürücü (nouveau + NVK). GSP firmware ile güç yönetimi açık.\n"
+                "options nouveau config=NvGspRm=1\n"
+                + ("# Kurulu NVIDIA sürücüsü bu kartı desteklemiyor: yüklenmesin, nouveau sürsün\n"
+                   "blacklist nvidia\nblacklist nvidia_drm\nblacklist nvidia_modeset\nblacklist nvidia_uvm\n"
+                   "blacklist nvidia_peermem\n" if nv_paket else ""))
+            if nvidia_conf_kenara(kok, True):
+                degisti = True
+                if kok == "/":          # canlı ortamda initramfs yenilenemez: nouveau'yu hemen yükle
+                    calis(["modprobe", "nouveau"], zaman=60)
+            if nv_paket:
+                for s in ("nvidia-suspend", "nvidia-resume", "nvidia-hibernate"):
+                    if os.path.exists(os.path.join(kok, f"usr/lib/systemd/system/{s}.service")):
+                        servis(s, False, kok)
+            yapilan.append("NVIDIA: nouveau + NVK (Vulkan) ayarlandı")
+        if tescilli:
+            degisti = nvidia_conf_kenara(kok, False) or degisti
+        if degisti:
+            initramfs_yenile(kok)
+    if "intel" in saticilar:
+        yapilan.append("Intel grafik: Mesa (ANV) + VA-API")
+    if "amd" in saticilar:
+        yapilan.append("AMD grafik: amdgpu + Mesa (RADV) + VA-API")
+    if bilgi["islemci"]["satici"] == "intel" and paket_var("thermald", kok) and not bilgi["sanal_makine"]:
+        servis("thermald", True, kok)
+        yapilan.append("thermald açıldı (Intel ısı yönetimi)")
+    if paket_var("switcheroo-control", kok):
+        servis("switcheroo-control", bilgi["hibrit"], kok)
+        if bilgi["hibrit"]:
+            yapilan.append("Hibrit grafik (" + " + ".join(sorted(saticilar - {"sanal"})).replace("nvidia", "NVIDIA").replace("amd", "AMD").replace("intel", "Intel")
+                           + "): switcheroo-control açıldı, ayrık kart gerektiğinde uyanır")
+    if paket_var("iio-sensor-proxy", kok):
+        servis("iio-sensor-proxy", bilgi["sensor"], kok)
+    # Parmak izi: PAM'e burada dokunulmaz. common-auth'a girmez (giriş ekranı şifreyle açılır, anahtarlık açılsın);
+    # sudo/yönetici onayı /etc/pam.d/angora-parmak-izi ile, kilit ekranı angora-parmak ile kullanır (kur.sh).
+    okuyucu = bilgi.get("parmak_izi_okuyucu") or {}
+    if okuyucu.get("durum") == "destekli":
+        yapilan.append("Parmak izi okuyucu bulundu (Sistem Ayarları → Parmak İzi ve Şifre)")
+    elif okuyucu.get("durum") == "desteksiz":
+        notlar.append(f"Parmak izi okuyucu bulundu ({okuyucu['kimlik']}) ama bu model henüz desteklenmiyor")
+    if paket_var("bluez", kok):
+        servis("bluetooth", bilgi["bluetooth"], kok)
+    mac = bilgi.get("mac")
+    if mac:
+        yaz(kok, "/etc/modprobe.d/angora-apple.conf",
+            "# AngoraOS: Apple klavye — F tuşları doğrudan F1-F12, medya tuşları Fn ile\n"
+            "options hid_apple fnmode=2\n")
+        yapilan.append(f"Mac bulundu ({mac['model'] or 'Apple'}): Apple klavye ayarlandı")
+        if mac["t2"]:
+            moduller = ["hid_appletb_bl", "hid_appletb_kbd", "appletbdrm"]
+            # Kurulu sistemde her açılışta yüklensin; çalışan sistemde hemen yükle
+            yaz(kok, "/etc/modules-load.d/angora-apple.conf",
+                "# AngoraOS: T2 çipli Mac — Touch Bar (arka ışık, tuşlar, ekran)\n" + "\n".join(moduller) + "\n")
+            if kok == "/":
+                for m in moduller:
+                    calis(["modprobe", m], zaman=30)
+            yapilan.append("T2 çipli Mac: Touch Bar modülleri yüklendi")
+            notlar.append("Bu Mac'te T2 çipi var. Dahili klavye, dokunmatik yüzey ve ses için apple-bce sürücüsü "
+                          "gerekiyor; bu sürücü henüz AngoraOS'a eklenmedi. Şimdilik USB klavye ve fare kullanılabilir.")
+    acer = bilgi.get("acer")
+    # Acer Nitro / Predator: oyun WMI arayüzü (GUID4) varsa güç profili (Sessiz/Dengeli/Performans) ve fan
+    # denetimi predator_v4 kipiyle açılır. Çekirdeğin model listesinde olmayan Nitro'larda (ör. ANV15-51) bu
+    # olmadan Ayarlar → Pil → Güç modu yalnız işlemciyi etkiler, fan/TDP değişmez.
+    oyun_wmi = bool(glob.glob("/sys/bus/wmi/devices/7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*"))
+    if acer and acer["oyun"] and oyun_wmi:
+        degisti = yaz_degisirse(kok, "/etc/modprobe.d/angora-acer.conf",
+            "# AngoraOS: Acer Nitro/Predator — güç profili ve fan denetimi (angora-donanim yazar)\n"
+            "options acer_wmi predator_v4=1\n")
+        if kok == "/" and degisti and not os.path.exists("/sys/firmware/acpi/platform_profile"):
+            calis(["modprobe", "-r", "acer_wmi"], zaman=30)
+            calis(["modprobe", "acer_wmi"], zaman=30)
+            calis(["systemctl", "try-restart", "power-profiles-daemon"], zaman=30)
+        yapilan.append(f"Acer {acer['model']}: güç modları (Sessiz/Dengeli/Performans) ve fan denetimi açıldı")
+    if bilgi["vmd"] and not bilgi["nvme_disk"]:
+        notlar.append("Disk denetleyicisi Intel RST/VMD kipinde ve disk görünmüyor. BIOS'ta depolama kipini "
+                      "'AHCI' ya da 'NVMe' yapın (Windows'ta önce güvenli kipte açıp sürücüyü değiştirin).")
+    if bilgi["eksik_firmware"]:
+        notlar.append("Eksik firmware: " + ", ".join(bilgi["eksik_firmware"][:6]))
+
+    bilgi.update({"parmak": parmak(bilgi), "yapilan": yapilan, "notlar": notlar})
+    yaz(kok, DURUM, json.dumps(bilgi, ensure_ascii=False, indent=1))
+    if kok == "/" and eski and (yapilan or notlar):
+        # Donanım sonradan değişti: kullanıcılara bildir (oturum açıksa)
+        ileti = "; ".join(yapilan + notlar)[:400]
+        for oturum in glob.glob("/run/user/*/bus"):
+            uid = oturum.split("/")[3]
+            calis(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--init-groups", "env",
+                   f"DBUS_SESSION_BUS_ADDRESS=unix:path={oturum}", "notify-send", "-a", "Sistem",
+                   "-i", "computer", "Yeni donanım ayarlandı", ileti], zaman=10)
+    return bilgi
+
+
+# ── Ölçek (oturum) ────────────────────────────────────────────
+def olcek(zorla=False):
+    isaret = os.path.expanduser("~/.config/angora/olcek-ayarlandi")
+    if os.path.exists(isaret) and not zorla:
+        return
+    k, c = calis(["kscreen-doctor", "-j"], zaman=10)
+    try:
+        cikislar = {o["name"]: o for o in json.loads(c).get("outputs", [])} if k == 0 else {}
+    except ValueError:
+        cikislar = {}
+    for e in ekranlar():
+        o = cikislar.get(e["cikis"])
+        if o and o.get("enabled", True) and abs(o.get("scale", 1) - e["olcek"]) > 0.01:
+            calis(["kscreen-doctor", f"output.{e['cikis']}.scale.{e['olcek']}"], zaman=10)
+    if cikislar:
+        os.makedirs(os.path.dirname(isaret), exist_ok=True)
+        open(isaret, "w").close()
+
+
+def main():
+    a = sys.argv[1:]
+    komut = a[0] if a else "tara"
+    if komut == "tara":
+        print(json.dumps(tara(), ensure_ascii=False, indent=1))
+    elif komut == "uygula":
+        kok = a[a.index("--kok") + 1] if "--kok" in a else "/"
+        b = uygula(kok, zorla="--zorla" in a or kok != "/")
+        for s in b.get("yapilan", []) + b.get("notlar", []):
+            print(s)
+    elif komut == "olcek":
+        olcek(zorla="--zorla" in a)
+    elif komut == "rapor":
+        print(json.dumps(rapor(), ensure_ascii=False))
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

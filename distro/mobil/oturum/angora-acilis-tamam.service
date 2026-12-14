@@ -1,0 +1,16 @@
+# AngoraOS Mobile: açılış başarılı → başarısız açılış sayacını sıfırla.
+# Sistem initramfs'i her açılışta /userdata/angora/acilis-sayaci'yı bir artırır (distro/mobil/initramfs.sh, yama 6);
+# sayaç aygit.conf'taki ACILIS_DENEME'ye ulaşırsa aygıt Angora Kurtarma'yla açılır. Ekran (angora-mobil) 30 sn
+# ayakta kalırsa açılış başarılı sayılır ve sayaç silinir. Kablosuz güncellemeden sonraki ilk açılışsa "yeni sürüm
+# deneniyor" işareti de silinir: o andan sonra kurtarma kendiliğinden önceki sürüme dönmez (docs/mobil.md §12).
+[Unit]
+Description=AngoraOS açılışı başarılı (başarısız açılış sayacını sıfırla)
+After=angora-mobil.service
+Requires=angora-mobil.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'sleep 30 && systemctl is-active -q angora-mobil.service && rm -f /userdata/angora/acilis-sayaci /userdata/angora/kurtarma/deneme && sync'
+
+[Install]
+WantedBy=graphical.target

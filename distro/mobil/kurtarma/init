@@ -1,0 +1,59 @@
+#!/bin/sh
+# Angora Kurtarma — ilk süreç (PID 1). Çekirdek initramfs'ten bunu çalıştırır; işi bitince busybox init'e geçer
+# (/etc/inittab → baslat.sh, ekran, tarayıcı sunucusu, SSH, telnet).
+#
+# Burada yalnız ÇÖKMEYECEK, BEKLEMEYECEK işler var; amaç kurtarma ne olursa olsun aygıtı kilitlememek:
+#   1. /dev, /proc, /sys hemen bağlanır (initramfs'te aygıt dosyası yok; yoksa init'in konsolu ve /dev/null'u olmaz).
+#   2. Önyükleme komutu (BCB, aygit.conf: BCB_BOLUM) "boot-recovery" ise HEMEN silinir. Böylece bundan sonra ne
+#      olursa olsun (ekran programı çöker, çekirdek paniğe düşer, pil biter) bir sonraki açılış normal sistemdir;
+#      aygıt kurtarmaya kilitlenip döngüye giremez. (Sistemden "kurtarmayla aç" isteği RTC bayrağıyla gelir ve
+#      önyükleyici onu kendisi tek seferlik siler; BCB ise ancak biri silerse silinir.)
+#   3. busybox init'e geçilir. Geçilemezse (bozuk görüntü) 3 sn sonra normal sisteme yeniden başlatılır:
+#      PID 1 ölürse çekirdek paniğe düşer; panik de yeniden başlatır ama nedeni günlükte karışık görünür.
+# Kayıtlar /dev/kmsg'ye de yazılır: kurtarma açılamasa bile bir sonraki açılışta pstore'da (sistemde
+# /var/lib/systemd/pstore) "angora-kurtarma:" satırları olarak okunur.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+# Konsol yerine /dev/null: çekirdek konsolu tty0 (ekranla aynı çerçeve tamponu) olabilir, ekrana yazı basılmasın
+exec 0</dev/null 1>/dev/null 2>/dev/null
+k() { echo "angora-kurtarma: $*" > /dev/kmsg 2>/dev/null; }
+k "init başladı ($(cat /etc/kurtarma-surum 2>/dev/null))"
+
+# Bölüm adları (udev yok): /dev/block/by-name/<ad>
+mkdir -p /dev/block/by-name
+for u in /sys/class/block/*/uevent; do
+	ad=$(sed -n 's/^PARTNAME=//p' "$u")
+	[ -n "$ad" ] && ln -sf "/dev/$(basename "${u%/uevent}")" "/dev/block/by-name/$ad"
+done
+
+# ── Önyükleme komutu bloğu: yalnız "boot-recovery" silinir (Android BCB'si: ilk 32 bayt komut, sonraki 32 bayt
+#    durum, sonra 768 bayt recovery argümanları). Başka komutlara (ör. "bootonce-bootloader") dokunulmaz. ──
+. /etc/kurtarma.conf 2>/dev/null
+if [ -n "${BCB_BOLUM:-}" ] && [ -b "/dev/block/by-name/$BCB_BOLUM" ]; then
+	B="/dev/block/by-name/$BCB_BOLUM"
+	komut=$(dd if="$B" bs=32 count=1 2>/dev/null | tr -d '\000')
+	k "BCB ($BCB_BOLUM): '${komut:-boş}'"
+	case "$komut" in
+	boot-recovery*)
+		if dd if=/dev/zero of="$B" bs=832 count=1 conv=notrunc,fsync 2>/dev/null; then
+			k "BCB temizlendi: sonraki açılış normal sistem"
+		else
+			k "UYARI: BCB silinemedi"
+		fi
+		echo "$komut" > /dev/.bcb-temizlendi 2>/dev/null ;;
+	esac
+else
+	k "BCB bölümü yok (${BCB_BOLUM:-tanımsız}); atlandı"
+fi
+sync
+
+# ── busybox init. CONSOLE: init'in ve "terminalsiz" satırların stdio'su ──
+export CONSOLE=/dev/null
+[ -x /sbin/init ] && exec /sbin/init
+k "HATA: /sbin/init çalıştırılamadı; 3 sn sonra normal sistemle yeniden başlatılıyor"
+sleep 3
+sync
+reboot -f
+# reboot da olmazsa PID 1 burada çıkar → çekirdek paniği → yeniden başlatma (BCB zaten temiz)

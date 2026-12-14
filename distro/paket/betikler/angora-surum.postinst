@@ -1,0 +1,36 @@
+#!/bin/sh
+# angora-surum: bu bilgisayarın AngoraOS sürüm kimliği (ör. 0.8 / Mark8 / akış mark8 / Debian trixie).
+# Kimlik /usr/share/angora/surum'dadır; buradan os-release, lsb-release, angora_version, issue ve motd yazılır.
+# Yeni sürüme yükseltmede (Ayarlar → Yazılım Güncelleme → Yükselt) bu paketin yeni sürümü gelir ve kimlik değişir.
+# Debian'ın base-files güncellemesi /usr/lib/os-release'i kendi hâline döndürürse dosya tetikleyicisiyle yeniden yazılır.
+# Not: ISO derlemesinde distro/build/surum.sh aynı alanları önceden yazar; ikisi aynı değerleri üretir.
+set -e
+K=/usr/share/angora/surum
+OS=/usr/lib/os-release
+
+uygula() {
+  [ -f "$K" ] || return 0
+  # shellcheck disable=SC1090
+  . "$K"
+  AD="AngoraOS $SURUM"
+  if [ -f /usr/share/angora/os-release ]; then
+    # BUILD_ID (ISO tarihi) korunur: hangi kalıptan kurulduğunu gösterir
+    B=$(sed -n 's/^BUILD_ID=//p' "$OS" 2>/dev/null | head -1)
+    cp /usr/share/angora/os-release "$OS.yeni"
+    [ -n "$B" ] && echo "BUILD_ID=$B" >> "$OS.yeni"
+    chmod 644 "$OS.yeni"
+    mv -f "$OS.yeni" "$OS"
+  fi
+  [ -e /etc/os-release ] || ln -sf ../usr/lib/os-release /etc/os-release
+  printf '%s\n' "$SURUM" > /etc/angora_version
+  printf 'DISTRIB_ID=Angora\nDISTRIB_RELEASE=%s\nDISTRIB_CODENAME=%s\nDISTRIB_DESCRIPTION="%s"\n' \
+    "$SURUM" "$KOD" "$AD" > /etc/lsb-release
+  printf '%s \\n \\l\n\n' "$AD" > /etc/issue
+  printf '%s\n' "$AD" > /etc/issue.net
+  printf '\n%s (Mark%s) — Angora GNU/Linux\nAçık kaynak ve ücretsiz. https://angora.org.tr\n\n' "$SURUM" "$MARK" > /etc/motd
+}
+
+case "$1" in
+  configure|triggered) uygula ;;
+esac
+exit 0

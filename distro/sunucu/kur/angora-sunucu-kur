@@ -1,0 +1,516 @@
+#!/usr/bin/python3
+"""AngoraOS Server / Hypervisor kurucusu (metin kipi, kök yetkisiyle; canlı ortamda tty1'de açılır).
+
+Masaüstü kurucusuyla (desktop/bin/angora-kur) aynı disk düzeni ve aynı ilerleme protokolü kullanılır; böylece
+ileride ortak bir modüle (angora_kurulum) taşınabilir ve "Yeniden Yükle" gibi kipler sunucuya da gelir.
+
+  Disk düzeni (GPT): EFI 512M · BIOS 1M · /boot 1G (ext4) · kök (btrfs, etiket AngoraOS, alt birimler @ ve @home)
+  Hypervisor:        kök btrfs 64 GB ile sınırlı; kalan alan LVM-thin havuzu (VG "angora", havuz "veri"):
+                     sanal makine diskleri buraya (libvirt/Cockpit "angora-veri" depolama havuzu).
+
+Kullanım:
+  angora-sunucu-kur                     etkileşimli metin ekranı (canlı ortamda angora-sunucu-kur.service açar)
+  angora-sunucu-kur --diskler           kurulabilecek diskler (JSON; hiçbir şey değiştirmez)
+  angora-sunucu-kur --otomatik A.json   ekran sormadan kurar (otomatik kurulum; bkz. docs/sunucu.md)
+      {"disk": "/dev/sda", "profil": "sunucu"|"hipervizor", "makine": "angora-01", "kullanici": "yonetici",
+       "parola": "...", "ssh_anahtari": "ssh-ed25519 AAAA...", "web": true}
+Çıktı satırları (masaüstü kurucusuyla aynı): "ILERLEME <0-100> <metin>", "HATA <metin>", "BITTI".
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+HEDEF = "/mnt/angora-hedef"
+BTRFS_KOK = "/mnt/angora-btrfs"
+SQUASH = "/run/live/medium/live/filesystem.squashfs"
+CANLI_KULLANICI = "angora"
+GIB = 1 << 30
+EN_AZ_DISK = 16 * GIB
+HIPERVIZOR_KOK = 64 * GIB
+GUNLUK = "/var/log/angora-sunucu-kur.log"
+SON_ADIM = ["Kurulum"]
+
+
+def bildir(yuzde, metin):
+    SON_ADIM[0] = metin.split("…")[0].strip()
+    print(f"ILERLEME {int(yuzde)} {metin}", flush=True)
+
+
+def calis(*komut, girdi=None, chroot=False, denetle=True):
+    if chroot:
+        komut = ("chroot", HEDEF, "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C.UTF-8",
+                 "DEBIAN_FRONTEND=noninteractive") + komut
+    r = subprocess.run(komut, input=girdi, capture_output=True, text=True)
+    try:
+        with open(GUNLUK, "a", encoding="utf-8") as f:
+            f.write(f"$ {' '.join(komut)}\n{r.stdout}{r.stderr}[{r.returncode}]\n")
+    except OSError:
+        pass
+    if denetle and r.returncode != 0:
+        satirlar = [s.strip() for s in (r.stderr or r.stdout or "").splitlines() if s.strip() and "dmesg(1)" not in s]
+        ayrinti = (satirlar[-1] if satirlar else f"çıkış kodu {r.returncode}")[-200:]
+        arac = komut[7] if chroot and len(komut) > 7 else komut[0]
+        raise RuntimeError(f"\"{SON_ADIM[0]}\" adımında bir sorun oluştu. Disk bağlantısını denetleyip yeniden "
+                           f"deneyin. (Ayrıntı: {os.path.basename(arac)}: {ayrinti}; tüm kayıt: {GUNLUK})")
+    return r.stdout
+
+
+# ── Diskler ────────────────────────────────────────────────────────────────────
+
+def boyut_yazi(b):
+    for birim, k in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6)):
+        if b >= k:
+            return f"{b / k:.0f} {birim}" if b / k >= 10 else f"{b / k:.1f} {birim}".replace(".", ",")
+    return f"{b} B"
+
+
+def diskler():
+    """Kurulabilecek diskler (canlı ortamın kendi diski, CD, zram ve 16 GB'dan küçükler hariç)."""
+    r = subprocess.run(["lsblk", "-J", "-b", "-p", "-o", "NAME,SIZE,MODEL,TYPE,RM,TRAN,ROTA,VENDOR,SERIAL"],
+                       capture_output=True, text=True)
+    canli = subprocess.run(["findmnt", "-no", "SOURCE", "/run/live/medium"], capture_output=True, text=True).stdout.strip()
+    liste = []
+    try:
+        for d in json.loads(r.stdout or "{}").get("blockdevices", []):
+            ad = d["name"]
+            if d.get("type") != "disk" or any(x in ad for x in ("/loop", "/sr", "/zram", "/ram")):
+                continue
+            if canli and canli.startswith(ad):
+                continue
+            boyut = int(d.get("size") or 0)
+            if boyut < EN_AZ_DISK:
+                continue
+            tran = (d.get("tran") or "").lower()
+            tur = "NVMe SSD" if tran == "nvme" or "nvme" in ad else "USB disk" if tran == "usb" or d.get("rm") else \
+                  "SSD" if not d.get("rota") else "Sabit disk"
+            model = " ".join(x for x in ((d.get("vendor") or "").strip(), (d.get("model") or "").strip()) if x) \
+                or os.path.basename(ad)
+            liste.append({"yol": ad, "model": model, "boyut": boyut, "boyutYazi": boyut_yazi(boyut), "tur": tur,
+                          "dolu": bool(d.get("children"))})
+    except (ValueError, KeyError):
+        pass
+    return liste
+
+
+def bolumler(disk):
+    r = subprocess.run(["lsblk", "-J", "-p", "-o", "NAME,TYPE", disk], capture_output=True, text=True)
+    try:
+        return [c["name"] for c in json.loads(r.stdout)["blockdevices"][0].get("children", []) if c.get("type") == "part"]
+    except (ValueError, KeyError, IndexError):
+        return []
+
+
+def uuid(aygit):
+    return calis("blkid", "-s", "UUID", "-o", "value", aygit).strip()
+
+
+def ag_karti():
+    """Kablosu takılı ilk fiziksel ağ kartı (yoksa ilk fiziksel kart): (ad, mac)."""
+    kartlar = []
+    for ad in sorted(os.listdir("/sys/class/net")):
+        if not os.path.exists(f"/sys/class/net/{ad}/device") or os.path.exists(f"/sys/class/net/{ad}/wireless"):
+            continue
+        try:
+            mac = open(f"/sys/class/net/{ad}/address").read().strip()
+            tasiyici = open(f"/sys/class/net/{ad}/carrier").read().strip() == "1"
+        except OSError:
+            mac, tasiyici = "", False
+        kartlar.append((not tasiyici, ad, mac))
+    kartlar.sort()
+    return (kartlar[0][1], kartlar[0][2]) if kartlar else ("", "")
+
+
+def temizle():
+    for y in ("/mnt/angora-hedef/var/lib/libvirt/images", "/mnt/angora-hedef/boot/efi", "/mnt/angora-hedef/boot", "/mnt/angora-hedef/home",
+              "/mnt/angora-hedef", "/mnt/angora-btrfs"):
+        subprocess.run(["umount", "-R", "-lf", y], capture_output=True)
+
+
+# ── Kurulum ────────────────────────────────────────────────────────────────────
+
+def dogrula(a):
+    if not os.path.exists(a.get("disk", "")):
+        raise RuntimeError("Hedef disk bulunamadı.")
+    if a.get("profil") not in ("sunucu", "hipervizor"):
+        raise RuntimeError("Profil \"sunucu\" ya da \"hipervizor\" olmalı.")
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", a.get("makine", "")):
+        raise RuntimeError("Makine adı küçük harf, rakam ve tire içerebilir (ör. angora-01).")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", a.get("kullanici", "")) or \
+            a["kullanici"] in ("root", CANLI_KULLANICI, "daemon", "bin", "sys", "nobody"):
+        raise RuntimeError("Kullanıcı adı küçük harfle başlamalı; root ve sistem adları kullanılamaz.")
+    if len(a.get("parola") or "") < 8 and not a.get("ssh_anahtari"):
+        raise RuntimeError("Parola en az 8 karakter olmalı (ya da bir SSH anahtarı verin).")
+    if a.get("ssh_anahtari") and not re.match(r"^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp\d+|sk-) ", a["ssh_anahtari"]):
+        raise RuntimeError("SSH anahtarı \"ssh-ed25519 AAAA…\" biçiminde olmalı.")
+    if not os.path.exists(SQUASH):
+        raise RuntimeError("Kurulum görüntüsü bulunamadı (canlı ortamdan mı başlattınız?).")
+    canli = calis("findmnt", "-no", "SOURCE", "/run/live/medium", denetle=False).strip()
+    if canli and canli.startswith(a["disk"]):
+        raise RuntimeError("Sistemi başlattığınız diske kurulum yapılamaz.")
+
+
+def ag_ayari(profil):
+    """systemd-networkd: Sunucu'da kablolu ilk kart DHCP; Hypervisor'da kart vmbr0 köprüsüne bağlanır, adres köprüde."""
+    d = HEDEF + "/etc/systemd/network"
+    os.makedirs(d, exist_ok=True)
+    kart, mac = ag_karti()
+    bas = "# AngoraOS kurucusu yazdı. Konsol ekranından (angora-dcui) ya da elle değiştirebilirsiniz.\n"
+    if profil == "hipervizor":
+        with open(d + "/25-vmbr0.netdev", "w") as f:
+            f.write(bas + "[NetDev]\nName=vmbr0\nKind=bridge\n\n[Bridge]\nSTP=no\n")
+        with open(d + "/25-vmbr0-uye.network", "w") as f:
+            eslesme = f"MACAddress={mac}" if mac else "Name=en* eth*\nType=ether"
+            f.write(bas + f"[Match]\n{eslesme}\n\n[Network]\nBridge=vmbr0\n")
+        yonetim = "vmbr0"
+    else:
+        yonetim = kart or "en*"
+    with open(d + "/10-angora-yonetim.network", "w") as f:
+        f.write(bas + f"[Match]\nName={yonetim}\n\n[Network]\nDHCP=yes\nIPv6AcceptRA=yes\n")
+    # Diğer kablolu kartlar da adres alsın (köprüye bağlı kart hariç; o 25-… dosyasıyla eşleşir)
+    with open(d + "/90-angora-kablolu.network", "w") as f:
+        f.write(bas + "[Match]\nName=en* eth*\nType=ether\n\n[Network]\nDHCP=yes\n\n[Link]\nRequiredForOnline=no\n")
+
+
+def kur(a):
+    disk, profil = a["disk"], a["profil"]
+    efi = os.path.isdir("/sys/firmware/efi")
+    temizle()
+
+    # 1) Bölümleme
+    bildir(2, "Disk hazırlanıyor…")
+    for b in bolumler(disk):
+        subprocess.run(["umount", "-lf", b], capture_output=True)
+        subprocess.run(["swapoff", b], capture_output=True)
+    subprocess.run(["vgchange", "-an", "angora"], capture_output=True)
+    calis("wipefs", "-af", disk)
+    calis("sgdisk", "-Z", disk, denetle=False)
+    boyut = int(calis("blockdev", "--getsize64", disk).strip())
+    kok_bolum = "0"
+    if profil == "hipervizor" and boyut > HIPERVIZOR_KOK + 32 * GIB:
+        kok_bolum = f"+{HIPERVIZOR_KOK // (1 << 20)}M"
+    arg = ["sgdisk", "-n1:0:+512M", "-t1:ef00", "-c1:EFI", "-n2:0:+1M", "-t2:ef02", "-c2:BIOS",
+           "-n3:0:+1G", "-t3:8300", "-c3:boot", f"-n4:0:{kok_bolum}", "-t4:8300", "-c4:AngoraOS"]
+    if kok_bolum != "0":
+        arg += ["-n5:0:0", "-t5:8e00", "-c5:angora-veri"]
+    calis(*arg, disk)
+    calis("partprobe", disk, denetle=False)
+    calis("udevadm", "settle")
+    time.sleep(1)
+    b = bolumler(disk)
+    if len(b) < (5 if kok_bolum != "0" else 4):
+        raise RuntimeError("Bölümler oluşturulamadı.")
+    esp, _bios, boot, kok = b[:4]
+    veri = b[4] if len(b) > 4 and kok_bolum != "0" else ""
+
+    bildir(5, "Dosya sistemleri oluşturuluyor…")
+    calis("mkfs.vfat", "-F", "32", "-n", "EFI", esp)
+    calis("mkfs.ext4", "-F", "-q", "-L", "boot", boot)
+    calis("mkfs.btrfs", "-f", "-q", "-L", "AngoraOS", kok)
+    if veri:
+        bildir(6, "Sanal makine deposu hazırlanıyor…")
+        calis("pvcreate", "-ff", "-y", veri)
+        calis("vgcreate", "angora", veri)
+        # Havuzun meta verisi için %5 boş bırakılır (havuz büyütülebilsin)
+        calis("lvcreate", "-y", "--type", "thin-pool", "-l", "95%FREE", "-n", "veri", "angora")
+        # Faz 1: havuzun içinde tek ince birim → XFS → /var/lib/libvirt/images (libvirt/Cockpit'in öntanımlı
+        # "default" dizin havuzu; qcow2 diskler, anlık görüntüler). Faz 2'de sanal makine başına ince birim.
+        havuz = calis("lvs", "--noheadings", "--units", "b", "--nosuffix", "-o", "lv_size", "angora/veri").strip()
+        calis("lvcreate", "-y", "-V", f"{int(float(havuz)) // (1 << 20)}M", "-T", "angora/veri", "-n", "gorseller")
+        calis("mkfs.xfs", "-f", "-q", "-L", "angora-veri", "/dev/angora/gorseller")
+    secenek = "compress=zstd:1,noatime"
+    os.makedirs(BTRFS_KOK, exist_ok=True)
+    calis("mount", kok, BTRFS_KOK)
+    for alt in ("@", "@home"):
+        calis("btrfs", "subvolume", "create", f"{BTRFS_KOK}/{alt}")
+    os.makedirs(HEDEF, exist_ok=True)
+    calis("mount", "-o", f"subvol=@,{secenek}", kok, HEDEF)
+    for d in ("home", "boot"):
+        os.makedirs(f"{HEDEF}/{d}", exist_ok=True)
+    calis("mount", "-o", f"subvol=@home,{secenek}", kok, HEDEF + "/home")
+    calis("mount", boot, HEDEF + "/boot")
+    os.makedirs(HEDEF + "/boot/efi", exist_ok=True)
+    calis("mount", esp, HEDEF + "/boot/efi")
+    if veri:
+        os.makedirs(HEDEF + "/var/lib/libvirt/images", exist_ok=True)
+        calis("mount", "/dev/angora/gorseller", HEDEF + "/var/lib/libvirt/images")
+
+    # 2) Sistem dosyaları (8 → 75)
+    bildir(8, "AngoraOS kopyalanıyor…")
+    s = subprocess.Popen(["unsquashfs", "-f", "-percentage", "-d", HEDEF, SQUASH], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, bufsize=1)
+    son = -1
+    for satir in s.stdout:
+        m = re.search(r"(\d{1,3})\s*%?\s*$", satir.strip())
+        if m and int(m.group(1)) != son and 0 <= int(m.group(1)) <= 100:
+            son = int(m.group(1))
+            bildir(8 + son * 0.67, f"AngoraOS kopyalanıyor… %{son}")
+    if s.wait() != 0:
+        raise RuntimeError("Sistem dosyaları kopyalanamadı.")
+
+    # 3) Yapılandırma
+    bildir(76, "Sistem yapılandırılıyor…")
+    for d in ("proc", "sys", "dev", "dev/pts", "run"):
+        os.makedirs(f"{HEDEF}/{d}", exist_ok=True)
+        calis("mount", "--bind", "/" + d, f"{HEDEF}/{d}")
+    if efi and os.path.isdir("/sys/firmware/efi/efivars"):
+        subprocess.run(["mount", "--bind", "/sys/firmware/efi/efivars", HEDEF + "/sys/firmware/efi/efivars"],
+                       capture_output=True)
+    ku = uuid(kok)
+    with open(HEDEF + "/etc/fstab", "w") as f:
+        f.write("# AngoraOS — /etc/fstab\n"
+                f"UUID={ku} /     btrfs subvol=@,{secenek} 0 0\n"
+                f"UUID={ku} /home btrfs subvol=@home,{secenek} 0 0\n"
+                f"UUID={uuid(boot)} /boot ext4 defaults 0 2\n"
+                f"UUID={uuid(esp)} /boot/efi vfat umask=0077 0 1\n"
+                + (f"UUID={uuid('/dev/angora/gorseller')} /var/lib/libvirt/images xfs defaults,nofail 0 2\n"
+                   if veri else ""))
+    m = a["makine"]
+    with open(HEDEF + "/etc/hostname", "w") as f:
+        f.write(m + "\n")
+    with open(HEDEF + "/etc/hosts", "w") as f:
+        f.write(f"127.0.0.1 localhost\n127.0.1.1 {m}\n::1 localhost ip6-localhost ip6-loopback\n")
+    if os.path.lexists(HEDEF + "/etc/resolv.conf"):
+        os.remove(HEDEF + "/etc/resolv.conf")
+    os.symlink("/run/systemd/resolve/stub-resolv.conf", HEDEF + "/etc/resolv.conf")
+    ag_ayari(profil)
+    os.makedirs(HEDEF + "/etc/angora", exist_ok=True)
+    with open(HEDEF + "/etc/angora/urun", "w") as f:
+        f.write(profil + "\n")
+
+    # Canlı ortam kalıntıları
+    bildir(80, "Canlı ortam ayarları kaldırılıyor…")
+    for y in ("/etc/sudoers.d/angora", "/etc/systemd/system/getty@tty1.service.d/autologin.conf"):
+        if os.path.exists(HEDEF + y):
+            os.remove(HEDEF + y)
+    calis("sh", "-c", "dpkg-query -W -f='${Package}\n' 'live-*' 2>/dev/null | xargs -r dpkg --purge angora-sunucu-kur",
+          chroot=True, denetle=False)
+    calis("userdel", "-r", CANLI_KULLANICI, chroot=True, denetle=False)
+    # Tek ISO iki ürünü taşır (kalıp Hypervisor paketlerini de içerir). Server seçildiyse sanallaştırma paketleri,
+    # web yönetimi istenmediyse Cockpit kaldırılır; çevrimdışı çalışır (yalnız silme, indirme yok).
+    sil = []
+    if profil != "hipervizor":
+        sil.append("angora-hipervizor")
+        if not a.get("web"):
+            sil.append("angora-sunucu-web")
+    bildir(81, "Gereksiz paketler kaldırılıyor…")
+    if sil:
+        calis("apt-get", "purge", "-y", "-q", "--autoremove", *sil, chroot=True, denetle=False)
+    for y in ("/usr/lib/angora/angora-sunucu-kur", "/usr/lib/systemd/system/angora-sunucu-kur.service"):
+        if os.path.exists(HEDEF + y):
+            os.remove(HEDEF + y)
+    # Seçilen ürünün ayarları (VARIANT, web yönetimi kapısı, köprü ayarları); /etc/angora/urun yukarıda yazıldı
+    calis("bash", "/usr/share/angora/sunucu/sistem/kur-sunucu.sh", "/", profil, chroot=True, denetle=False)
+    open(HEDEF + "/etc/machine-id", "w").close()
+    if os.path.exists(HEDEF + "/var/lib/dbus/machine-id"):
+        os.remove(HEDEF + "/var/lib/dbus/machine-id")
+    calis("systemd-machine-id-setup", chroot=True, denetle=False)
+    # SSH ana makine anahtarları her kurulumda yeniden üretilir (görüntüdeki anahtar herkeste aynı olurdu)
+    calis("sh", "-c", "rm -f /etc/ssh/ssh_host_*; ssh-keygen -A", chroot=True, denetle=False)
+
+    # Yönetici hesabı
+    bildir(83, "Yönetici hesabı oluşturuluyor…")
+    k = a["kullanici"]
+    gruplar = ",".join(g for g in ("sudo", "adm", "systemd-journal", "libvirt", "kvm", "incus-admin")
+                       if calis("getent", "group", g, chroot=True, denetle=False).strip())
+    calis("useradd", "-m", "-s", "/bin/bash", "-G", gruplar, "-c", "Yönetici", k, chroot=True)
+    if a.get("parola"):
+        calis("chpasswd", girdi=f"{k}:{a['parola']}\n", chroot=True)
+    else:
+        calis("passwd", "-l", k, chroot=True, denetle=False)
+    if a.get("ssh_anahtari"):
+        ev = f"{HEDEF}/home/{k}/.ssh"
+        os.makedirs(ev, mode=0o700, exist_ok=True)
+        with open(ev + "/authorized_keys", "w") as f:
+            f.write(a["ssh_anahtari"].strip() + "\n")
+        os.chmod(ev + "/authorized_keys", 0o600)
+        calis("chown", "-R", f"{k}:{k}", f"/home/{k}/.ssh", chroot=True)
+    calis("passwd", "-l", "root", chroot=True, denetle=False)
+
+    # Hizmetler: konsol ekranı tty1'de, kurucu kapalı; web yönetimi isteğe bağlı (Hypervisor'da hep açık)
+    calis("systemctl", "disable", "angora-sunucu-kur.service", chroot=True, denetle=False)
+    for sv in ("angora-dcui.service", "ssh.service", "systemd-networkd.service", "systemd-resolved.service",
+               "unattended-upgrades.service", "apt-daily-upgrade.timer"):
+        calis("systemctl", "enable", sv, chroot=True, denetle=False)
+    web = profil == "hipervizor" or a.get("web")
+    calis("systemctl", "enable" if web else "disable", "cockpit.socket", chroot=True, denetle=False)
+    # ISO'dan kurulan sistemde cloud-init gerekmez (bulut kalıplarında açıktır); açılışı yavaşlatmasın
+    os.makedirs(HEDEF + "/etc/cloud", exist_ok=True)
+    open(HEDEF + "/etc/cloud/cloud-init.disabled", "w").close()
+    calis("systemctl", "set-default", "multi-user.target", chroot=True, denetle=False)
+
+    # 4) Açılış yükleyicisi: menü kısa, seri konsol da açık (uzaktan yönetilen sunucularda IPMI/SOL)
+    bildir(88, "Açılış yükleyicisi kuruluyor…")
+    with open(HEDEF + "/etc/default/grub", "w") as f:
+        f.write("# AngoraOS Server açılış yükleyicisi (değiştirince: sudo update-grub)\n"
+                "GRUB_DEFAULT=0\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR=\"AngoraOS\"\n"
+                "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet loglevel=3\"\n"
+                "GRUB_CMDLINE_LINUX=\"console=tty0 console=ttyS0,115200n8\"\n"
+                "GRUB_TERMINAL=\"console serial\"\n"
+                "GRUB_SERIAL_COMMAND=\"serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1\"\n"
+                "GRUB_DISABLE_OS_PROBER=true\nGRUB_DISABLE_RECOVERY=false\n")
+    calis("update-initramfs", "-u", "-k", "all", chroot=True)
+    bildir(93, "Açılış yükleyicisi kuruluyor…")
+    if efi:
+        sb = ["--uefi-secure-boot"] if os.path.isfile(HEDEF + "/usr/lib/shim/shimx64.efi.signed") else []
+        calis("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--bootloader-id=AngoraOS", *sb,
+              chroot=True, denetle=False)
+        calis("grub-install", "--target=x86_64-efi", "--efi-directory=/boot/efi", "--removable", *sb, chroot=True)
+    else:
+        calis("grub-install", "--target=i386-pc", disk, chroot=True)
+    calis("grub-mkconfig", "-o", "/boot/grub/grub.cfg", chroot=True)
+    if veri:
+        with open(HEDEF + "/etc/angora/hipervizor-depo", "w") as f:
+            f.write("VG=angora\nHAVUZ=veri\nBIRIM=gorseller\nYOL=/var/lib/libvirt/images\n")
+
+    bildir(99, "Son dokunuşlar…")
+    calis("sync")
+    temizle()
+    subprocess.run(["vgchange", "-an", "angora"], capture_output=True)
+    bildir(100, "Kurulum tamamlandı")
+    print("BITTI", flush=True)
+
+
+# ── Metin ekranı ───────────────────────────────────────────────────────────────
+
+def dcui_yukle():
+    """Konsol ekranının pencere yardımcıları (kutu, sor, sec, mesaj) burada da kullanılır: tek görünüm."""
+    yol = "/usr/lib/angora/angora-dcui"
+    if not os.path.exists(yol):
+        yol = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dcui", "angora-dcui")
+    yukleyici = importlib.machinery.SourceFileLoader("angora_dcui", yol)
+    spec = importlib.util.spec_from_loader("angora_dcui", yukleyici)
+    mod = importlib.util.module_from_spec(spec)
+    yukleyici.exec_module(mod)
+    return mod
+
+
+def ekran(scr):
+    d = dcui_yukle()
+    e = d.Ekran(scr)
+    while True:
+        scr.erase()
+        h, _ = scr.getmaxyx()
+        e.serit(0, "AngoraOS Server kurulumu", 1)
+        e.serit(h - 1, "Alt+F2 Komut satırı (kullanıcı: angora, parola: angora)", 2)
+        scr.refresh()
+        p = e.sec("Ne kurulsun?", ["AngoraOS Server — SSH, güvenlik güncellemeleri, isteğe bağlı web yönetimi",
+                                   "AngoraOS Hypervisor — sanal makineler (KVM), köprü ağ, web yönetimi :8006",
+                                   "Kurmadan komut satırına geç"], "↑↓ seç   Enter: tamam")
+        if p is None:
+            continue
+        if p == 2:
+            subprocess.run(["chvt", "2"])
+            continue
+        profil = ("sunucu", "hipervizor")[p]
+        ds = diskler()
+        if not ds:
+            e.mesaj("Disk yok", "16 GB ya da daha büyük bir disk bulunamadı. Diski takıp yeniden deneyin.")
+            continue
+        i = e.sec("Hangi diske kurulsun?", [f"{x['yol']}  {x['boyutYazi']}  {x['tur']}  {x['model']}"[:62] for x in ds])
+        if i is None:
+            continue
+        disk = ds[i]
+        makine = e.sor("Makine adı", "Bu sunucunun adı:", "angora-hipervizor" if profil == "hipervizor" else "angora-sunucu")
+        if not makine:
+            continue
+        kullanici = e.sor("Yönetici hesabı", "Kullanıcı adı:", "yonetici")
+        if not kullanici:
+            continue
+        while True:
+            p1 = e.sor("Yönetici hesabı", f"{kullanici} parolası (en az 8 karakter):", gizli=True)
+            if p1 is None:
+                break
+            p2 = e.sor("Yönetici hesabı", "Parolayı yeniden yazın:", gizli=True)
+            if p2 is None:
+                p1 = None
+                break
+            if p1 == p2 and len(p1) >= 8:
+                break
+            e.mesaj("Parola", "Parolalar aynı değil ya da 8 karakterden kısa.")
+        if p1 is None:
+            continue
+        anahtar = e.sor("SSH anahtarı (isteğe bağlı)", "Açık anahtar (boş bırakılabilir):", "", uzunluk=56) or ""
+        web = profil == "hipervizor" or e.sec("Web yönetimi", ["Açık (https://<ip>:9090)", "Kapalı"]) == 0
+        ozet = (f"{disk['yol']} ({disk['boyutYazi']}, {disk['model']}) TAMAMEN SİLİNECEK.\n"
+                f"Kurulacak: {'AngoraOS Hypervisor' if profil == 'hipervizor' else 'AngoraOS Server'}, "
+                f"makine {makine}, yönetici {kullanici}.")
+        e.mesaj("Özet", ozet)
+        onay = e.sor("Onay", "Diskteki her şey silinsin mi? (EVET yazın)")
+        if (onay or "").strip().upper() not in ("EVET",):
+            continue
+        a = {"disk": disk["yol"], "profil": profil, "makine": makine.strip().lower(), "kullanici": kullanici.strip(),
+             "parola": p1, "ssh_anahtari": anahtar.strip(), "web": web}
+        try:
+            dogrula(a)
+        except RuntimeError as h:
+            e.mesaj("Kurulum başlamadı", str(h))
+            continue
+        hata = ilerlemeli_kur(e, scr, a)
+        if hata:
+            e.mesaj("Kurulum tamamlanamadı", hata)
+            continue
+        e.mesaj("Kurulum tamamlandı", f"Kurulum belleğini çıkarın. Bilgisayar yeniden başlayınca konsol ekranında "
+                                      f"IP adresi görünür; ssh {a['kullanici']}@<ip> ile bağlanabilirsiniz.")
+        subprocess.run(["systemctl", "reboot"])
+        return
+
+
+def ilerlemeli_kur(e, scr, a):
+    """Kurulumu alt süreçte çalıştırır (ILERLEME satırlarını okuyup çubuğu çizer). Hata → metin."""
+    s = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--otomatik", "-"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    s.stdin.write(json.dumps(a))
+    s.stdin.close()
+    hata = ""
+    for satir in s.stdout:
+        p = satir.rstrip("\n").split(" ", 2)
+        if p[0] == "ILERLEME" and len(p) == 3:
+            y = int(p[1])
+            h, w = scr.getmaxyx()
+            gen = max(10, min(60, w - 10))
+            dolu = gen * y // 100
+            pen = e.kutu("Kuruluyor", [p[2][:gen], "", "█" * dolu + "░" * (gen - dolu) + f" %{y}"])
+            pen.refresh()
+        elif p[0] == "HATA":
+            hata = satir[5:].strip()
+    s.wait()
+    return hata or ("" if s.returncode == 0 else "Kurucu beklenmedik biçimde durdu.")
+
+
+def main():
+    arg = sys.argv[1:]
+    if arg[:1] == ["--diskler"]:
+        print(json.dumps(diskler(), ensure_ascii=False))
+        return 0
+    if arg[:1] == ["--otomatik"] and len(arg) == 2:
+        try:
+            a = json.load(sys.stdin if arg[1] == "-" else open(arg[1], encoding="utf-8"))
+            a.setdefault("profil", "sunucu")
+            if os.geteuid() != 0:
+                raise RuntimeError("Kurucu kök yetkisiyle çalışmalı.")
+            dogrula(a)
+            kur(a)
+            return 0
+        except (RuntimeError, OSError, ValueError, KeyError) as h:
+            print(f"HATA {h}", flush=True)
+            temizle()
+            return 1
+    if os.geteuid() != 0:
+        print("angora-sunucu-kur kök yetkisiyle çalışmalı.", file=sys.stderr)
+        return 1
+    import curses
+    dcui_yukle().yerel_ayar()
+    os.environ.setdefault("ESCDELAY", "50")
+    curses.wrapper(ekran)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.local>
+Date: Sun, 15 Nov 2026 08:41:56 +0000
+Subject: [PATCH 2/3] =?UTF-8?q?ANGORA:=20tabanda=20kaybolan=20Lenovo/Andro?=
+ =?UTF-8?q?id=20ortak=20de=C4=9Fi=C5=9Fikliklerini=20geri=20ekle?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Dawnace01 4.9.302 güncellemesinde upstream sürümüyle ezilen ve 4.9.302'ye
+temiz uygulanan satıcı değişiklikleri:
+- usb/core/config.c: bNumConfigurations/bNumInterfaces sınır denetimi
+- compiler-clang.h: __nocfi/__norecordmcount (LTO), KASAN ABI 5,
+  __SANITIZE_ADDRESS__ öykünmesi (upstream'de olan __no_sanitize_address
+  tekrar tanımlanmadı)
+- linux/cpu.h: idle_notifier_* bildirimleri (cpufreq_interactive)
+- ipv6/ip6_tunnel.c: flowi6_uid (Android UID tabanlı yönlendirme)
+---
+ drivers/usb/core/config.c      |  9 ++++++---
+ include/linux/compiler-clang.h | 17 +++++++++++++++++
+ include/linux/cpu.h            |  7 +++++++
+ net/ipv6/ip6_tunnel.c          |  4 ++++
+ 4 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/core/config.c b/drivers/usb/core/config.c
+index fc55f7e31c..51b8caf36a 100644
+--- a/drivers/usb/core/config.c
++++ b/drivers/usb/core/config.c
+@@ -829,18 +829,21 @@ void usb_destroy_configuration(struct usb_device *dev)
+ 		return;
+ 
+ 	if (dev->rawdescriptors) {
+-		for (i = 0; i < dev->descriptor.bNumConfigurations; i++)
++		for (i = 0; i < dev->descriptor.bNumConfigurations &&
++				i < USB_MAXCONFIG; i++)
+ 			kfree(dev->rawdescriptors[i]);
+ 
+ 		kfree(dev->rawdescriptors);
+ 		dev->rawdescriptors = NULL;
+ 	}
+ 
+-	for (c = 0; c < dev->descriptor.bNumConfigurations; c++) {
++	for (c = 0; c < dev->descriptor.bNumConfigurations &&
++			c < USB_MAXCONFIG; c++) {
+ 		struct usb_host_config *cf = &dev->config[c];
+ 
+ 		kfree(cf->string);
+-		for (i = 0; i < cf->desc.bNumInterfaces; i++) {
++		for (i = 0; i < cf->desc.bNumInterfaces &&
++				i < USB_MAXINTERFACES; i++) {
+ 			if (cf->intf_cache[i])
+ 				kref_put(&cf->intf_cache[i]->ref,
+ 					  usb_release_interface_cache);
+diff --git a/include/linux/compiler-clang.h b/include/linux/compiler-clang.h
+index 697988be62..895dbe5889 100644
+--- a/include/linux/compiler-clang.h
++++ b/include/linux/compiler-clang.h
+@@ -19,6 +19,23 @@
+ #undef __no_sanitize_address
+ #define __no_sanitize_address __attribute__((no_sanitize("address")))
+ 
++#ifdef CONFIG_LTO_CLANG
++#ifdef CONFIG_FTRACE_MCOUNT_RECORD
++#define __norecordmcount \
++	__attribute__((__section__(".text..ftrace")))
++#endif
++
++#define __nocfi		__attribute__((no_sanitize("cfi")))
++#endif
++
++/* all clang versions usable with the kernel support KASAN ABI version 5 */
++#define KASAN_ABI_VERSION 5
++
++/* emulate gcc's __SANITIZE_ADDRESS__ flag */
++#if __has_feature(address_sanitizer)
++#define __SANITIZE_ADDRESS__
++#endif
++
+ /* Clang doesn't have a way to turn it off per-function, yet. */
+ #ifdef __noretpoline
+ #undef __noretpoline
+diff --git a/include/linux/cpu.h b/include/linux/cpu.h
+index e19bbc38a7..cf9ebc5d50 100644
+--- a/include/linux/cpu.h
++++ b/include/linux/cpu.h
+@@ -290,4 +290,11 @@ static inline int cpuhp_smt_disable(enum cpuhp_smt_control ctrlval) { return 0;
+ extern bool cpu_mitigations_off(void);
+ extern bool cpu_mitigations_auto_nosmt(void);
+ 
++#define IDLE_START 1
++#define IDLE_END 2
++
++void idle_notifier_register(struct notifier_block *n);
++void idle_notifier_unregister(struct notifier_block *n);
++void idle_notifier_call_chain(unsigned long val);
++
+ #endif /* _LINUX_CPU_H_ */
+diff --git a/net/ipv6/ip6_tunnel.c b/net/ipv6/ip6_tunnel.c
+index 322171a344..5dccecdcf1 100644
+--- a/net/ipv6/ip6_tunnel.c
++++ b/net/ipv6/ip6_tunnel.c
+@@ -1284,6 +1284,8 @@ ip4ip6_tnl_xmit(struct sk_buff *skb, struct net_device *dev)
+ 
+ 	dsfield = INET_ECN_encapsulate(dsfield, ipv4_get_dsfield(iph));
+ 
++	fl6.flowi6_uid = sock_net_uid(dev_net(dev), NULL);
++
+ 	if (iptunnel_handle_offloads(skb, SKB_GSO_IPXIP6))
+ 		return -1;
+ 
+@@ -1371,6 +1373,8 @@ ip6ip6_tnl_xmit(struct sk_buff *skb, struct net_device *dev)
+ 
+ 	dsfield = INET_ECN_encapsulate(dsfield, ipv6_get_dsfield(ipv6h));
+ 
++	fl6.flowi6_uid = sock_net_uid(dev_net(dev), NULL);
++
+ 	if (iptunnel_handle_offloads(skb, SKB_GSO_IPXIP6))
+ 		return -1;
+ 

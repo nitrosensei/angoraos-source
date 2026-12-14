@@ -1,0 +1,14 @@
+# AngoraOS Hypervisor paket seti: angora-hipervizor üst paketinin bağımlılıkları (Server setinin üstüne).
+# KVM/QEMU + libvirt + Cockpit Makineler. Çekirdek tarafı Mark'de hazır (KVM, vhost-net, VFIO, köprü, dm-thin).
+qemu-system-x86
+qemu-utils
+ovmf                    # UEFI sanal makineler (Secure Boot'lu Windows 11 dahil)
+swtpm                   # sanal TPM (Windows 11)
+swtpm-tools
+libvirt-daemon-system
+libvirt-clients
+libvirt-dbus            # Cockpit Makineler bununla konuşur
+virtinst
+dnsmasq-base            # libvirt NAT ağı
+nftables
+cockpit-machines

@@ -1,0 +1,13 @@
+{
+  "id": "hava-kalitesi",
+  "ad": "Hava Kalitesi",
+  "aciklama": "Avrupa Hava Kalitesi İndeksi ve PM2.5, PM10, ozon, azot dioksit. Veri: Open-Meteo / CAMS.",
+  "kategori": "Hava",
+  "simge": "F0D43",
+  "renk": "#30D158",
+  "sira": 24,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Konum" }
+  ]
+}

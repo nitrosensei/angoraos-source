@@ -1,0 +1,15 @@
+# MediaTek Wi-Fi yongasını açar: Android'de bu işi satıcının init betiği yapar, bizde Android kabı yalnız
+# donanım hizmetlerini çalıştırdığı için /dev/wmtWifi'ye "1" yazmak gerekir (Ubuntu Touch 24.04 portundaki
+# mtk-wifi-enable.service ile aynı yöntem). Aygıt düğümü en çok 60 sn beklenir.
+[Unit]
+Description=AngoraOS: MediaTek Wi-Fi yongasını aç
+After=lxc@android.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in $(seq 1 60); do [ -c /dev/wmtWifi ] && break; sleep 1; done; echo 1 > /dev/wmtWifi'
+
+[Install]
+WantedBy=multi-user.target

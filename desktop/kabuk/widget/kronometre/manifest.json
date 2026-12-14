@@ -1,0 +1,11 @@
+{
+  "id": "kronometre",
+  "ad": "Kronometre",
+  "aciklama": "Başlat, durdur, tur al. Panel kapansa da saymaya devam eder.",
+  "kategori": "Verimlilik",
+  "simge": "F13AB",
+  "renk": "#30D158",
+  "sira": 230,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

@@ -1,0 +1,60 @@
+#!/bin/sh
+# AngoraOS internetten kurtarma: ağ, indirme ve doğrulama araçları, Wi-Fi sürücüleri, sertifikalar ve imza anahtarı.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+
+for a in curl openssl wpa_supplicant wpa_passphrase iw grub-editenv blkid ip \
+	btrfs e2fsck fsck.fat smartctl cryptsetup od du dd df cmp mountpoint setsid; do
+	y=$(command -v "$a" 2>/dev/null) || continue
+	copy_exec "$y" /bin
+done
+
+# Bağlantı güvenliği (HTTPS sertifikaları) ve dosya imzası
+mkdir -p "$DESTDIR/etc/ssl/certs"
+cp /etc/ssl/certs/ca-certificates.crt "$DESTDIR/etc/ssl/certs/" 2>/dev/null || true
+cp /usr/share/angora/kurtarma/kurtarma-genel.pem "$DESTDIR/etc/angora-kurtarma.pem"
+: > "$DESTDIR/etc/angora-openssl.cnf"
+# Sunucu adresi (deneme için /etc/angora/kurtarma-adres ile değiştirilebilir)
+if [ -s /etc/angora/kurtarma-adres ]; then
+	head -1 /etc/angora/kurtarma-adres > "$DESTDIR/etc/angora-kurtarma-adres"
+else
+	echo "https://angora.org.tr/kurtarma/v1" > "$DESTDIR/etc/angora-kurtarma-adres"
+fi
+# Yedek sunucular (angora-kurtarma-hazirla, angora.org.tr/indir/aynalar.json'dan yazar)
+[ -s /etc/angora/kurtarma-aynalar ] && cp /etc/angora/kurtarma-aynalar "$DESTDIR/etc/angora-kurtarma-aynalar"
+# Görsel açılış (macOS İnternet Kurtarma gibi dönen küre): Plymouth kancası çalıştıysa kurtarma teması varsayılan olur.
+# Yoksa ya da ekran açılamazsa betik yazı ekranında sürer.
+T=/usr/share/plymouth/themes/angora-kurtarma
+if [ -d "$DESTDIR/usr/share/plymouth/themes" ] && [ -f "$T/angora-kurtarma.script" ]; then
+	mkdir -p "$DESTDIR$T" "$DESTDIR/etc/plymouth"
+	cp -a "$T"/. "$DESTDIR$T/"
+	printf "[Daemon]
+Theme=angora-kurtarma
+ShowDelay=0
+" > "$DESTDIR/etc/plymouth/plymouthd.conf"
+	ln -sf "$T/angora-kurtarma.plymouth" "$DESTDIR/usr/share/plymouth/themes/default.plymouth"
+	manual_add_modules simpledrm 2>/dev/null || true
+fi
+# Ekran dili: sistemin dili
+grep -s '^LANG=' /etc/default/locale > "$DESTDIR/etc/angora-dil" || echo "LANG=tr_TR.UTF-8" > "$DESTDIR/etc/angora-dil"
+
+# Dosya sistemleri (indirilen kurulum görüntüsünü saklamak için) ve Wi-Fi şifrelemesi
+for m in btrfs ext4 vfat exfat ntfs3 nls_utf8 nls_cp437 nls_iso8859-1 nls_iso8859-9 \
+	cfg80211 mac80211 ccm gcm ctr cmac aes_generic libarc4 michael_mic rfkill \
+	dm_crypt dm_mod xts aesni_intel sha256_generic isofs usb_storage uas sd_mod nvme ahci; do
+	manual_add_modules "$m" 2>/dev/null || true
+done
+
+# Bu bilgisayardaki ağ kartlarının sürücüleri (Wi-Fi dahil, yazılımlarıyla birlikte)
+for f in /sys/bus/pci/devices/*/modalias /sys/bus/usb/devices/*:*/modalias /sys/bus/sdio/devices/*/modalias; do
+	[ -r "$f" ] || continue
+	case "$f" in
+	/sys/bus/pci/*) case "$(cat "${f%/modalias}/class" 2>/dev/null)" in 0x02*) ;; *) continue ;; esac ;;
+	esac
+	for m in $(modprobe -S "$version" -R "$(cat "$f")" 2>/dev/null); do
+		manual_add_modules "$m" 2>/dev/null || true
+	done
+done
+exit 0

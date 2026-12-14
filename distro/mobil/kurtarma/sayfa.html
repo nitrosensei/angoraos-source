@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Angora Kurtarma</title>
+<style>
+:root { --zemin:#000; --yuzey:#1c1c1e; --yuzey2:#2c2c2e; --metin:#f5f5f7; --metin2:#a1a1a6; --metin3:#6e6e73;
+        --vurgu:#0a84ff; --yesil:#30d158; --kirmizi:#ff453a; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--zemin); color: var(--metin); font: 16px/1.5 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 40px 16px 64px; }
+header { display: flex; align-items: center; gap: 16px; margin-bottom: 28px; }
+header h1 { font-size: 26px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--metin2); }
+.kart { background: var(--yuzey); border-radius: 18px; padding: 22px 24px; margin-bottom: 16px; }
+.kart h2 { font-size: 18px; margin: 0 0 6px; font-weight: 600; }
+.kart p { margin: 0 0 14px; color: var(--metin2); }
+.satirlar { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; color: var(--metin2); }
+.satirlar b { color: var(--metin); font-weight: 500; }
+button, .dugme { appearance: none; border: 0; border-radius: 999px; padding: 10px 20px; font: inherit; font-weight: 600;
+         background: var(--yuzey2); color: var(--metin); cursor: pointer; text-decoration: none; display: inline-block; }
+button.birincil, .dugme.birincil { background: var(--vurgu); color: #fff; }
+button:disabled { opacity: .45; cursor: default; }
+input[type=file] { display: none; }
+.cubuk { height: 6px; background: var(--yuzey2); border-radius: 3px; overflow: hidden; margin: 14px 0 6px; display: none; }
+.cubuk div { height: 100%; width: 0; background: var(--metin); transition: width .2s; }
+.not { font-size: 14px; color: var(--metin3); min-height: 1.5em; }
+.not.iyi { color: var(--yesil); } .not.kotu { color: var(--kirmizi); }
+ul.liste { list-style: none; margin: 10px 0 0; padding: 0; }
+ul.liste li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid #2a2a2c; }
+ul.liste li span { color: var(--metin3); white-space: nowrap; }
+ul.liste a { color: var(--vurgu); text-decoration: none; }
+.dugmeler { display: flex; gap: 10px; flex-wrap: wrap; }
+code { color: var(--metin2); }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <img src="data:image/png;base64,@@LOGO@@" width="40" alt="">
+  <div><h1>Angora Kurtarma</h1><p id="aygit">Tabletle bağlantı kuruluyor…</p></div>
+</header>
+
+<section class="kart">
+  <h2>Durum</h2>
+  <div class="satirlar">
+    <span>Pil</span><b id="pil">—</b>
+    <span>Yüklü AngoraOS</span><b id="sistem">—</b>
+    <span>Tablette boş yer</span><b id="bos">—</b>
+  </div>
+</section>
+
+<section class="kart">
+  <h2>Güncelleme gönder</h2>
+  <p>AngoraOS güncelleme dosyasını (<code>.angora</code>) seçin. Dosya tablete aktarılır; kurulumu tabletteki
+     <b>Güncelleme Yükle</b> ekranından onaylarsınız. İmzası tutmayan dosya kurulmaz.</p>
+  <label class="dugme birincil" for="guncelleme">Dosya Seç…</label>
+  <input type="file" id="guncelleme" accept=".angora">
+  <div class="cubuk" id="g-cubuk"><div></div></div>
+  <div class="not" id="g-not"></div>
+  <ul class="liste" id="g-liste"></ul>
+</section>
+
+<section class="kart">
+  <h2>Yedek</h2>
+  <p>Kişisel dosyalarınızı ve ayarlarınızı (Wi-Fi ağları, Bluetooth eşleşmeleri dahil) bilgisayara indirin ya da
+     bilgisayardaki bir yedeği tablete gönderin. Geri yüklemeyi tabletteki <b>Yedekle ve Geri Yükle</b> ekranından yaparsınız.</p>
+  <div class="dugmeler">
+    <a class="dugme birincil" href="/yedek-al" id="yedek-al">Yedeği İndir</a>
+    <label class="dugme" for="yedek">Yedek Gönder…</label>
+  </div>
+  <input type="file" id="yedek" accept=".gz,.tar.gz">
+  <div class="cubuk" id="y-cubuk"><div></div></div>
+  <div class="not" id="y-not"></div>
+  <ul class="liste" id="y-liste"></ul>
+</section>
+
+<section class="kart">
+  <h2>Günlükler</h2>
+  <p>Bir sorunu incelemek için tabletin kayıtlarını indirin.</p>
+  <ul class="liste" id="gunlukler"></ul>
+</section>
+</main>
+<script>
+const $ = (i) => document.getElementById(i);
+function boyut(b) {
+  const u = ["bayt", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (b >= 1000 && i < 4) { b /= 1000; i++; }
+  return (i ? b.toFixed(1).replace(".", ",") : b) + " " + u[i];
+}
+function liste(ul, ogeler, bag) {
+  ul.innerHTML = "";
+  for (const o of ogeler) {
+    const li = document.createElement("li");
+    const ad = document.createElement(bag ? "a" : "span");
+    ad.textContent = o.ad; if (bag) ad.href = bag(o); else ad.style.color = "var(--metin)";
+    const s = document.createElement("span"); s.textContent = [o.tarih, o.boyut != null ? boyut(o.boyut) : ""].filter(Boolean).join(" · ");
+    li.append(ad, s); ul.append(li);
+  }
+}
+async function durum() {
+  try {
+    const d = await (await fetch("/durum.json", {cache: "no-store"})).json();
+    $("aygit").textContent = d.aygit_ad + " · Kurtarma " + d.kurtarma_surum;
+    $("pil").textContent = d.pil >= 0 ? "%" + d.pil + (d.sarj ? " · şarj oluyor" : "") : "okunamadı";
+    $("sistem").textContent = d.sistem_surum ? "AngoraOS Mobile " + d.sistem_surum : "bulunamadı";
+    $("bos").textContent = boyut(d.bos);
+    liste($("g-liste"), d.guncellemeler);
+    liste($("y-liste"), d.yedekler, (o) => "/indir/" + encodeURIComponent(o.ad));
+    liste($("gunlukler"), d.gunlukler, (o) => "/gunluk/" + encodeURIComponent(o.kimlik));
+  } catch (e) { $("aygit").textContent = "Tabletle bağlantı yok. Kablo takılı ve tablette Angora Kurtarma açık mı?"; }
+}
+function gonder(girdi, tur, cubuk, not) {
+  const f = girdi.files[0]; if (!f) return;
+  const ad = f.name.replace(/[^A-Za-z0-9._-]/g, "-");
+  const x = new XMLHttpRequest();
+  x.open("PUT", "/yukle?tur=" + tur + "&ad=" + encodeURIComponent(ad));
+  $(cubuk).style.display = "block"; $(not).className = "not"; $(not).textContent = "Gönderiliyor…";
+  x.upload.onprogress = (e) => { if (e.lengthComputable) {
+    $(cubuk).firstElementChild.style.width = (e.loaded * 100 / e.total) + "%";
+    $(not).textContent = "Gönderiliyor… " + boyut(e.loaded) + " / " + boyut(e.total); } };
+  x.onload = () => {
+    let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status == 200) { $(not).className = "not iyi";
+      $(not).textContent = tur == "guncelleme" ? "Gönderildi. Şimdi tablette Güncelleme Yükle'ye dokunun." : "Gönderildi. Tablette Yedekle ve Geri Yükle'den geri yükleyebilirsiniz."; }
+    else { $(not).className = "not kotu"; $(not).textContent = j.hata || "Gönderilemedi."; }
+    $(cubuk).style.display = "none"; girdi.value = ""; durum();
+  };
+  x.onerror = () => { $(not).className = "not kotu"; $(not).textContent = "Bağlantı koptu; dosya gönderilemedi."; $(cubuk).style.display = "none"; };
+  x.send(f);
+}
+$("guncelleme").onchange = () => gonder($("guncelleme"), "guncelleme", "g-cubuk", "g-not");
+$("yedek").onchange = () => gonder($("yedek"), "yedek", "y-cubuk", "y-not");
+durum(); setInterval(durum, 5000);
+</script>
+</body>
+</html>

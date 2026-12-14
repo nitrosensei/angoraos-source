@@ -1,0 +1,31 @@
+{
+  "id": "notlar",
+  "ad": "Notlar",
+  "aciklama": "Hızlı not; widget'ın üstüne yazın, kendiliğinden kaydedilir.",
+  "kategori": "Verimlilik",
+  "simge": "F11D7",
+  "renk": "#FFB800",
+  "sira": 200,
+  "boyutlar": [
+    "k",
+    "o",
+    "b"
+  ],
+  "ayarlar": [
+    {
+      "ad": "renk",
+      "tur": "renk",
+      "baslik": "Başlık rengi",
+      "varsayilan": "#FFB800",
+      "secenekler": [
+        "#FFB800",
+        "#FF9F0A",
+        "#FF453A",
+        "#30D158",
+        "#0A84FF",
+        "#BF5AF2",
+        "#8E8E93"
+      ]
+    }
+  ]
+}

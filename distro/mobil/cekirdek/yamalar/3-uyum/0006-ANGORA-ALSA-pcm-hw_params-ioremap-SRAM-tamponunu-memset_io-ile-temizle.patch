@@ -1,0 +1,38 @@
+From: AngoraOS <angora@angora.org.tr>
+Subject: [PATCH] ANGORA: ALSA: pcm: hw_params'ta ioremap edilmiş tamponu memset_io ile temizle
+
+4.9.y kararlı dalına gelen "clear the buffer for avoiding possible kernel info
+leaks" değişikliği hw_params'ta runtime->dma_area'yı memset ile sıfırlar.
+MediaTek AFE sürücüsü (sound/soc/mediatek/common_int, AllocateAudioSram)
+dma_area olarak ioremap edilmiş ses SRAM'ini verir; bu aygıt belleğidir.
+arm64 __memset büyük bloklarda "dc zva" kullanır ve aygıt belleğinde hizalama
+hatası (ESR 0x96000061) verir. Lenovo TB-X606F'de ilk ses çalınınca çekirdek
+düşüyor, bekçi köpeği cihazı yeniden başlatıyordu (stok çekirdek bu değişiklikten
+önceki 4.9 sürümünde olduğu için etkilenmez).
+
+vmalloc alanındaki (ioremap dahil) tamponlar memset_io ile, diğerleri eskisi
+gibi memset ile temizlenir.
+
+--- a/sound/core/pcm_native.c
++++ b/sound/core/pcm_native.c
+@@ -588,8 +588,18 @@
+ 		runtime->boundary *= 2;
+ 
+ 	/* clear the buffer for avoiding possible kernel info leaks */
+-	if (runtime->dma_area && !substream->ops->copy)
+-		memset(runtime->dma_area, 0, runtime->dma_bytes);
++	if (runtime->dma_area && !substream->ops->copy) {
++		/*
++		 * ANGORA: MediaTek AFE ses SRAM'i ioremap edilmiş aygıt belleğidir;
++		 * arm64 memset'in "dc zva" komutu orada hizalama hatası verir.
++		 * vmalloc alanındaki (ioremap dahil) tamponlar memset_io ile temizlenir.
++		 */
++		if (is_vmalloc_addr(runtime->dma_area))
++			memset_io((void __iomem *)runtime->dma_area, 0,
++				  runtime->dma_bytes);
++		else
++			memset(runtime->dma_area, 0, runtime->dma_bytes);
++	}
+ 
+ 	snd_pcm_timer_resolution_change(substream);
+ 	snd_pcm_set_state(substream, SNDRV_PCM_STATE_SETUP);

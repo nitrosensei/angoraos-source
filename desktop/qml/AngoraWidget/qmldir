@@ -1,0 +1,12 @@
+module AngoraWidget
+WidgetKutu 1.0 WidgetKutu.qml
+WYazi 1.0 WYazi.qml
+WBaslik 1.0 WBaslik.qml
+WSimge 1.0 WSimge.qml
+HavaSimge 1.0 HavaSimge.qml
+Halka 1.0 Halka.qml
+Cizgi 1.0 Cizgi.qml
+WDugme 1.0 WDugme.qml
+Foto 1.0 Foto.qml
+AnalogSaat 1.0 AnalogSaat.qml
+Bos 1.0 Bos.qml

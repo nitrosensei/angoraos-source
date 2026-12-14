@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""AngoraOS bildirim servisi (org.freedesktop.Notifications, spesifikasyon 1.2).
+
+Firefox, Disk İzlencesi, notify-send ve diğer tüm uygulamaların bildirimlerini alır ve
+Angora Kabuk'a (org.angoraos.Kabuk) iletir. Kabuk kartı gösterir; düğmeye tıklama ya da
+kapanma bilgisi kabuktan org.angoraos.Bildirim arayüzüyle buraya döner ve uygulamaya
+ActionInvoked / NotificationClosed sinyaliyle bildirilir.
+D-Bus etkinleştirmesiyle ilk bildirimde kendiliğinden başlar."""
+import html
+import json
+import os
+import re
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+AD = "org.freedesktop.Notifications"
+YOL = "/org/freedesktop/Notifications"
+KABUK = ("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk")
+GECICI = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "angora-bildirim")
+
+# Kapanma nedenleri (spesifikasyon)
+SURE_DOLDU, KULLANICI, KAPATILDI = 1, 2, 3
+
+
+def duz_metin(govde):
+    """Gövdedeki basit HTML'i (<b>, <a href>, <br>) düz metne çevirir."""
+    govde = re.sub(r"<br\s*/?>", "\n", govde or "", flags=re.I)
+    govde = re.sub(r"<[^>]+>", "", govde)
+    return html.unescape(govde).strip()
+
+
+def resim_kaydet(nid, veri):
+    """hints["image-data"] (iiibiiay) → PNG dosyası; GdkPixbuf yoksa boş döner."""
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        en, boy, satir, alfa, bit, _kanal, piksel = veri
+        pb = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(piksel)), GdkPixbuf.Colorspace.RGB,
+                                             bool(alfa), int(bit), int(en), int(boy), int(satir))
+        os.makedirs(GECICI, exist_ok=True)
+        yol = os.path.join(GECICI, f"{nid}.png")
+        pb.savev(yol, "png", [], [])
+        return yol
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+class Bildirimler(dbus.service.Object):
+    def __init__(self, bag):
+        super().__init__(bag, YOL)
+        self.bag = bag
+        self.sayac = 0
+        self.acik = set()
+
+    def _kabuk(self, yontem, *arg):
+        try:
+            nesne = self.bag.get_object(KABUK[0], KABUK[1], introspect=False)
+            getattr(nesne, yontem)(*[dbus.String(a) for a in arg], dbus_interface=KABUK[2],
+                                   reply_handler=lambda *a: None, error_handler=lambda e: None)
+        except dbus.DBusException:
+            pass
+
+    # ── Spesifikasyon ──
+    @dbus.service.method(AD, in_signature="", out_signature="as")
+    def GetCapabilities(self):
+        # inline-reply: KDE uzantısı (Telegram, NeoChat…): kartta "Yanıtla" alanı açılır
+        return ["actions", "body", "icon-static", "persistence", "inline-reply"]
+
+    @dbus.service.method(AD, in_signature="", out_signature="ssss")
+    def GetServerInformation(self):
+        return ("Angora", "AngoraOS", "1.0", "1.2")
+
+    @dbus.service.method(AD, in_signature="susssasa{sv}i", out_signature="u")
+    def Notify(self, uygulama, yerine, simge, baslik, govde, eylemler, ipucu, sure):
+        if yerine and int(yerine) in self.acik:
+            nid = int(yerine)
+        else:
+            self.sayac += 1
+            nid = self.sayac
+        self.acik.add(nid)
+
+        # Simge: uygulama simgesi > resim yolu > resim verisi > .desktop adı
+        if not simge:
+            simge = str(ipucu.get("image-path", "") or ipucu.get("image_path", ""))
+        if not simge and ("image-data" in ipucu or "icon_data" in ipucu):
+            simge = resim_kaydet(nid, ipucu.get("image-data") or ipucu.get("icon_data"))
+        if not simge:
+            simge = str(ipucu.get("desktop-entry", ""))
+        if simge.startswith("file://"):
+            simge = simge[7:]
+
+        acil = int(ipucu.get("urgency", 1)) == 2
+        cift = [{"anahtar": str(eylemler[i]), "ad": str(eylemler[i + 1]) or ("Yanıtla" if eylemler[i] == "inline-reply" else "")}
+                for i in range(0, len(eylemler) - 1, 2)]
+        # Süre: -1 = sunucu karar verir (kabuk 5.5 sn), 0 = kalıcı; acil bildirimler kalıcı
+        sure = 0 if acil or ipucu.get("resident") else int(sure)
+        # Ses istemeyen bildirim (ör. zil kendi sesini çalan gelen arama): kabuğa eylem listesinde işaretle
+        if ipucu.get("suppress-sound") or str(ipucu.get("category", "")).startswith("x-kde.phone"):
+            cift.append({"anahtar": "__sessiz", "ad": ""})
+        self._kabuk("Bildirim", str(nid), str(uygulama), simge, duz_metin(baslik), duz_metin(govde),
+                    json.dumps(cift, ensure_ascii=False), str(sure))
+        return dbus.UInt32(nid)
+
+    @dbus.service.method(AD, in_signature="u", out_signature="")
+    def CloseNotification(self, nid):
+        nid = int(nid)
+        if nid in self.acik:
+            self._kabuk("BildirimKapat", str(nid))
+            self._kapandi(nid, KAPATILDI)
+
+    @dbus.service.signal(AD, signature="uu")
+    def NotificationClosed(self, nid, neden):
+        pass
+
+    @dbus.service.signal(AD, signature="us")
+    def ActionInvoked(self, nid, anahtar):
+        pass
+
+    @dbus.service.signal(AD, signature="us")
+    def NotificationReplied(self, nid, metin):
+        pass
+
+    @dbus.service.signal(AD, signature="us")
+    def ActivationToken(self, nid, belirtec):
+        pass
+
+    def _kapandi(self, nid, neden):
+        self.acik.discard(nid)
+        try:
+            os.remove(os.path.join(GECICI, f"{nid}.png"))
+        except OSError:
+            pass
+        self.NotificationClosed(dbus.UInt32(nid), dbus.UInt32(neden))
+
+    # ── Kabuktan dönüş ──
+    @dbus.service.method("org.angoraos.Bildirim", in_signature="ss", out_signature="")
+    def Eylem(self, nid, anahtar):
+        if nid.isdigit() and int(nid) in self.acik:
+            self.ActionInvoked(dbus.UInt32(int(nid)), anahtar)
+
+    @dbus.service.method("org.angoraos.Bildirim", in_signature="ss", out_signature="")
+    def Yanit(self, nid, metin):
+        if nid.isdigit() and int(nid) in self.acik and metin:
+            self.NotificationReplied(dbus.UInt32(int(nid)), metin)
+
+    @dbus.service.method("org.angoraos.Bildirim", in_signature="ss", out_signature="")
+    def Kapandi(self, nid, neden):
+        if nid.isdigit() and int(nid) in self.acik:
+            self._kapandi(int(nid), int(neden) if neden.isdigit() else KULLANICI)
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    bag = dbus.SessionBus()
+    istek = bag.request_name(AD, dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+    if istek not in (dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER, dbus.bus.REQUEST_NAME_REPLY_ALREADY_OWNER):
+        print("angora-bildirim: başka bir bildirim servisi çalışıyor")
+        return 1
+    _servis = Bildirimler(bag)  # noqa: F841
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

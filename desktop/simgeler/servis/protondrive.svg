@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Proton Drive: mor degrade zemin üstünde klasör -->
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#A995FF"/><stop offset="1" stop-color="#6D4AFF"/></linearGradient></defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#g)"/>
+  <path d="M15 22a4 4 0 0 1 4-4h8l4 4h14a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H19a4 4 0 0 1-4-4z" fill="#fff"/>
+  <path d="M15 28h34v14a4 4 0 0 1-4 4H19a4 4 0 0 1-4-4z" fill="#E8E3FF"/>
+</svg>

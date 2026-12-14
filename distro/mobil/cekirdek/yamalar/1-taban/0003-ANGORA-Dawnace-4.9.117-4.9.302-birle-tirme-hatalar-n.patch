@@ -1,0 +1,1688 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.local>
+Date: Sun, 15 Nov 2026 09:10:12 +0000
+Subject: [PATCH 3/3] =?UTF-8?q?ANGORA:=20Dawnace=204.9.117=E2=86=924.9.302?=
+ =?UTF-8?q?=20birle=C5=9Ftirme=20hatalar=C4=B1n=C4=B1=20d=C3=BCzelt?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Dawnace01 tabanı (c9ee1431fb9d) Lenovo 4.9.117 kaynağına 4.9.118…4.9.302
+kararlı yamalarını uygularken çakışan dosyalarda çoğunlukla upstream
+tarafını alıp satıcı (Lenovo/MTK/Android ortak) kodunu düşürmüş, bazı
+dosyalarda çakışma işaretleri bırakmış (ion, squashfs, f2fs, usbstring,
+efi) ve birkaç yerde upstream düzeltmesini geri almıştı (fib_frontend).
+
+Yöntem: her dosya için git merge-file (Lenovo 4.9.117, vanilla
+v4.9.117, vanilla v4.9.302) ile yeniden 3 yollu birleştirme; temiz
+bölümler aynen, her çakışma parçası tek tek incelenip hem satıcı
+işlevi hem 4.9.302 düzeltmesi korunacak biçimde çözüldü. Derlenmeyen
+(F2FS, EFI, UFS, MTD NAND, arm32 vb.) dosyalara dokunulmadı.
+
+Parça parça kararlar (dosya #parça: karar — neden):
+Makefile #1: saticinin -Oz (clang) secimi korundu; upstream yapisi (-Os/-O2, maybe-uninitialized genel kapatma, PROFILE_ALL_BRANCHES kolu yok) alindi.
+Makefile #2: upstream (bos); unused-const-variable zaten genel olarak kapatiliyor, unknown-warning-option saticinin sonraki cc-disable-warning satiriyla kapali.
+Makefile #3: upstream "endif" (uyari kapatmalari tum derleyicilere); -no-integrated-as upstream CLANG_FLAGS blogunda CFLAGS+AFLAGS icin var. Saticinin CLANG_TRIPLE/--target/--gcc-toolchain blogu ve duplicate-decl-specifier/address-of-packed-member satirlari temiz bolgede korunuyor.
+Makefile #4: satici (*.ll + *.symversions temizligi; upstream *.ll iceriyor).
+arch/arm64/Kconfig #1: saticinin ARM64_ERRATUM_855873 girdisi korundu; saticinin yanlislikla sildigi ARM64_ERRATUM_1024718 girdisi (proc.S hala kullaniyor) upstream 4.9.302 metniyle geri eklendi.
+arch/arm64/include/asm/futex.h #1-3: upstream 4.9.302 surumu (FUTEX_MAX_LOOPS/-EAGAIN canli kilit duzeltmesi) temel alindi, saticinin (Android ortak) ALTERNATIVE PAN yerine uaccess_enable()/uaccess_disable() kullanimi aynen uygulandi (dosya u2 uzerinden yeniden uretildi).
+arch/arm64/kernel/traps.c #1: MTK aee (aee_save_excp_regs, cpu_excp, die_owner) korundu + upstream flags degiskeni.
+arch/arm64/kernel/traps.c #2: MTK trylock/die_owner mantigi korundu, upstream irqsave/irqrestore kilidine uyarlandi (raw_spin_trylock_irqsave; ayni CPU yeniden girisinde local_irq_save(flags)); kilit upstream gibi panik denetimlerinden sonra birakiliyor (temiz bolge).
+arch/arm64/kernel/vdso.c #1: satici (pfn = sym_to_pfn(&vdso_start) zaten hesaplaniyor; upstream duzeltmesiyle esdeger).
+arch/arm64/mm/fault.c #1: MTK hook_fault_code() korundu + upstream addr_if_watchpoint parametre adi (govde temiz bolgede bunu kullaniyor).
+arch/arm64/mm/init.c #1: upstream (pfn tasma denetimi saticinin PFN_MASK denetimiyle esdeger).
+arch/arm64/mm/mmu.c #1: satici basliklari (slab, stop_machine, mm.h) korundu.
+arch/arm64/mm/mmu.c #2: upstream pud_populate(lm_alias(bm_pmd)) (saticinin __pa_symbol duzeltmesini kapsiyor).
+arch/arm64/mm/proc.S #1-2: upstream osdlr_el1 kaydi + saticinin tpidr_el1/sp_el0 kayitlari birlikte: 12 yuva (NR_CTX_REGS=12, h/ suspend.h ile uyumlu); cpu_do_resume (temiz bolge) ayni duzeni okuyor: x5=osdlr, x13=tpidr_el1, x14=sp_el0.
+include/asm-generic/vmlinux.lds.h #1: upstream .text.hot.*/.text.unlikely.*/.text.unknown.* duzeni + saticinin .text..ftrace ve TEXT_CFI_MAIN (Android CFI/LTO) satirlari.
+include/linux/arm-smccc.h #1-8: upstream (unsigned long + (u32)a0 / __aN gecici degiskenleri) + saticinin SMCCC_REG(n) yazmac adlari (arm64te asm("xN"); clang 6 asm("rN") tanimiyor).
+include/linux/thread_info.h #1: saticinin restart_block.h (struct restart_block oraya tasinmis) + upstream errno.h (set_restart_fn icin). Dawnace restart_block.h eklemesini dusurmustu -> derleme hatasi.
+include/linux/skbuff.h #1: upstream skb_rb_* yardimcilari; rb_to_skb zaten bir satir yukarida tanimli oldugu icin tekrari atildi.
+include/net/sock.h #1: saticinin (Android) sk_uid alani + upstream sk_peer_lock ikisi birden (Dawnace sk_uid alanini dusurmustu).
+kernel/bpf/hashtab.c #1: upstream BUILD_BUG_ON denetimleri + saticinin HTAB_CREATE_FLAG_MASK bayrak maskesi (BPF_F_RDONLY/WRONLY).
+kernel/cpu.c #1: upstream EXPORT_SYMBOL_GPL(cpu_mitigations_auto_nosmt) + saticinin idle_notifier_* zinciri (cpufreq_interactive icin).
+kernel/exit.c #1: saticinin schedtune_exit_task() cagrisi korundu; pi_lock bekleme/in_atomic blogu upstream futex yeniden yazimiyla kaldirilmis/yukari tasinmis (temiz bolgede var), upstream izlendi.
+kernel/printk/printk.c #1: upstream %lu bicimi + saticinin pr_notice duzeyi.
+kernel/sched/core.c #1: satici (cpu_isolated_mask ile allowed_mask/dest_cpu hesabi; dest_cpu zaten maskeden aliniyor, upstream cpumask_any_and duzeltmesinin amacini kapsiyor).
+kernel/sched/cputime.c #1: upstream irqtime_account_delta(CPUTIME_SOFTIRQ) (u64_stats kilidi artik onun icinde) + saticinin WALT irq zaman muhasebesi.
+kernel/softirq.c #1-3: satici (Android ortak cekirdek "softirq: Let ksoftirqd do its job" ozelligini bilerek geri almis; upstream SOFTIRQ_NOW_MASK iyilestirmesi bu ozellige ait, uygulanmadi).
+kernel/time/hrtimer.c #1: saticinin PINNED bitini koruyan |= atamasi + upstream WRITE_ONCE (hrtimer_is_queued kilitsiz okumasi).
+kernel/time/hrtimer.c #2: satici (goto out; PINNED korumali son durum atamasi) + out: etiketindeki atama WRITE_ONCE yapildi.
+kernel/trace/trace.c #1: upstream (tpid ile esleme + strlcpy zaten ustte; saticinin strlcpy degisikligini kapsiyor).
+block/blk-cgroup.c #1: birlesik: satici backing_dev_info isaretci (Android geri tasimasi) + upstream __GFP_NOWARN
+drivers/base/power/main.c #1: ikisi: Android askiya alma iptal nedeni kaydi korundu + upstream direct_complete=false
+drivers/md/dm.c #1: upstream: congested_data atamasi mq-disi dala tasindi
+drivers/md/dm.c #2: birlesik: upstream yerlesimi, satici isaretci (->) sozdizimi
+drivers/mmc/core/mmc.c #1: satici 40x (MTK ek zaman asimi) korundu; alt sinir upstream gibi asagida kosulsuz uygulaniyor (temiz birlesen kisim)
+drivers/scsi/scsi_pm.c #1: upstream: blk_set_runtime_active + request_queue->dev denetimi MTK yamasinin amacini zaten karsiliyor
+drivers/scsi/scsi_pm.c #2: upstream: ayni mantik #1 icine tasindi (->dev denetimiyle)
+drivers/scsi/sd.c #1: upstream: sd_validate_opt_xfer_size (saticidaki eski rw_max=bayt hatasi duzeltilmis)
+drivers/spi/spi-mt65xx.c #1: upstream: ayni NULL tx_buf duzeltmesinin upstream bicimi
+drivers/staging/android/ion/ion-ioctl.c #1: birlesik: upstream SHARE/MAP kullanim-sonrasi-serbest duzeltmesi (_nolock, client->lock) + MTK IONMSG/erken donus
+drivers/staging/android/ion/ion-ioctl.c #2: birlesik: MTK erken donus + upstream pass_to_user (user_ref_count; FREE yolu bunu gerektirir)
+drivers/staging/android/ion/ion.c #1: birlesik: MTK mmprofile/IONMSG + upstream __ion_share_dma_buf(lock_client)
+drivers/staging/android/ion/ion_priv.h #1: ikisi: g_ion_device (MTK) + ion_share_dma_buf_fd_nolock bildirimi
+drivers/staging/android/ion/ion_system_heap.c #1: birlesik: MTK her zaman g_ion_device ile esitleme + upstream page NULL denetimi
+drivers/thermal/thermal_core.c #1: upstream: cancel_delayed_work_sync (kayit silmede kullanim-sonrasi-serbest duzeltmesi); MTK set_polling satirini kapatmisti, esdeger degil ama guvenli
+drivers/tty/serial/8250/8250_mtk.c #1: upstream: pm_runtime_enable kayittan sonraya tasindi (temiz kisim), cift enable onlenir; saticinin kosulsuz resume davranisi korunur
+drivers/usb/gadget/composite.c #1: birlesik: MTK LM_MODE GFP_DMA korundu + upstream kzalloc (bilgi sizintisi duzeltmesi)
+drivers/usb/gadget/configfs.c #1: ikisi: Android UEVENT alanlari + upstream spinlock/unbind
+drivers/usb/gadget/configfs.c #2: satici: MAX_USB_STRING_LEN makrolari dosyada baska yerlerde de kullaniliyor (126 = USB_MAX_STRING_LEN)
+drivers/usb/gadget/configfs.c #3: satici makrosu (upstream ile ayni sinir)
+drivers/usb/gadget/configfs.c #4: satici: copy/kmalloc + strncpy(127); upstream ile ayni mantik (uzunluk once denetleniyor)
+drivers/usb/gadget/configfs.c #5: birlesik: UEVENT acikken android_setup/android_disconnect, kapaliyken upstream configfs_composite_* sarmalayicilari; suspend/resume upstream sarmalayici. Ayrica android_setup NULL cdev denetimi ve composite_setup/disconnect yerine configfs_composite_setup/disconnect (unbind yarisi korumasi) cagrilir
+drivers/usb/gadget/function/f_fs.c #1: birlesik: Android eps_lock/kompozisyon degisimi denetimi + upstream dequeue sonrasi wait_for_completion (yigindaki done icin kullanim-sonrasi-serbest duzeltmesi); ep degistiyse bekleme yok (istek usb_ep_disable ile zaten donmus olur) - EMIN DEGIL
+drivers/usb/gadget/usbstring.c #1: birlesik: Android seri numarasi ezme (UEVENT) korundu, 126 yerine USB_MAX_STRING_LEN
+drivers/usb/gadget/usbstring.c #2: birlesik: USB_MAX_STRING_LEN + satici #endif
+sound/core/rawmidi.c #1: upstream: kopyalama hatasinda err ile out etiketine (buffer_unref icin)
+sound/core/rawmidi.c #2: birlesik: Android realloc_mutex birakma + upstream donus degeri
+fs/crypto/fname.c #1: R (satıcı digested_name yapısı, yeni fscrypt; hash=0 durumunda sıfırlama korunur, upstream eski buf düzenine göre).
+fs/crypto/policy.c #1: R + upstream IS_DEADDIR→-ENOENT denetimi (satıcı empty_dir işaretçi denetimini zaten kaldırmış).
+fs/crypto/policy.c #2: R (satıcı yeni fscrypt: aynı politika→0, farklı→-EEXIST; upstream -EEXIST düzeltmesinin üst kümesi).
+fs/crypto/policy.c #3: R (satıcı Android uyumu: dizinlerde contents modu AES-256-XTS; yerel policy yapısı her iki tarafta aynı).
+fs/ext4/ext4.h #1: upstream s_writepages_rwsem adı (super/inode/migrate.c birleşimi bu adı kullanıyor), satıcı gibi key_prefix alanları yok (yeni fscrypt).
+fs/ext4/ext4.h #2: R (satıcı fscrypt_notsupp makrolarını kaldırmış; fscrypt_notsupp.h üzerinden gelir).
+fs/ext4/ialloc.c #1: U (upstream'in son biçimi, satıcının eski group==0 denetimini aşan düzeltme; used_inos bildirimi temiz kısımda).
+fs/ext4/ioctl.c #1: R+U (satıcı FIDTRIM güvenli silme denetimi + upstream NOLOAD/-EROFS denetimi).
+fs/ext4/ioctl.c #2: minlen ayarı kaldırıldı (upstream bunu ext4_trim_fs içine taşıdı, mballoc.c birleşiminde var) + satıcının flags parametresi korundu.
+fs/ext4/ioctl.c #3: R (satıcı: fscrypt_ioctl_get_policy; upstream da aynı, satıcı #else/-EOPNOTSUPP kapanışını içeriyor).
+fs/ext4/namei.c #1: U (upstream search_buf/buf_size ile sınır denetimi; fonksiyon imzası temiz kısımda bu adları kullanıyor).
+fs/ext4/xattr.c #1: R (iki taraf aynı: buffer_verified erken dönüşü).
+fs/ext4/xattr.c #2: R (iki taraf aynı imza, yalnızca girinti).
+fs/squashfs/squashfs.h #1: R (Android squashfs: file_direct.c squashfs_readpages_block, async okuma). Temiz kısımdan gelen squashfs_fill_page bildirimi korundu.
+fs/squashfs/file.c: tüm dosya satıcıdan (R) alınıp elle yeniden kuruldu; merge-file'in temiz kısmı "expected" parametresini yarım uyguluyordu (tutarsız). Taşınan upstream düzeltmeleri: calculate_skip u64 (büyük dosyada taşma), squashfs_fill_page (kopyalanan < beklenen ise SetPageError). #1/#2/#3: R (readpages yapısı). Upstream "expected uzunluk" düzeltmesi: fragment/sparse yollarında satıcı zaten i_size'dan hesaplıyor; blok yolu file_direct.c'de page actor ile ayrı (aşağıda).
+fs/squashfs/file_direct.c: tamamen R (Android readpages_block + page actor yeniden yazımı; upstream squashfs_read_cache/expected değişiklikleri bu dosyada karşılıksız — "res != expected → -EIO" denetimi taşınmadı, belirsiz).
+fs/squashfs/block.c (EK DOSYA, çakışma listesinde yoktu): Dawnace satıcı sürümünü aynen tutmuş, upstream "if (!msblk->stream) goto read_failure" düzeltmesi kaybolmuş; satıcının async yoluna (SQUASHFS_DECOMPRESS dalı) -EIO ile taşındı.
+fs/proc/stat.c #1/#2: upstream idle_usecs/iowait_usecs değişken adları + satıcının CONFIG_MEDIATEK_SOLUTION #endif'i; temiz kısımdaki MTK *_wo_cpuoffline satırları da yeni adlara çevrildi (yoksa tanımsız değişken).
+net/ipv4/tcp_input.c #1: U (iki taraf aynı: young>1 koşulu kaldırılmış; yalnızca boş satır farkı).
+net/ipv6/route.c #1: upstream l3mdev oif düzeltmesi + satıcı/Android sk_uid argümanı (ip6_update_pmtu 6 parametreli).
+net/netfilter/xt_bpf.c #1: R (satıcı __bpf_mt_check_bytecode(insns, len) yeniden düzenlemesi; len > XT_BPF_MAX_NUM_INSTR denetimi upstream düzeltmesinin karşılığı).
+net/core/fib_rules.c: git merge-file temiz sonucu; Dawnace'in sildiği FRA_UID_RANGE ayrıştırması (Android UID yönlendirme) geri geldi, upstream RT_TABLE_COMPAT/-ENOMEM korunuyor.
+net/ipv4/fib_frontend.c: git merge-file temiz sonucu; upstream "in_dev NULL olabilir" düzeltmesi (BUG_ON kaldırıldı, vmark) Dawnace'te geri alınmıştı, düzeltildi.
+arch/arm64/crypto/sha2-ce-glue.c #1: U302 (finalize && len düzeltmesi); ASM_EXPORT yerine satıcının const u32 offsetof tanımları (Dawnace iki kez tanımlamıştı)
+arch/arm64/crypto/sha1-ce-glue.c #1: aynı (derlenmiyor ama tutarlı)
+arch/arm64/Kconfig (ek): ARM64_ERRATUM_1024718 geri eklenmedi — Lenovo bu erratum altyapısını (Kconfig, assembler.h cpu_midr_match) kaldırmış, proc.S'deki #ifdef etkisiz kalır; MT6765 yalnızca Cortex-A53 (erratum A55'e özgü).
+drivers/usb/gadget/function/f_fs.c (ek): satıcıda done bir işaretçi (ffs->epin/epout_completion), upstream'in wait_for_completion(&done) biçimi wait_for_completion(done) olarak uyarlandı.
+drivers/scsi/sd.h (ek): Lenovo'nun sildiği logical_to_bytes() geri eklendi (4.9.302 sd.c io_opt hesabı kullanıyor).
+drivers/staging/android/ion/ion.c (ek): 4.9.302 kilitsiz ion_handle_get_by_id()'yi kaldırdı; MTK ion_drv_get_handle() client->lock altında _nolock sürümünü çağırır, hata ERR_PTR olarak denetlenir.
+---
+ Makefile                                      |  17 ++-
+ arch/arm64/Kconfig                            |  11 +-
+ arch/arm64/crypto/sha1-ce-glue.c              |   3 -
+ arch/arm64/crypto/sha2-ce-glue.c              |   5 -
+ arch/arm64/include/asm/futex.h                |   8 +-
+ arch/arm64/kernel/traps.c                     |  25 +++-
+ arch/arm64/kernel/vdso.c                      |   2 +-
+ arch/arm64/mm/fault.c                         |  15 ++
+ arch/arm64/mm/mmu.c                           |   3 +
+ arch/arm64/mm/proc.S                          |   3 +
+ block/blk-cgroup.c                            |   2 +-
+ drivers/base/power/main.c                     |   4 +
+ drivers/md/dm.c                               |   4 +-
+ drivers/mmc/core/mmc.c                        |   4 +-
+ drivers/scsi/sd.h                             |   5 +
+ drivers/staging/android/ion/ion-ioctl.c       |  24 +--
+ drivers/staging/android/ion/ion.c             |  13 +-
+ drivers/staging/android/ion/ion_priv.h        |   4 +-
+ drivers/staging/android/ion/ion_system_heap.c |   5 +-
+ drivers/usb/gadget/composite.c                |   5 +-
+ drivers/usb/gadget/configfs.c                 |  31 +++-
+ drivers/usb/gadget/function/f_fs.c            |  19 ++-
+ drivers/usb/gadget/usbstring.c                |  16 +-
+ fs/crypto/fname.c                             |  13 +-
+ fs/crypto/policy.c                            |  22 ++-
+ fs/ext4/ext4.h                                |  31 ----
+ fs/ext4/ioctl.c                               |   8 +-
+ fs/ext4/xattr.c                               |   1 +
+ fs/proc/stat.c                                |   6 +-
+ fs/squashfs/block.c                           |   5 +
+ fs/squashfs/file.c                            |  34 ++++-
+ fs/squashfs/file_direct.c                     | 138 +++++-------------
+ fs/squashfs/squashfs.h                        |   5 -
+ include/asm-generic/vmlinux.lds.h             |   2 +
+ include/linux/arm-smccc.h                     |  40 ++---
+ include/linux/skbuff.h                        |   1 +
+ include/linux/thread_info.h                   |   4 +-
+ include/net/sock.h                            |   1 +
+ kernel/bpf/hashtab.c                          |   2 +-
+ kernel/cpu.c                                  |  20 +++
+ kernel/exit.c                                 |   2 +
+ kernel/printk/printk.c                        |   2 +-
+ kernel/sched/core.c                           |  18 ++-
+ kernel/sched/cputime.c                        |   7 +
+ kernel/softirq.c                              |  20 +--
+ kernel/time/hrtimer.c                         |  11 +-
+ net/core/fib_rules.c                          |  15 ++
+ net/ipv4/fib_frontend.c                       |   4 +-
+ net/ipv6/route.c                              |   2 +-
+ net/netfilter/xt_bpf.c                        |   5 +-
+ sound/core/rawmidi.c                          |   2 +
+ 51 files changed, 355 insertions(+), 294 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 404e63367f..84afc8dc22 100644
+--- a/Makefile
++++ b/Makefile
+@@ -718,7 +718,7 @@ export DISABLE_CFI
+ endif
+ 
+ ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
+-KBUILD_CFLAGS   += -Os
++KBUILD_CFLAGS	+= $(call cc-option,-Oz,-Os)
+ else
+ KBUILD_CFLAGS   += -O2
+ endif
+@@ -772,9 +772,21 @@ endif
+ KBUILD_CFLAGS += $(stackp-flag)
+ 
+ ifeq ($(cc-name),clang)
++ifneq ($(CROSS_COMPILE),)
++CLANG_TRIPLE    ?= $(CROSS_COMPILE)
++CLANG_TARGET	:= --target=$(notdir $(CLANG_TRIPLE:%-=%))
++GCC_TOOLCHAIN	:= $(realpath $(dir $(shell which $(LD)))/..)
++endif
++ifneq ($(GCC_TOOLCHAIN),)
++CLANG_GCC_TC	:= --gcc-toolchain=$(GCC_TOOLCHAIN)
++endif
++KBUILD_CFLAGS += $(CLANG_TARGET) $(CLANG_GCC_TC)
++KBUILD_AFLAGS += $(CLANG_TARGET) $(CLANG_GCC_TC)
+ KBUILD_CPPFLAGS += $(call cc-option,-Qunused-arguments,)
+ KBUILD_CFLAGS += $(call cc-disable-warning, format-invalid-specifier)
+ KBUILD_CFLAGS += $(call cc-disable-warning, gnu)
++KBUILD_CFLAGS += $(call cc-disable-warning, address-of-packed-member)
++KBUILD_CFLAGS += $(call cc-disable-warning, duplicate-decl-specifier)
+ # Quiet clang warning: comparison of unsigned expression < 0 is always false
+ KBUILD_CFLAGS += $(call cc-disable-warning, tautological-compare)
+ # CLANG uses a _MergedGlobals as optimization, but this breaks modpost, as the
+@@ -1688,7 +1700,8 @@ clean: $(clean-dirs)
+ 		-o -name modules.builtin -o -name '.tmp_*.o.*' \
+ 		-o -name '*.c.[012]*.*' \
+ 		-o -name '*.ll' \
+-		-o -name '*.gcno' \) -type f -print | xargs rm -f
++		-o -name '*.gcno' \
++		-o -name '*.*.symversions' \) -type f -print | xargs rm -f
+ 
+ # Generate tags for editors
+ # ---------------------------------------------------------------------------
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index dfab845a13..d9eac72d9a 100755
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -433,13 +433,10 @@ config ARM64_ERRATUM_855873
+ 	bool "Cortex-A53: 855873: An eviction might overtake a cache clean operation"
+ 	default y
+ 	help
+-	  This option adds work around for Arm Cortex-A55 Erratum 1024718.
+-
+-	  Affected Cortex-A55 cores (all revisions) could cause incorrect
+-	  update of the hardware dirty bit when the DBM/AP bits are updated
+-	  without a break-before-make. The work around is to disable the usage
+-	  of hardware DBM locally on the affected cores. CPUs not affected by
+-	  erratum will continue to use the feature.
++	  This option adds an alternative code sequence to work around ARM
++	  erratum 855873 on Cortex-A53 parts up to r0p4.
++	  Because of this erratum, the processor might issue an eviction and
++	  an L2 cache clean operation to the interconnect in the wrong order.
+ 
+ 	  If unsure, say Y.
+ 
+diff --git a/arch/arm64/crypto/sha1-ce-glue.c b/arch/arm64/crypto/sha1-ce-glue.c
+index 50c9d1b84d..3431bb514f 100644
+--- a/arch/arm64/crypto/sha1-ce-glue.c
++++ b/arch/arm64/crypto/sha1-ce-glue.c
+@@ -40,9 +40,6 @@ static inline void __cfi_sha1_ce_transform(struct sha1_state *sst,
+ const u32 sha1_ce_offsetof_count = offsetof(struct sha1_ce_state, sst.count);
+ const u32 sha1_ce_offsetof_finalize = offsetof(struct sha1_ce_state, finalize);
+ 
+-const u32 sha1_ce_offsetof_count = offsetof(struct sha1_ce_state, sst.count);
+-const u32 sha1_ce_offsetof_finalize = offsetof(struct sha1_ce_state, finalize);
+-
+ static int sha1_ce_update(struct shash_desc *desc, const u8 *data,
+ 			  unsigned int len)
+ {
+diff --git a/arch/arm64/crypto/sha2-ce-glue.c b/arch/arm64/crypto/sha2-ce-glue.c
+index c08e18eb24..42d96ddd35 100644
+--- a/arch/arm64/crypto/sha2-ce-glue.c
++++ b/arch/arm64/crypto/sha2-ce-glue.c
+@@ -37,11 +37,6 @@ static inline void __cfi_sha2_ce_transform(struct sha256_state *sst,
+ #define sha2_ce_transform __cfi_sha2_ce_transform
+ #endif
+ 
+-const u32 sha256_ce_offsetof_count = offsetof(struct sha256_ce_state,
+-					      sst.count);
+-const u32 sha256_ce_offsetof_finalize = offsetof(struct sha256_ce_state,
+-						 finalize);
+-
+ const u32 sha256_ce_offsetof_count = offsetof(struct sha256_ce_state,
+ 					      sst.count);
+ const u32 sha256_ce_offsetof_finalize = offsetof(struct sha256_ce_state,
+diff --git a/arch/arm64/include/asm/futex.h b/arch/arm64/include/asm/futex.h
+index 72c97ef5eb..bba05a449e 100644
+--- a/arch/arm64/include/asm/futex.h
++++ b/arch/arm64/include/asm/futex.h
+@@ -21,7 +21,10 @@
+ #include <linux/futex.h>
+ #include <linux/uaccess.h>
+ 
++#include <asm/alternative.h>
++#include <asm/cpufeature.h>
+ #include <asm/errno.h>
++#include <asm/sysreg.h>
+ 
+ #define FUTEX_MAX_LOOPS	128 /* What's the largest number you can think of? */
+ 
+@@ -29,6 +32,7 @@
+ do {									\
+ 	unsigned int loops = FUTEX_MAX_LOOPS;				\
+ 									\
++	uaccess_enable();						\
+ 	asm volatile(							\
+ "	prfm	pstl1strm, %2\n"					\
+ "1:	ldxr	%w1, %2\n"						\
+@@ -47,12 +51,11 @@ do {									\
+ "	.popsection\n"							\
+ 	_ASM_EXTABLE(1b, 4b)						\
+ 	_ASM_EXTABLE(2b, 4b)						\
+-	ALTERNATIVE("nop", SET_PSTATE_PAN(1), ARM64_HAS_PAN,		\
+-		    CONFIG_ARM64_PAN)					\
+ 	: "=&r" (ret), "=&r" (oldval), "+Q" (*uaddr), "=&r" (tmp),	\
+ 	  "+r" (loops)							\
+ 	: "r" (oparg), "Ir" (-EFAULT), "Ir" (-EAGAIN)			\
+ 	: "memory");							\
++	uaccess_disable();						\
+ } while (0)
+ 
+ static inline int
+@@ -128,7 +131,6 @@ futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *_uaddr,
+ "	.popsection\n"
+ 	_ASM_EXTABLE(1b, 5b)
+ 	_ASM_EXTABLE(2b, 5b)
+-ALTERNATIVE("nop", SET_PSTATE_PAN(1), ARM64_HAS_PAN, CONFIG_ARM64_PAN)
+ 	: "+r" (ret), "=&r" (val), "+Q" (*uaddr), "=&r" (tmp), "+r" (loops)
+ 	: "r" (oldval), "r" (newval), "Ir" (-EFAULT), "Ir" (-EAGAIN)
+ 	: "memory");
+diff --git a/arch/arm64/kernel/traps.c b/arch/arm64/kernel/traps.c
+index 4223d42338..f843edcafc 100755
+--- a/arch/arm64/kernel/traps.c
++++ b/arch/arm64/kernel/traps.c
+@@ -278,12 +278,35 @@ void die(const char *str, struct pt_regs *regs, int err)
+ {
+ 	struct thread_info *thread = current_thread_info();
+ 	int ret;
++	int cpu = -1;
++	static int die_owner = -1;
+ 	unsigned long flags;
+ 
+-	raw_spin_lock_irqsave(&die_lock, flags);
++	if (ESR_ELx_EC(err) == ESR_ELx_EC_DABT_CUR)
++		thread->cpu_excp++;
++
++	if (die_owner == -1)
++		aee_save_excp_regs(regs);
+ 
+ 	oops_enter();
+ 
++	cpu = get_cpu();
++	if (!raw_spin_trylock_irqsave(&die_lock, flags)) {
++		if (cpu != die_owner) {
++			pr_notice("die_lock:cpu:%d trylock failed(owner:%d)\n",
++				cpu, die_owner);
++			dump_stack();
++			put_cpu();
++			while (1)
++				cpu_relax();
++		} else {
++			local_irq_save(flags);
++			pr_notice("die_lock:cpu:%d already locked(owner:%d)\n",
++				cpu, die_owner);
++			dump_stack();
++		}
++	}
++	die_owner = cpu;
+ 	console_verbose();
+ 	bust_spinlocks(1);
+ 	ret = __die(str, err, regs);
+diff --git a/arch/arm64/kernel/vdso.c b/arch/arm64/kernel/vdso.c
+index 642def90d8..129cfc57d7 100644
+--- a/arch/arm64/kernel/vdso.c
++++ b/arch/arm64/kernel/vdso.c
+@@ -148,7 +148,7 @@ static int __init vdso_init(void)
+ 	pfn = sym_to_pfn(&vdso_start);
+ 
+ 	for (i = 0; i < vdso_pages; i++)
+-		vdso_pagelist[i + 1] = pfn_to_page(PHYS_PFN(__pa(vdso_start)) + i);
++		vdso_pagelist[i + 1] = pfn_to_page(pfn + i);
+ 
+ 	vdso_spec[0].pages = &vdso_pagelist[0];
+ 	vdso_spec[1].pages = &vdso_pagelist[1];
+diff --git a/arch/arm64/mm/fault.c b/arch/arm64/mm/fault.c
+index 5f3ffc980f..8e98222ae2 100644
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -692,6 +692,21 @@ void __init hook_debug_fault_code(int nr,
+ 	debug_fault_info[nr].name	= name;
+ }
+ 
++#ifdef CONFIG_MEDIATEK_SOLUTION
++void hook_fault_code(int nr,
++		     int (*fn)(unsigned long, unsigned int, struct pt_regs *),
++		     int sig, int code, const char *name)
++{
++	WARN_ON(nr < 0 || nr >= ARRAY_SIZE(fault_info));
++
++	fault_info[nr].fn   = fn;
++	fault_info[nr].sig  = sig;
++	fault_info[nr].code = code;
++	fault_info[nr].name = name;
++}
++#endif
++
++
+ asmlinkage int __exception do_debug_exception(unsigned long addr_if_watchpoint,
+ 					      unsigned int esr,
+ 					      struct pt_regs *regs)
+diff --git a/arch/arm64/mm/mmu.c b/arch/arm64/mm/mmu.c
+index b1ff3f7ed5..501b406106 100755
+--- a/arch/arm64/mm/mmu.c
++++ b/arch/arm64/mm/mmu.c
+@@ -28,6 +28,9 @@
+ #include <linux/memblock.h>
+ #include <linux/fs.h>
+ #include <linux/io.h>
++#include <linux/slab.h>
++#include <linux/stop_machine.h>
++#include <linux/mm.h>
+ 
+ #include <asm/barrier.h>
+ #include <asm/cputype.h>
+diff --git a/arch/arm64/mm/proc.S b/arch/arm64/mm/proc.S
+index 01a074eb91..ecc40f84eb 100644
+--- a/arch/arm64/mm/proc.S
++++ b/arch/arm64/mm/proc.S
+@@ -71,11 +71,14 @@ ENTRY(cpu_do_suspend)
+ 	mrs	x9, mdscr_el1
+ 	mrs	x10, oslsr_el1
+ 	mrs	x11, sctlr_el1
++	mrs	x12, tpidr_el1
++	mrs	x13, sp_el0
+ 	stp	x2, x3, [x0]
+ 	stp	x4, x5, [x0, #16]
+ 	stp	x6, x7, [x0, #32]
+ 	stp	x8, x9, [x0, #48]
+ 	stp	x10, x11, [x0, #64]
++	stp	x12, x13, [x0, #80]
+ 	ret
+ ENDPROC(cpu_do_suspend)
+ 
+diff --git a/block/blk-cgroup.c b/block/blk-cgroup.c
+index 143b5c1d2c..a28ce591b2 100644
+--- a/block/blk-cgroup.c
++++ b/block/blk-cgroup.c
+@@ -184,7 +184,7 @@ static struct blkcg_gq *blkg_create(struct blkcg *blkcg,
+ 		goto err_free_blkg;
+ 	}
+ 
+-	wb_congested = wb_congested_get_create(&q->backing_dev_info,
++	wb_congested = wb_congested_get_create(q->backing_dev_info,
+ 					       blkcg->css.id,
+ 					       GFP_NOWAIT | __GFP_NOWARN);
+ 	if (!wb_congested) {
+diff --git a/drivers/base/power/main.c b/drivers/base/power/main.c
+index 06cc392b5d..8ccb7bcb4b 100644
+--- a/drivers/base/power/main.c
++++ b/drivers/base/power/main.c
+@@ -1443,6 +1443,10 @@ static int __device_suspend(struct device *dev, pm_message_t state, bool async)
+ 	pm_runtime_barrier(dev);
+ 
+ 	if (pm_wakeup_pending()) {
++		pm_get_active_wakeup_sources(suspend_abort,
++			MAX_SUSPEND_ABORT_LEN);
++		log_suspend_abort_reason(suspend_abort);
++		dev->power.direct_complete = false;
+ 		async_error = -EBUSY;
+ 		goto Complete;
+ 	}
+diff --git a/drivers/md/dm.c b/drivers/md/dm.c
+index 51d1108e01..96218499b2 100644
+--- a/drivers/md/dm.c
++++ b/drivers/md/dm.c
+@@ -1467,8 +1467,8 @@ void dm_init_normal_md_queue(struct mapped_device *md)
+ 	/*
+ 	 * Initialize aspects of queue that aren't relevant for blk-mq
+ 	 */
+-	md->queue->backing_dev_info.congested_data = md;
+-	md->queue->backing_dev_info.congested_fn = dm_any_congested;
++	md->queue->backing_dev_info->congested_data = md;
++	md->queue->backing_dev_info->congested_fn = dm_any_congested;
+ 	blk_queue_bounce_limit(md->queue, BLK_BOUNCE_ANY);
+ }
+ 
+diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
+index 2c1da0aec8..71aeb58903 100644
+--- a/drivers/mmc/core/mmc.c
++++ b/drivers/mmc/core/mmc.c
+@@ -442,7 +442,9 @@ static int mmc_decode_ext_csd(struct mmc_card *card, u8 *ext_csd)
+ 		card->ext_csd.part_config = ext_csd[EXT_CSD_PART_CONFIG];
+ 
+ 		/* EXT_CSD value is in units of 10ms, but we store in ms */
+-		card->ext_csd.part_time = 10 * ext_csd[EXT_CSD_PART_SWITCH_TIME];
++		/* Add extra 4 times for some timeout cases */
++		card->ext_csd.part_time =
++			40 * ext_csd[EXT_CSD_PART_SWITCH_TIME];
+ 
+ 		/* Sleep / awake timeout in 100ns units */
+ 		if (sa_shift > 0 && sa_shift <= 0x17)
+diff --git a/drivers/scsi/sd.h b/drivers/scsi/sd.h
+index 35edf8055b..8f31c7e64f 100644
+--- a/drivers/scsi/sd.h
++++ b/drivers/scsi/sd.h
+@@ -154,6 +154,11 @@ static inline sector_t logical_to_sectors(struct scsi_device *sdev, sector_t blo
+ 	return blocks << (ilog2(sdev->sector_size) - 9);
+ }
+ 
++static inline unsigned int logical_to_bytes(struct scsi_device *sdev, sector_t blocks)
++{
++	return blocks * sdev->sector_size;
++}
++
+ /*
+  * Look up the DIX operation based on whether the command is read or
+  * write and whether dix and dif are enabled.
+diff --git a/drivers/staging/android/ion/ion-ioctl.c b/drivers/staging/android/ion/ion-ioctl.c
+index dcc6f588b2..3f244e7fa2 100644
+--- a/drivers/staging/android/ion/ion-ioctl.c
++++ b/drivers/staging/android/ion/ion-ioctl.c
+@@ -194,12 +194,16 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		handle = ion_handle_get_by_id_nolock(client, data.handle.handle);
+ 		if (IS_ERR(handle)) {
+ 			mutex_unlock(&client->lock);
+-			return PTR_ERR(handle);
++			ret = PTR_ERR(handle);
++			IONMSG("ION_IOC_SHARE handle(%d) is invalid, ret %d\n",
++			       data.handle.handle, ret);
++			return ret;
+ 		}
+ 		data.fd.fd = ion_share_dma_buf_fd_nolock(client, handle);
+ 		ion_handle_put_nolock(handle);
+ 		mutex_unlock(&client->lock);
+-		if (data.fd.fd < 0)
++		if (data.fd.fd < 0) {
++			IONMSG("ION_IOC_SHARE fd = %d.\n", data.fd.fd);
+ 			ret = data.fd.fd;
+ 		}
+ 		break;
+@@ -211,13 +215,15 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ 		handle = ion_import_dma_buf_fd(client, data.fd.fd);
+ 		if (IS_ERR(handle)) {
+ 			ret = PTR_ERR(handle);
+-		} else {
+-			data.handle.handle = handle->id;
+-			handle = pass_to_user(handle);
+-			if (IS_ERR(handle)) {
+-				ret = PTR_ERR(handle);
+-				data.handle.handle = 0;
+-			}
++			IONMSG("ion_import fail: fd=%d, ret=%d\n",
++			       data.fd.fd, ret);
++			return ret;
++		}
++		data.handle.handle = handle->id;
++		handle = pass_to_user(handle);
++		if (IS_ERR(handle)) {
++			ret = PTR_ERR(handle);
++			data.handle.handle = 0;
+ 		}
+ 		break;
+ 	}
+diff --git a/drivers/staging/android/ion/ion.c b/drivers/staging/android/ion/ion.c
+index 1ab7507e65..2fe3e287b4 100755
+--- a/drivers/staging/android/ion/ion.c
++++ b/drivers/staging/android/ion/ion.c
+@@ -1225,16 +1225,11 @@ static int __ion_share_dma_buf_fd(struct ion_client *client,
+ 	struct dma_buf *dmabuf;
+ 	int fd;
+ 
+-<<<<<<< HEAD
+ 	mmprofile_log_ex(ion_mmp_events[PROFILE_SHARE], MMPROFILE_FLAG_START,
+ 			 (unsigned long)client, (unsigned long)handle);
+-	dmabuf = ion_share_dma_buf(client, handle);
++	dmabuf = __ion_share_dma_buf(client, handle, lock_client);
+ 	if (IS_ERR(dmabuf)) {
+ 		IONMSG("%s dmabuf is err 0x%p.\n", __func__, dmabuf);
+-=======
+-	dmabuf = __ion_share_dma_buf(client, handle, lock_client);
+-	if (IS_ERR(dmabuf))
+->>>>>>> 3fedc0cd376b... staging: android: ion: fix ION_IOC_{MAP,SHARE} use-after-free
+ 		return PTR_ERR(dmabuf);
+ 	}
+ 
+@@ -1795,8 +1790,10 @@ struct ion_handle *ion_drv_get_handle(struct ion_client *client,
+ 		ion_handle_get(handle);
+ 		mutex_unlock(&client->lock);
+ 	} else {
+-		handle = ion_handle_get_by_id(client, user_handle);
+-		if (!handle) {
++		mutex_lock(&client->lock);
++		handle = ion_handle_get_by_id_nolock(client, user_handle);
++		mutex_unlock(&client->lock);
++		if (IS_ERR_OR_NULL(handle)) {
+ 			IONMSG("%s handle invalid, handle_id=%d\n",
+ 			       __func__,
+ 			       user_handle);
+diff --git a/drivers/staging/android/ion/ion_priv.h b/drivers/staging/android/ion/ion_priv.h
+index b4f2b495e8..e9aa073b16 100644
+--- a/drivers/staging/android/ion/ion_priv.h
++++ b/drivers/staging/android/ion/ion_priv.h
+@@ -485,11 +485,9 @@ int ion_handle_put(struct ion_handle *handle);
+ 
+ int ion_query_heaps(struct ion_client *client, struct ion_heap_query *query);
+ 
+-<<<<<<< HEAD
+ extern struct ion_device *g_ion_device;
+-=======
++
+ int ion_share_dma_buf_fd_nolock(struct ion_client *client,
+ 				struct ion_handle *handle);
+->>>>>>> 3fedc0cd376b... staging: android: ion: fix ION_IOC_{MAP,SHARE} use-after-free
+ 
+ #endif /* _ION_PRIV_H */
+diff --git a/drivers/staging/android/ion/ion_system_heap.c b/drivers/staging/android/ion/ion_system_heap.c
+index 2cbe7a9b80..6561fda475 100644
+--- a/drivers/staging/android/ion/ion_system_heap.c
++++ b/drivers/staging/android/ion/ion_system_heap.c
+@@ -75,8 +75,9 @@ static struct page *alloc_buffer_page(struct ion_system_heap *heap,
+ 
+ 	page = ion_page_pool_alloc(pool);
+ 
+-	if (page && cached)
+-		ion_pages_sync_for_device(NULL, page, PAGE_SIZE << order,
++	if (page)
++		ion_pages_sync_for_device(g_ion_device->dev.this_device,
++					  page, PAGE_SIZE << order,
+ 					  DMA_BIDIRECTIONAL);
+ 	return page;
+ }
+diff --git a/drivers/usb/gadget/composite.c b/drivers/usb/gadget/composite.c
+index f34509c7a6..2d632b203f 100644
+--- a/drivers/usb/gadget/composite.c
++++ b/drivers/usb/gadget/composite.c
+@@ -2269,8 +2269,11 @@ int composite_dev_prepare(struct usb_composite_driver *composite,
+ 	cdev->req = usb_ep_alloc_request(gadget->ep0, GFP_KERNEL);
+ 	if (!cdev->req)
+ 		return -ENOMEM;
+-
++#if defined(CONFIG_64BIT) && defined(CONFIG_MTK_LM_MODE)
++	cdev->req->buf = kzalloc(USB_COMP_EP0_BUFSIZ, GFP_KERNEL | GFP_DMA);
++#else
+ 	cdev->req->buf = kzalloc(USB_COMP_EP0_BUFSIZ, GFP_KERNEL);
++#endif
+ 	if (!cdev->req->buf)
+ 		goto fail;
+ 
+diff --git a/drivers/usb/gadget/configfs.c b/drivers/usb/gadget/configfs.c
+index 811043f78b..79aa8d4b0f 100644
+--- a/drivers/usb/gadget/configfs.c
++++ b/drivers/usb/gadget/configfs.c
+@@ -105,6 +105,12 @@ struct gadget_info {
+ 	bool use_os_desc;
+ 	char b_vendor_code;
+ 	char qw_sign[OS_STRING_QW_SIGN_LEN];
++#ifdef CONFIG_USB_CONFIGFS_UEVENT
++	bool connected;
++	bool sw_connected;
++	struct work_struct work;
++	struct device *dev;
++#endif
+ 	spinlock_t spinlock;
+ 	bool unbind;
+ };
+@@ -153,7 +159,8 @@ struct gadget_config_name {
+ 	struct list_head list;
+ };
+ 
+-#define USB_MAX_STRING_WITH_NULL_LEN	(USB_MAX_STRING_LEN+1)
++#define MAX_USB_STRING_LEN	126
++#define MAX_USB_STRING_WITH_NULL_LEN	(MAX_USB_STRING_LEN+1)
+ 
+ static int usb_string_copy(const char *s, char **s_copy)
+ {
+@@ -161,17 +168,17 @@ static int usb_string_copy(const char *s, char **s_copy)
+ 	char *str;
+ 	char *copy = *s_copy;
+ 	ret = strlen(s);
+-	if (ret > USB_MAX_STRING_LEN)
++	if (ret > MAX_USB_STRING_LEN)
+ 		return -EOVERFLOW;
+ 
+ 	if (copy) {
+ 		str = copy;
+ 	} else {
+-		str = kmalloc(USB_MAX_STRING_WITH_NULL_LEN, GFP_KERNEL);
++		str = kmalloc(MAX_USB_STRING_WITH_NULL_LEN, GFP_KERNEL);
+ 		if (!str)
+ 			return -ENOMEM;
+ 	}
+-	strcpy(str, s);
++	strncpy(str, s, MAX_USB_STRING_WITH_NULL_LEN);
+ 	if (str[ret - 1] == '\n')
+ 		str[ret - 1] = '\0';
+ 	*s_copy = str;
+@@ -1674,6 +1681,10 @@ static int android_setup(struct usb_gadget *gadget,
+ 	int value = -EOPNOTSUPP;
+ 	struct usb_function_instance *fi;
+ 
++	/* unbind sonrasi cdev NULL olabilir (upstream configfs_composite_setup ile ayni) */
++	if (!cdev)
++		return 0;
++
+ 	spin_lock_irqsave(&cdev->lock, flags);
+ 	if (!gi->connected) {
+ 		gi->connected = 1;
+@@ -1694,7 +1705,7 @@ static int android_setup(struct usb_gadget *gadget,
+ #endif
+ 
+ 	if (value < 0)
+-		value = composite_setup(gadget, c);
++		value = configfs_composite_setup(gadget, c);
+ 
+ 	spin_lock_irqsave(&cdev->lock, flags);
+ 	if (c->bRequest == USB_REQ_SET_CONFIGURATION &&
+@@ -1738,18 +1749,22 @@ static void android_disconnect(struct usb_gadget *gadget)
+ 		pr_notice("%s, skip work\n", __func__);
+ 	else
+ 		schedule_work(&gi->work);
+-	composite_disconnect(gadget);
++	configfs_composite_disconnect(gadget);
+ }
+ #endif
+ 
+ static const struct usb_gadget_driver configfs_driver_template = {
+ 	.bind           = configfs_composite_bind,
+ 	.unbind         = configfs_composite_unbind,
+-
++#ifdef CONFIG_USB_CONFIGFS_UEVENT
++	.setup          = android_setup,
++	.reset          = android_disconnect,
++	.disconnect     = android_disconnect,
++#else
+ 	.setup          = configfs_composite_setup,
+ 	.reset          = configfs_composite_disconnect,
+ 	.disconnect     = configfs_composite_disconnect,
+-
++#endif
+ 	.suspend	= configfs_composite_suspend,
+ 	.resume		= configfs_composite_resume,
+ 
+diff --git a/drivers/usb/gadget/function/f_fs.c b/drivers/usb/gadget/function/f_fs.c
+index 2b9b24f6ed..4ed14e626a 100755
+--- a/drivers/usb/gadget/function/f_fs.c
++++ b/drivers/usb/gadget/function/f_fs.c
+@@ -1141,9 +1141,22 @@ static ssize_t ffs_epfile_io(struct file *file, struct ffs_io_data *io_data)
+ 			 * status. usb_ep_dequeue API should guarantee no race
+ 			 * condition with req->complete callback.
+ 			 */
+-			usb_ep_dequeue(ep->ep, req);
+-			wait_for_completion(&done);
+-			interrupted = ep->status < 0;
++			spin_lock_irq(&epfile->ffs->eps_lock);
++			interrupted = true;
++			/*
++			 * While we were acquiring lock endpoint got
++			 * disabled (disconnect) or changed
++			 (composition switch) ?
++			 */
++			if (epfile->ep == ep) {
++				usb_ep_dequeue(ep->ep, req);
++				spin_unlock_irq(&epfile->ffs->eps_lock);
++				/* upstream: dequeue sonrasi istegin tamamlanmasi beklenir (done: ffs icindeki completion) */
++				wait_for_completion(done);
++				interrupted = ep->status < 0;
++			} else {
++				spin_unlock_irq(&epfile->ffs->eps_lock);
++			}
+ 		}
+ 
+ 		if (interrupted) {
+diff --git a/drivers/usb/gadget/usbstring.c b/drivers/usb/gadget/usbstring.c
+index 736d98f036..627da70826 100644
+--- a/drivers/usb/gadget/usbstring.c
++++ b/drivers/usb/gadget/usbstring.c
+@@ -62,28 +62,22 @@ usb_gadget_get_string (struct usb_gadget_strings *table, int id, u8 *buf)
+ 		return -EINVAL;
+ 
+ 	/* string descriptors have length, tag, then UTF16-LE text */
+-<<<<<<< HEAD
+ #ifdef CONFIG_USB_CONFIGFS_UEVENT
+ 	if ((id == serial_idx) && (serial_string[0] != '\0')) {
+-		len = min_t(size_t, 126, strlen(serial_string));
++		len = min_t(size_t, USB_MAX_STRING_LEN, strlen(serial_string));
+ 		len = utf8s_to_utf16s(serial_string, len, UTF16_LITTLE_ENDIAN,
+-				(wchar_t *) &buf[2], 126);
++				(wchar_t *) &buf[2], USB_MAX_STRING_LEN);
+ 		pr_info("%s overwrite len=%d id=%d\n", __func__, len, id);
+ 	} else {
+-		len = min_t(size_t, 126, strlen(s->s));
++		len = min_t(size_t, USB_MAX_STRING_LEN, strlen(s->s));
+ 		len = utf8s_to_utf16s(s->s, len, UTF16_LITTLE_ENDIAN,
+-				(wchar_t *) &buf[2], 126);
++				(wchar_t *) &buf[2], USB_MAX_STRING_LEN);
+ 	}
+ #else
+-	len = min ((size_t) 126, strlen (s->s));
+-	len = utf8s_to_utf16s(s->s, len, UTF16_LITTLE_ENDIAN,
+-			(wchar_t *) &buf[2], 126);
+-#endif
+-=======
+ 	len = min((size_t)USB_MAX_STRING_LEN, strlen(s->s));
+ 	len = utf8s_to_utf16s(s->s, len, UTF16_LITTLE_ENDIAN,
+ 			(wchar_t *) &buf[2], USB_MAX_STRING_LEN);
+->>>>>>> fe0c15025a38... USB: replace hardcode maximum usb string length by definition
++#endif
+ 	if (len < 0)
+ 		return -EINVAL;
+ 	buf [0] = (len + 1) * 2;
+diff --git a/fs/crypto/fname.c b/fs/crypto/fname.c
+index 013f2a2103..b18fa323d1 100755
+--- a/fs/crypto/fname.c
++++ b/fs/crypto/fname.c
+@@ -284,9 +284,16 @@ int fscrypt_fname_disk_to_usr(struct inode *inode,
+ 					   oname->name);
+ 		return 0;
+ 	}
+-	memcpy(buf, &hash, 4);
+-	memcpy(buf + 4, &minor_hash, 4);
+-	memcpy(buf + 8, iname->name + ((iname->len - 17) & ~15), 16);
++	if (hash) {
++		digested_name.hash = hash;
++		digested_name.minor_hash = minor_hash;
++	} else {
++		digested_name.hash = 0;
++		digested_name.minor_hash = 0;
++	}
++	memcpy(digested_name.digest,
++	       FSCRYPT_FNAME_DIGEST(iname->name, iname->len),
++	       FSCRYPT_FNAME_DIGEST_SIZE);
+ 	oname->name[0] = '_';
+ 	oname->len = 1 + digest_encode((const char *)&digested_name,
+ 				       sizeof(digested_name), oname->name + 1);
+diff --git a/fs/crypto/policy.c b/fs/crypto/policy.c
+index 30b5ed9527..142ae88ac3 100755
+--- a/fs/crypto/policy.c
++++ b/fs/crypto/policy.c
+@@ -93,18 +93,18 @@ int fscrypt_ioctl_set_policy(struct file *filp, const void __user *arg)
+ 			ret = -ENOTDIR;
+ 		else if (IS_DEADDIR(inode))
+ 			ret = -ENOENT;
+-		else if (!inode->i_sb->s_cop->empty_dir)
+-			ret = -EOPNOTSUPP;
+ 		else if (!inode->i_sb->s_cop->empty_dir(inode))
+ 			ret = -ENOTEMPTY;
+ 		else
+ 			ret = create_encryption_context_from_policy(inode,
+ 								    &policy);
+-	} else if (!is_encryption_context_consistent_with_policy(inode,
+-								 &policy)) {
+-		printk(KERN_WARNING
+-		       "%s: Policy inconsistent with encryption context\n",
+-		       __func__);
++	} else if (ret == sizeof(ctx) &&
++		   is_encryption_context_consistent_with_policy(&ctx,
++								&policy)) {
++		/* The file already uses the same encryption policy. */
++		ret = 0;
++	} else if (ret >= 0 || ret == -ERANGE) {
++		/* The file already uses a different encryption policy. */
+ 		ret = -EEXIST;
+ 	}
+ 
+@@ -137,6 +137,14 @@ int fscrypt_ioctl_get_policy(struct file *filp, void __user *arg)
+ 	policy.contents_encryption_mode = ctx.contents_encryption_mode;
+ 	policy.filenames_encryption_mode = ctx.filenames_encryption_mode;
+ 	policy.flags = ctx.flags;
++
++	/* in compliance with android */
++	if (S_ISDIR(inode->i_mode) &&
++		policy.contents_encryption_mode !=
++		FS_ENCRYPTION_MODE_INVALID)
++		policy.contents_encryption_mode =
++			FS_ENCRYPTION_MODE_AES_256_XTS;
++
+ 	memcpy(policy.master_key_descriptor, ctx.master_key_descriptor,
+ 				FS_KEY_DESCRIPTOR_SIZE);
+ 
+diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
+index 8c2f96c6b9..f84793d27b 100755
+--- a/fs/ext4/ext4.h
++++ b/fs/ext4/ext4.h
+@@ -1517,12 +1517,6 @@ struct ext4_sb_info {
+ 	 * or EXTENTS flag.
+ 	 */
+ 	struct percpu_rw_semaphore s_writepages_rwsem;
+-
+-	/* Encryption support */
+-#ifdef CONFIG_EXT4_FS_ENCRYPTION
+-	u8 key_prefix[EXT4_KEY_DESC_PREFIX_SIZE];
+-	u8 key_prefix_size;
+-#endif
+ };
+ 
+ static inline struct ext4_sb_info *EXT4_SB(struct super_block *sb)
+@@ -2338,31 +2332,6 @@ static inline int ext4_fname_setup_filename(struct inode *dir,
+ }
+ static inline void ext4_fname_free_filename(struct ext4_filename *fname) { }
+ 
+-<<<<<<< HEAD
+-=======
+-#define fscrypt_set_d_op(i)
+-#define fscrypt_get_ctx			fscrypt_notsupp_get_ctx
+-#define fscrypt_release_ctx		fscrypt_notsupp_release_ctx
+-#define fscrypt_encrypt_page		fscrypt_notsupp_encrypt_page
+-#define fscrypt_decrypt_page		fscrypt_notsupp_decrypt_page
+-#define fscrypt_decrypt_bio_pages	fscrypt_notsupp_decrypt_bio_pages
+-#define fscrypt_pullback_bio_page	fscrypt_notsupp_pullback_bio_page
+-#define fscrypt_restore_control_page	fscrypt_notsupp_restore_control_page
+-#define fscrypt_zeroout_range		fscrypt_notsupp_zeroout_range
+-#define fscrypt_ioctl_set_policy	fscrypt_notsupp_ioctl_set_policy
+-#define fscrypt_ioctl_get_policy	fscrypt_notsupp_ioctl_get_policy
+-#define fscrypt_has_permitted_context	fscrypt_notsupp_has_permitted_context
+-#define fscrypt_inherit_context		fscrypt_notsupp_inherit_context
+-#define fscrypt_get_encryption_info	fscrypt_notsupp_get_encryption_info
+-#define fscrypt_put_encryption_info	fscrypt_notsupp_put_encryption_info
+-#define fscrypt_setup_filename		fscrypt_notsupp_setup_filename
+-#define fscrypt_free_filename		fscrypt_notsupp_free_filename
+-#define fscrypt_fname_encrypted_size	fscrypt_notsupp_fname_encrypted_size
+-#define fscrypt_fname_alloc_buffer	fscrypt_notsupp_fname_alloc_buffer
+-#define fscrypt_fname_free_buffer	fscrypt_notsupp_fname_free_buffer
+-#define fscrypt_fname_disk_to_usr	fscrypt_notsupp_fname_disk_to_usr
+-#define fscrypt_fname_usr_to_disk	fscrypt_notsupp_fname_usr_to_disk
+->>>>>>> 3326d00ca023... fscrypto: move ioctl processing more fully into common code
+ #endif
+ 
+ /* dir.c */
+diff --git a/fs/ext4/ioctl.c b/fs/ext4/ioctl.c
+index af844aa3e2..95e66ddddd 100755
+--- a/fs/ext4/ioctl.c
++++ b/fs/ext4/ioctl.c
+@@ -753,6 +753,9 @@ resizefs_out:
+ 		if (!blk_queue_discard(q))
+ 			return -EOPNOTSUPP;
+ 
++		if ((flags & BLKDEV_DISCARD_SECURE) && !blk_queue_secure_erase(q))
++			return -EOPNOTSUPP;
++
+ 		/*
+ 		 * We haven't replayed the journal, so we cannot use our
+ 		 * block-bitmap-guided storage zapping commands.
+@@ -764,7 +767,7 @@ resizefs_out:
+ 		    sizeof(range)))
+ 			return -EFAULT;
+ 
+-		ret = ext4_trim_fs(sb, &range);
++		ret = ext4_trim_fs(sb, &range, flags);
+ 		if (ret < 0)
+ 			return ret;
+ 
+@@ -821,12 +824,9 @@ resizefs_out:
+ 				 sbi->s_es->s_encrypt_pw_salt, 16))
+ 			return -EFAULT;
+ 		return 0;
+-<<<<<<< HEAD
+ #else
+ 		return -EOPNOTSUPP;
+ #endif
+-=======
+->>>>>>> 3326d00ca023... fscrypto: move ioctl processing more fully into common code
+ 	}
+ 	case EXT4_IOC_GET_ENCRYPTION_POLICY:
+ 		return fscrypt_ioctl_get_policy(filp, (void __user *)arg);
+diff --git a/fs/ext4/xattr.c b/fs/ext4/xattr.c
+index 9315a2585a..cd19e85116 100755
+--- a/fs/ext4/xattr.c
++++ b/fs/ext4/xattr.c
+@@ -212,6 +212,7 @@ ext4_xattr_check_block(struct inode *inode, struct buffer_head *bh)
+ 	if (BHDR(bh)->h_magic != cpu_to_le32(EXT4_XATTR_MAGIC) ||
+ 	    BHDR(bh)->h_blocks != cpu_to_le32(1))
+ 		return -EFSCORRUPTED;
++
+ 	if (buffer_verified(bh))
+ 		return 0;
+ 
+diff --git a/fs/proc/stat.c b/fs/proc/stat.c
+index 650a8f79c8..3bc569d640 100644
+--- a/fs/proc/stat.c
++++ b/fs/proc/stat.c
+@@ -48,10 +48,11 @@ static u64 get_idle_time(int cpu)
+ 	u64 idle, idle_usecs = -1ULL;
+ 
+ #ifdef CONFIG_MEDIATEK_SOLUTION
+-	idle_time = get_cpu_idle_time_us_wo_cpuoffline(cpu, NULL);
++	idle_usecs = get_cpu_idle_time_us_wo_cpuoffline(cpu, NULL);
+ #else
+ 	if (cpu_online(cpu))
+ 		idle_usecs = get_cpu_idle_time_us(cpu, NULL);
++#endif
+ 
+ 	if (idle_usecs == -1ULL)
+ 		/* !NO_HZ or cpu offline so we can rely on cpustat.idle */
+@@ -67,10 +68,11 @@ static u64 get_iowait_time(int cpu)
+ 	u64 iowait, iowait_usecs = -1ULL;
+ 
+ #ifdef CONFIG_MEDIATEK_SOLUTION
+-	iowait_time = get_cpu_iowait_time_us_wo_cpuoffline(cpu, NULL);
++	iowait_usecs = get_cpu_iowait_time_us_wo_cpuoffline(cpu, NULL);
+ #else
+ 	if (cpu_online(cpu))
+ 		iowait_usecs = get_cpu_iowait_time_us(cpu, NULL);
++#endif
+ 
+ 	if (iowait_usecs == -1ULL)
+ 		/* !NO_HZ or cpu offline so we can rely on cpustat.iowait */
+diff --git a/fs/squashfs/block.c b/fs/squashfs/block.c
+index 7077476171..485606da8b 100644
+--- a/fs/squashfs/block.c
++++ b/fs/squashfs/block.c
+@@ -156,6 +156,11 @@ static void squashfs_process_blocks(struct squashfs_read_request *req)
+ 		squashfs_bh_to_actor(bh, nr_buffers, req->output, req->offset,
+ 			req->length, msblk->devblksize);
+ 	} else if (req->data_processing == SQUASHFS_DECOMPRESS) {
++		/* upstream 4.9.y: no decompressor (failed fill_super) */
++		if (!msblk->stream) {
++			error = -EIO;
++			goto cleanup;
++		}
+ 		req->length = squashfs_decompress(msblk, bh, nr_buffers,
+ 			req->offset, req->length, actor);
+ 		if (req->length < 0) {
+diff --git a/fs/squashfs/file.c b/fs/squashfs/file.c
+index 9249a93ca7..5c19aee8ee 100644
+--- a/fs/squashfs/file.c
++++ b/fs/squashfs/file.c
+@@ -432,9 +432,10 @@ skip_page:
+ }
+ 
+ /* Read datablock stored packed inside a fragment (tail-end packed block) */
+-static int squashfs_readpage_fragment(struct page *page, int expected)
++static int squashfs_readpage_fragment(struct page *page)
+ {
+ 	struct inode *inode = page->mapping->host;
++	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
+ 	struct squashfs_cache_entry *buffer = squashfs_get_fragment(inode->i_sb,
+ 		squashfs_i(inode)->fragment_block,
+ 		squashfs_i(inode)->fragment_size);
+@@ -445,16 +446,38 @@ static int squashfs_readpage_fragment(struct page *page, int expected)
+ 			squashfs_i(inode)->fragment_block,
+ 			squashfs_i(inode)->fragment_size);
+ 	else
+-		squashfs_copy_cache(page, buffer, expected,
++		squashfs_copy_cache(page, buffer, i_size_read(inode) &
++			(msblk->block_size - 1),
+ 			squashfs_i(inode)->fragment_offset);
+ 
+ 	squashfs_cache_put(buffer);
+ 	return res;
+ }
+ 
+-static int squashfs_readpage_sparse(struct page *page, int expected)
++static int squashfs_readpages_fragment(struct page *page,
++	struct list_head *readahead_pages, struct address_space *mapping)
++{
++	if (!page) {
++		page = lru_to_page(readahead_pages);
++		list_del(&page->lru);
++		if (add_to_page_cache_lru(page, mapping, page->index,
++			mapping_gfp_constraint(mapping, GFP_KERNEL))) {
++			put_page(page);
++			return 0;
++		}
++	}
++	return squashfs_readpage_fragment(page);
++}
++
++static int squashfs_readpage_sparse(struct page *page, int index, int file_end)
+ {
+-	squashfs_copy_cache(page, NULL, expected, 0);
++	struct inode *inode = page->mapping->host;
++	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
++	int bytes = index == file_end ?
++			(i_size_read(inode) & (msblk->block_size - 1)) :
++			 msblk->block_size;
++
++	squashfs_copy_cache(page, NULL, bytes, 0);
+ 	return 0;
+ }
+ 
+@@ -481,9 +504,6 @@ static int __squashfs_readpages(struct file *file, struct page *page,
+ 	struct inode *inode = mapping->host;
+ 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
+ 	int file_end = i_size_read(inode) >> msblk->block_log;
+-	int expected = index == file_end ?
+-			(i_size_read(inode) & (msblk->block_size - 1)) :
+-			 msblk->block_size;
+ 	int res;
+ 
+ 	do {
+diff --git a/fs/squashfs/file_direct.c b/fs/squashfs/file_direct.c
+index dcee2546fc..dc87f77ce1 100644
+--- a/fs/squashfs/file_direct.c
++++ b/fs/squashfs/file_direct.c
+@@ -21,7 +21,6 @@
+ #include "squashfs.h"
+ #include "page_actor.h"
+ 
+-<<<<<<< HEAD
+ static void release_actor_pages(struct page **page, int pages, int error)
+ {
+ 	int i;
+@@ -41,14 +40,6 @@ static void release_actor_pages(struct page **page, int pages, int error)
+ 	}
+ 	kfree(page);
+ }
+-=======
+-static int squashfs_read_cache(struct page *target_page, u64 block, int bsize,
+-	int pages, struct page **page, int bytes);
+-
+-/* Read separately compressed datablock directly into page cache */
+-int squashfs_readpage_block(struct page *target_page, u64 block, int bsize,
+-	int expected)
+->>>>>>> 6b9882c69ee1... Squashfs: Compute expected length from inode size rather than block length
+ 
+ /*
+  * Create a "page actor" which will kmap and kunmap the
+@@ -100,7 +91,6 @@ static struct squashfs_page_actor *actor_from_page_cache(
+ 		}
+ 	}
+ 
+-<<<<<<< HEAD
+ 	actor = squashfs_page_actor_init(page, actor_pages, 0,
+ 			release_actor_pages);
+ 	if (!actor) {
+@@ -109,73 +99,6 @@ static struct squashfs_page_actor *actor_from_page_cache(
+ 		return NULL;
+ 	}
+ 	return actor;
+-=======
+-	if (missing_pages) {
+-		/*
+-		 * Couldn't get one or more pages, this page has either
+-		 * been VM reclaimed, but others are still in the page cache
+-		 * and uptodate, or we're racing with another thread in
+-		 * squashfs_readpage also trying to grab them.  Fall back to
+-		 * using an intermediate buffer.
+-		 */
+-		res = squashfs_read_cache(target_page, block, bsize, pages,
+-							page, expected);
+-		if (res < 0)
+-			goto mark_errored;
+-
+-		goto out;
+-	}
+-
+-	/* Decompress directly into the page cache buffers */
+-	res = squashfs_read_data(inode->i_sb, block, bsize, NULL, actor);
+-	if (res < 0)
+-		goto mark_errored;
+-
+-	if (res != expected) {
+-		res = -EIO;
+-		goto mark_errored;
+-	}
+-
+-	/* Last page may have trailing bytes not filled */
+-	bytes = res % PAGE_SIZE;
+-	if (bytes) {
+-		pageaddr = kmap_atomic(page[pages - 1]);
+-		memset(pageaddr + bytes, 0, PAGE_SIZE - bytes);
+-		kunmap_atomic(pageaddr);
+-	}
+-
+-	/* Mark pages as uptodate, unlock and release */
+-	for (i = 0; i < pages; i++) {
+-		flush_dcache_page(page[i]);
+-		SetPageUptodate(page[i]);
+-		unlock_page(page[i]);
+-		if (page[i] != target_page)
+-			put_page(page[i]);
+-	}
+-
+-	kfree(actor);
+-	kfree(page);
+-
+-	return 0;
+-
+-mark_errored:
+-	/* Decompression failed, mark pages as errored.  Target_page is
+-	 * dealt with by the caller
+-	 */
+-	for (i = 0; i < pages; i++) {
+-		if (page[i] == NULL || page[i] == target_page)
+-			continue;
+-		flush_dcache_page(page[i]);
+-		SetPageError(page[i]);
+-		unlock_page(page[i]);
+-		put_page(page[i]);
+-	}
+-
+-out:
+-	kfree(actor);
+-	kfree(page);
+-	return res;
+->>>>>>> 6b9882c69ee1... Squashfs: Compute expected length from inode size rather than block length
+ }
+ 
+ int squashfs_readpages_block(struct page *target_page,
+@@ -184,34 +107,41 @@ int squashfs_readpages_block(struct page *target_page,
+ 			     struct address_space *mapping,
+ 			     int page_index, u64 block, int bsize)
+ 
+-<<<<<<< HEAD
+-=======
+-static int squashfs_read_cache(struct page *target_page, u64 block, int bsize,
+-	int pages, struct page **page, int bytes)
+->>>>>>> 6b9882c69ee1... Squashfs: Compute expected length from inode size rather than block length
+ {
+-	struct inode *i = target_page->mapping->host;
+-	struct squashfs_cache_entry *buffer = squashfs_get_datablock(i->i_sb,
+-						 block, bsize);
+-	int res = buffer->error, n, offset = 0;
+-
+-	if (res) {
+-		ERROR("Unable to read page, block %llx, size %x\n", block,
+-			bsize);
+-		goto out;
+-	}
+-
+-	for (n = 0; n < pages && bytes > 0; n++,
+-			bytes -= PAGE_SIZE, offset += PAGE_SIZE) {
+-		int avail = min_t(int, bytes, PAGE_SIZE);
+-
+-		if (page[n] == NULL)
+-			continue;
+-
+-		squashfs_fill_page(page[n], buffer, offset, avail);
+-		unlock_page(page[n]);
+-		if (page[n] != target_page)
+-			put_page(page[n]);
++	struct squashfs_page_actor *actor;
++	struct inode *inode = mapping->host;
++	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
++	int start_index, end_index, file_end, actor_pages, res;
++	int mask = (1 << (msblk->block_log - PAGE_SHIFT)) - 1;
++
++	/*
++	 * If readpage() is called on an uncompressed datablock, we can just
++	 * read the pages instead of fetching the whole block.
++	 * This greatly improves the performance when a process keep doing
++	 * random reads because we only fetch the necessary data.
++	 * The readahead algorithm will take care of doing speculative reads
++	 * if necessary.
++	 * We can't read more than 1 block even if readahead provides use more
++	 * pages because we don't know yet if the next block is compressed or
++	 * not.
++	 */
++	if (bsize && !SQUASHFS_COMPRESSED_BLOCK(bsize)) {
++		u64 block_end = block + msblk->block_size;
++
++		block += (page_index & mask) * PAGE_SIZE;
++		actor_pages = (block_end - block) / PAGE_SIZE;
++		if (*nr_pages < actor_pages)
++			actor_pages = *nr_pages;
++		start_index = page_index;
++		bsize = min_t(int, bsize, (PAGE_SIZE * actor_pages)
++					  | SQUASHFS_COMPRESSED_BIT_BLOCK);
++	} else {
++		file_end = (i_size_read(inode) - 1) >> PAGE_SHIFT;
++		start_index = page_index & ~mask;
++		end_index = start_index | mask;
++		if (end_index > file_end)
++			end_index = file_end;
++		actor_pages = end_index - start_index + 1;
+ 	}
+ 
+ 	actor = actor_from_page_cache(actor_pages, target_page,
+diff --git a/fs/squashfs/squashfs.h b/fs/squashfs/squashfs.h
+index 5762b465a3..a9ea6ee34e 100644
+--- a/fs/squashfs/squashfs.h
++++ b/fs/squashfs/squashfs.h
+@@ -75,14 +75,9 @@ void squashfs_fill_page(struct page *, struct squashfs_cache_entry *, int, int);
+ void squashfs_copy_cache(struct page *, struct squashfs_cache_entry *, int,
+ 				int);
+ 
+-<<<<<<< HEAD
+ /* file_direct.c */
+ extern int squashfs_readpages_block(struct page *, struct list_head *,
+ 	unsigned int *, struct address_space *, int, u64, int);
+-=======
+-/* file_xxx.c */
+-extern int squashfs_readpage_block(struct page *, u64, int, int);
+->>>>>>> 6b9882c69ee1... Squashfs: Compute expected length from inode size rather than block length
+ 
+ /* id.c */
+ extern int squashfs_get_id(struct super_block *, unsigned int, unsigned int *);
+diff --git a/include/asm-generic/vmlinux.lds.h b/include/asm-generic/vmlinux.lds.h
+index 10b7f61894..1c5b8e306e 100644
+--- a/include/asm-generic/vmlinux.lds.h
++++ b/include/asm-generic/vmlinux.lds.h
+@@ -466,6 +466,8 @@
+ 		*(TEXT_MAIN .text.fixup)				\
+ 		*(.text.unlikely .text.unlikely.*)			\
+ 		*(.text.unknown .text.unknown.*)			\
++		*(.text..ftrace)					\
++		*(TEXT_CFI_MAIN) 					\
+ 		*(.ref.text)						\
+ 		*(.text.asan.* .text.tsan.*)				\
+ 	MEM_KEEP(init.text)						\
+diff --git a/include/linux/arm-smccc.h b/include/linux/arm-smccc.h
+index 6ddecfb8dd..0e5189f8ee 100644
+--- a/include/linux/arm-smccc.h
++++ b/include/linux/arm-smccc.h
+@@ -201,57 +201,57 @@ asmlinkage void __arm_smccc_hvc(unsigned long a0, unsigned long a1,
+ 
+ #define __declare_arg_0(a0, res)					\
+ 	struct arm_smccc_res   *___res = res;				\
+-	register unsigned long r0 asm("r0") = (u32)a0;			\
+-	register unsigned long r1 asm("r1");				\
+-	register unsigned long r2 asm("r2");				\
+-	register unsigned long r3 asm("r3")
++	register unsigned long r0 SMCCC_REG(0) = (u32)a0;			\
++	register unsigned long r1 SMCCC_REG(1);				\
++	register unsigned long r2 SMCCC_REG(2);				\
++	register unsigned long r3 SMCCC_REG(3)
+ 
+ #define __declare_arg_1(a0, a1, res)					\
+ 	typeof(a1) __a1 = a1;						\
+ 	struct arm_smccc_res   *___res = res;				\
+-	register unsigned long r0 asm("r0") = (u32)a0;			\
+-	register unsigned long r1 asm("r1") = __a1;			\
+-	register unsigned long r2 asm("r2");				\
+-	register unsigned long r3 asm("r3")
++	register unsigned long r0 SMCCC_REG(0) = (u32)a0;			\
++	register unsigned long r1 SMCCC_REG(1) = __a1;			\
++	register unsigned long r2 SMCCC_REG(2);				\
++	register unsigned long r3 SMCCC_REG(3)
+ 
+ #define __declare_arg_2(a0, a1, a2, res)				\
+ 	typeof(a1) __a1 = a1;						\
+ 	typeof(a2) __a2 = a2;						\
+ 	struct arm_smccc_res   *___res = res;				\
+-	register unsigned long r0 asm("r0") = (u32)a0;			\
+-	register unsigned long r1 asm("r1") = __a1;			\
+-	register unsigned long r2 asm("r2") = __a2;			\
+-	register unsigned long r3 asm("r3")
++	register unsigned long r0 SMCCC_REG(0) = (u32)a0;			\
++	register unsigned long r1 SMCCC_REG(1) = __a1;			\
++	register unsigned long r2 SMCCC_REG(2) = __a2;			\
++	register unsigned long r3 SMCCC_REG(3)
+ 
+ #define __declare_arg_3(a0, a1, a2, a3, res)				\
+ 	typeof(a1) __a1 = a1;						\
+ 	typeof(a2) __a2 = a2;						\
+ 	typeof(a3) __a3 = a3;						\
+ 	struct arm_smccc_res   *___res = res;				\
+-	register unsigned long r0 asm("r0") = (u32)a0;			\
+-	register unsigned long r1 asm("r1") = __a1;			\
+-	register unsigned long r2 asm("r2") = __a2;			\
+-	register unsigned long r3 asm("r3") = __a3
++	register unsigned long r0 SMCCC_REG(0) = (u32)a0;			\
++	register unsigned long r1 SMCCC_REG(1) = __a1;			\
++	register unsigned long r2 SMCCC_REG(2) = __a2;			\
++	register unsigned long r3 SMCCC_REG(3) = __a3
+ 
+ #define __declare_arg_4(a0, a1, a2, a3, a4, res)			\
+ 	typeof(a4) __a4 = a4;						\
+ 	__declare_arg_3(a0, a1, a2, a3, res);				\
+-	register unsigned long r4 asm("r4") = __a4
++	register unsigned long r4 SMCCC_REG(4) = __a4
+ 
+ #define __declare_arg_5(a0, a1, a2, a3, a4, a5, res)			\
+ 	typeof(a5) __a5 = a5;						\
+ 	__declare_arg_4(a0, a1, a2, a3, a4, res);			\
+-	register unsigned long r5 asm("r5") = __a5
++	register unsigned long r5 SMCCC_REG(5) = __a5
+ 
+ #define __declare_arg_6(a0, a1, a2, a3, a4, a5, a6, res)		\
+ 	typeof(a6) __a6 = a6;						\
+ 	__declare_arg_5(a0, a1, a2, a3, a4, a5, res);			\
+-	register unsigned long r6 asm("r6") = __a6
++	register unsigned long r6 SMCCC_REG(6) = __a6
+ 
+ #define __declare_arg_7(a0, a1, a2, a3, a4, a5, a6, a7, res)		\
+ 	typeof(a7) __a7 = a7;						\
+ 	__declare_arg_6(a0, a1, a2, a3, a4, a5, a6, res);		\
+-	register unsigned long r7 asm("r7") = __a7
++	register unsigned long r7 SMCCC_REG(7) = __a7
+ 
+ #define ___declare_args(count, ...) __declare_arg_ ## count(__VA_ARGS__)
+ #define __declare_args(count, ...)  ___declare_args(count, __VA_ARGS__)
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+index c13e7bd8b1..d1fe5381e9 100644
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -3001,6 +3001,7 @@ static inline int __skb_grow_rcsum(struct sk_buff *skb, unsigned int len)
+ }
+ 
+ #define rb_to_skb(rb) rb_entry_safe(rb, struct sk_buff, rbnode)
++
+ #define skb_rb_first(root) rb_to_skb(rb_first(root))
+ #define skb_rb_last(root)  rb_to_skb(rb_last(root))
+ #define skb_rb_next(skb)   rb_to_skb(rb_next(&(skb)->rbnode))
+diff --git a/include/linux/thread_info.h b/include/linux/thread_info.h
+index 46e3864c67..bf6a12040f 100644
+--- a/include/linux/thread_info.h
++++ b/include/linux/thread_info.h
+@@ -9,11 +9,9 @@
+ 
+ #include <linux/types.h>
+ #include <linux/bug.h>
++#include <linux/restart_block.h>
+ #include <linux/errno.h>
+ 
+-struct timespec;
+-struct compat_timespec;
+-
+ #ifdef CONFIG_THREAD_INFO_IN_TASK
+ /*
+  * For CONFIG_THREAD_INFO_IN_TASK kernels we need <asm/current.h> for the
+diff --git a/include/net/sock.h b/include/net/sock.h
+index 8cdae8e7ce..ff5dbd8187 100644
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -420,6 +420,7 @@ struct sock {
+ 	u32			sk_max_ack_backlog;
+ 	__u32			sk_priority;
+ 	__u32			sk_mark;
++	kuid_t			sk_uid;
+ 	spinlock_t		sk_peer_lock;
+ 	struct pid		*sk_peer_pid;
+ 	const struct cred	*sk_peer_cred;
+diff --git a/kernel/bpf/hashtab.c b/kernel/bpf/hashtab.c
+index 119bbeddc4..998f7466e6 100644
+--- a/kernel/bpf/hashtab.c
++++ b/kernel/bpf/hashtab.c
+@@ -163,7 +163,7 @@ static struct bpf_map *htab_map_alloc(union bpf_attr *attr)
+ 	BUILD_BUG_ON(offsetof(struct htab_elem, fnode.next) !=
+ 		     offsetof(struct htab_elem, hash_node.pprev));
+ 
+-	if (attr->map_flags & ~BPF_F_NO_PREALLOC)
++	if (attr->map_flags & ~HTAB_CREATE_FLAG_MASK)
+ 		/* reserved bits should not be used */
+ 		return ERR_PTR(-EINVAL);
+ 
+diff --git a/kernel/cpu.c b/kernel/cpu.c
+index ba2db444a4..26637ed9e3 100644
+--- a/kernel/cpu.c
++++ b/kernel/cpu.c
+@@ -2307,3 +2307,23 @@ bool cpu_mitigations_auto_nosmt(void)
+ 	return cpu_mitigations == CPU_MITIGATIONS_AUTO_NOSMT;
+ }
+ EXPORT_SYMBOL_GPL(cpu_mitigations_auto_nosmt);
++
++static ATOMIC_NOTIFIER_HEAD(idle_notifier);
++
++void idle_notifier_register(struct notifier_block *n)
++{
++	atomic_notifier_chain_register(&idle_notifier, n);
++}
++EXPORT_SYMBOL_GPL(idle_notifier_register);
++
++void idle_notifier_unregister(struct notifier_block *n)
++{
++	atomic_notifier_chain_unregister(&idle_notifier, n);
++}
++EXPORT_SYMBOL_GPL(idle_notifier_unregister);
++
++void idle_notifier_call_chain(unsigned long val)
++{
++	atomic_notifier_call_chain(&idle_notifier, val, NULL);
++}
++EXPORT_SYMBOL_GPL(idle_notifier_call_chain);
+diff --git a/kernel/exit.c b/kernel/exit.c
+index 46269bb9dc..a3e925ea61 100644
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -794,6 +794,8 @@ void __noreturn do_exit(long code)
+ 
+ 	exit_signals(tsk);  /* sets PF_EXITING */
+ 
++	schedtune_exit_task(tsk);
++
+ 	/* sync mm's RSS info before statistics gathering */
+ 	if (tsk->mm)
+ 		sync_mm_rss(tsk->mm);
+diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
+index ef4123b57e..090dade622 100644
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -1310,7 +1310,7 @@ void __init setup_log_buf(int early)
+ 	}
+ 
+ 	if (unlikely(!new_log_buf)) {
+-		pr_err("log_buf_len: %lu bytes not available\n",
++		pr_notice("log_buf_len: %lu bytes not available\n",
+ 			new_log_buf_len);
+ 		return;
+ 	}
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 1c791506ee..253644761f 100755
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -1205,10 +1205,22 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
+ 	if (cpumask_equal(&p->cpus_allowed, new_mask))
+ 		goto out;
+ 
+-	dest_cpu = cpumask_any_and(cpu_valid_mask, new_mask);
++	cpumask_andnot(&allowed_mask, new_mask, cpu_isolated_mask);
++	cpumask_and(&allowed_mask, &allowed_mask, cpu_valid_mask);
++
++	dest_cpu = cpumask_any(&allowed_mask);
+ 	if (dest_cpu >= nr_cpu_ids) {
+-		ret = -EINVAL;
+-		goto out;
++		/* If p is a kthread, ignore isolated mask. */
++		if (p->flags & PF_KTHREAD)
++			cpumask_and(&allowed_mask, cpu_valid_mask, new_mask);
++		else
++			cpumask_andnot(&allowed_mask,
++					cpu_valid_mask, cpu_isolated_mask);
++		dest_cpu = cpumask_any(&allowed_mask);
++		if (dest_cpu >= nr_cpu_ids) {
++			ret = -EINVAL;
++			goto out;
++		}
+ 	}
+ 
+ 	do_set_cpus_allowed(p, new_mask);
+diff --git a/kernel/sched/cputime.c b/kernel/sched/cputime.c
+index cc73728a61..1a15aac3d4 100644
+--- a/kernel/sched/cputime.c
++++ b/kernel/sched/cputime.c
+@@ -84,6 +84,13 @@ void irqtime_account_irq(struct task_struct *curr)
+ 		irqtime_account_delta(irqtime, delta, CPUTIME_IRQ);
+ 	else if (in_serving_softirq() && curr != this_cpu_ksoftirqd())
+ 		irqtime_account_delta(irqtime, delta, CPUTIME_SOFTIRQ);
++#ifdef CONFIG_SCHED_WALT
++	else
++		account = false;
++
++	if (account)
++		walt_account_irqtime(cpu, curr, delta, wallclock);
++#endif
+ }
+ EXPORT_SYMBOL_GPL(irqtime_account_irq);
+ 
+diff --git a/kernel/softirq.c b/kernel/softirq.c
+index 017cbd50ee..d2d2ffe1e9 100644
+--- a/kernel/softirq.c
++++ b/kernel/softirq.c
+@@ -81,21 +81,6 @@ static void wakeup_softirqd(void)
+ 		wake_up_process(tsk);
+ }
+ 
+-/*
+- * If ksoftirqd is scheduled, we do not want to process pending softirqs
+- * right now. Let ksoftirqd handle this at its own rate, to get fairness,
+- * unless we're doing some of the synchronous softirqs.
+- */
+-#define SOFTIRQ_NOW_MASK ((1 << HI_SOFTIRQ) | (1 << TASKLET_SOFTIRQ))
+-static bool ksoftirqd_running(unsigned long pending)
+-{
+-	struct task_struct *tsk = __this_cpu_read(ksoftirqd);
+-
+-	if (pending & SOFTIRQ_NOW_MASK)
+-		return false;
+-	return tsk && (tsk->state == TASK_RUNNING);
+-}
+-
+ /*
+  * preempt_count and SOFTIRQ_OFFSET usage:
+  * - preempt_count is changed by SOFTIRQ_OFFSET on entering or leaving
+@@ -341,7 +326,7 @@ asmlinkage __visible void do_softirq(void)
+ 
+ 	pending = local_softirq_pending();
+ 
+-	if (pending && !ksoftirqd_running(pending))
++	if (pending)
+ 		do_softirq_own_stack();
+ 
+ 	local_irq_restore(flags);
+@@ -368,9 +353,6 @@ void irq_enter(void)
+ 
+ static inline void invoke_softirq(void)
+ {
+-	if (ksoftirqd_running(local_softirq_pending()))
+-		return;
+-
+ 	if (!force_irqthreads) {
+ #ifdef CONFIG_HAVE_IRQ_EXIT_ON_IRQ_STACK
+ 		/*
+diff --git a/kernel/time/hrtimer.c b/kernel/time/hrtimer.c
+index f491eb543b..53423ab8dc 100644
+--- a/kernel/time/hrtimer.c
++++ b/kernel/time/hrtimer.c
+@@ -892,7 +892,7 @@ static int enqueue_hrtimer(struct hrtimer *timer,
+ 	base->cpu_base->active_bases |= 1 << base->index;
+ 
+ 	/* Pairs with the lockless read in hrtimer_is_queued() */
+-	WRITE_ONCE(timer->state, HRTIMER_STATE_ENQUEUED);
++	WRITE_ONCE(timer->state, timer->state | HRTIMER_STATE_ENQUEUED);
+ 
+ 	return timerqueue_add(&base->active, &timer->node);
+ }
+@@ -913,10 +913,8 @@ static void __remove_hrtimer(struct hrtimer *timer,
+ {
+ 	struct hrtimer_cpu_base *cpu_base = base->cpu_base;
+ 
+-	/* Pairs with the lockless read in hrtimer_is_queued() */
+-	WRITE_ONCE(timer->state, newstate);
+-	if (!(state & HRTIMER_STATE_ENQUEUED))
+-		return;
++	if (!(timer->state & HRTIMER_STATE_ENQUEUED))
++		goto out;
+ 
+ 	if (!timerqueue_del(&base->active, &timer->node))
+ 		cpu_base->active_bases &= ~(1 << base->index);
+@@ -939,7 +937,8 @@ out:
+ 	 * We need to preserve PINNED state here, otherwise we may end up
+ 	 * migrating pinned hrtimers as well.
+ 	 */
+-	timer->state = newstate | (timer->state & HRTIMER_STATE_PINNED);
++	/* Pairs with the lockless read in hrtimer_is_queued() */
++	WRITE_ONCE(timer->state, newstate | (timer->state & HRTIMER_STATE_PINNED));
+ }
+ 
+ /*
+diff --git a/net/core/fib_rules.c b/net/core/fib_rules.c
+index 8194cc49b0..5473af8cb4 100644
+--- a/net/core/fib_rules.c
++++ b/net/core/fib_rules.c
+@@ -471,6 +471,21 @@ int fib_nl_newrule(struct sk_buff *skb, struct nlmsghdr *nlh)
+ 	if (rule->l3mdev && rule->table)
+ 		goto errout_free;
+ 
++	if (tb[FRA_UID_RANGE]) {
++		if (current_user_ns() != net->user_ns) {
++			err = -EPERM;
++			goto errout_free;
++		}
++
++		rule->uid_range = nla_get_kuid_range(tb);
++
++		if (!uid_range_set(&rule->uid_range) ||
++		    !uid_lte(rule->uid_range.start, rule->uid_range.end))
++			goto errout_free;
++	} else {
++		rule->uid_range = fib_kuid_range_unset;
++	}
++
+ 	if ((nlh->nlmsg_flags & NLM_F_EXCL) &&
+ 	    rule_exists(ops, frh, tb, rule)) {
+ 		err = -EEXIST;
+diff --git a/net/ipv4/fib_frontend.c b/net/ipv4/fib_frontend.c
+index 4c4f960802..d612d40379 100644
+--- a/net/ipv4/fib_frontend.c
++++ b/net/ipv4/fib_frontend.c
+@@ -282,19 +282,19 @@ __be32 fib_compute_spec_dst(struct sk_buff *skb)
+ 		return ip_hdr(skb)->daddr;
+ 
+ 	in_dev = __in_dev_get_rcu(dev);
+-	BUG_ON(!in_dev);
+ 
+ 	net = dev_net(dev);
+ 
+ 	scope = RT_SCOPE_UNIVERSE;
+ 	if (!ipv4_is_zeronet(ip_hdr(skb)->saddr)) {
++		bool vmark = in_dev && IN_DEV_SRC_VMARK(in_dev);
+ 		struct flowi4 fl4 = {
+ 			.flowi4_iif = LOOPBACK_IFINDEX,
+ 			.flowi4_oif = l3mdev_master_ifindex_rcu(dev),
+ 			.daddr = ip_hdr(skb)->saddr,
+ 			.flowi4_tos = ip_hdr(skb)->tos & IPTOS_RT_MASK,
+ 			.flowi4_scope = scope,
+-			.flowi4_mark = IN_DEV_SRC_VMARK(in_dev) ? skb->mark : 0,
++			.flowi4_mark = vmark ? skb->mark : 0,
+ 		};
+ 		if (!fib_lookup(net, &fl4, &res, 0))
+ 			return FIB_RES_PREFSRC(net, res);
+diff --git a/net/ipv6/route.c b/net/ipv6/route.c
+index ef7979b0a1..6d0024ddc3 100644
+--- a/net/ipv6/route.c
++++ b/net/ipv6/route.c
+@@ -1448,7 +1448,7 @@ void ip6_sk_update_pmtu(struct sk_buff *skb, struct sock *sk, __be32 mtu)
+ 	if (!oif && skb->dev)
+ 		oif = l3mdev_master_ifindex(skb->dev);
+ 
+-	ip6_update_pmtu(skb, sock_net(sk), mtu, oif, sk->sk_mark);
++	ip6_update_pmtu(skb, sock_net(sk), mtu, oif, sk->sk_mark, sk->sk_uid);
+ 
+ 	dst = __sk_dst_get(sk);
+ 	if (!dst || !dst->obsolete ||
+diff --git a/net/netfilter/xt_bpf.c b/net/netfilter/xt_bpf.c
+index 6f8eefe888..a8df0a9d68 100644
+--- a/net/netfilter/xt_bpf.c
++++ b/net/netfilter/xt_bpf.c
+@@ -27,12 +27,9 @@ static int __bpf_mt_check_bytecode(struct sock_filter *insns, __u16 len,
+ {
+ 	struct sock_fprog_kern program;
+ 
+-	if (info->bpf_program_num_elem > XT_BPF_MAX_NUM_INSTR)
++	if (len > XT_BPF_MAX_NUM_INSTR)
+ 		return -EINVAL;
+ 
+-	program.len = info->bpf_program_num_elem;
+-	program.filter = info->bpf_program;
+-
+ 	program.len = len;
+ 	program.filter = insns;
+ 
+diff --git a/sound/core/rawmidi.c b/sound/core/rawmidi.c
+index 74ac816a47..91c0ae7ff7 100644
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1015,6 +1015,8 @@ static long snd_rawmidi_kernel_read1(struct snd_rawmidi_substream *substream,
+  out:
+ 	snd_rawmidi_buffer_unref(runtime);
+ 	spin_unlock_irqrestore(&runtime->lock, flags);
++	if (userbuf)
++		mutex_unlock(&runtime->realloc_mutex);
+ 	return result > 0 ? result : err;
+ }
+ 

@@ -1,0 +1,19 @@
+{
+  "id": "dunya-saatleri",
+  "ad": "Dünya Saatleri",
+  "aciklama": "Dört şehrin saati bir arada; kadran orada gündüzse açık, geceyse koyu.",
+  "kategori": "Saat",
+  "simge": "F01E7",
+  "renk": "#FF9F0A",
+  "sira": 12,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "sehirler", "tur": "konumlar", "baslik": "Şehirler", "enCok": 4,
+      "varsayilan": [
+        { "ad": "İstanbul", "enlem": 41.0138, "boylam": 28.9497, "tz": "Europe/Istanbul" },
+        { "ad": "Londra", "enlem": 51.5085, "boylam": -0.1257, "tz": "Europe/London" },
+        { "ad": "New York", "enlem": 40.7143, "boylam": -74.006, "tz": "America/New_York" },
+        { "ad": "Tokyo", "enlem": 35.6895, "boylam": 139.6917, "tz": "Asia/Tokyo" }
+      ] }
+  ]
+}

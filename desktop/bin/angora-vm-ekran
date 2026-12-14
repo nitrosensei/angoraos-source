@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+"""Sanal makinede ekranı pencereye sığdırma (oturum hizmeti; oturum betiği arka planda başlatır).
+
+VMware, VirtualBox (VMSVGA), QEMU/Proxmox (virtio-gpu, QXL) ve Hyper-V, sanal makinenin penceresi büyütülüp
+küçültülünce ekranın "önerilen çözünürlüğünü" değiştirir ve bir ekran olayı (udev "change") gönderir. KWin bu
+olayda yeni çözünürlüğü listeye ekler ama ekranı kendiliğinden ona geçirmeyebilir. Bu yardımcı, önerilen
+çözünürlük değiştiğinde onu kscreen-doctor ile uygular. Gerçek bilgisayarlarda hiçbir şey yapmadan çıkar.
+Kullanıcının Ayarlar → Ekranlar'da seçtiği çözünürlük, sanal makine penceresi yeniden boyutlanana dek korunur."""
+import glob
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+
+
+def calis(komut, zaman=10):
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def sanal_makine():
+    k, c = calis(["systemd-detect-virt", "--vm"], zaman=5)
+    return k == 0 and c.strip() not in ("", "none")
+
+
+def onerilenler():
+    """{çıkış adı: "GENxBOY"}: çekirdeğin ilk sıraya koyduğu (önerilen) kip."""
+    d = {}
+    for yol in glob.glob("/sys/class/drm/card*-*"):
+        try:
+            if open(yol + "/status").read().strip() != "connected":
+                continue
+            ilk = open(yol + "/modes").readline().strip()
+        except OSError:
+            continue
+        if ilk:
+            d[os.path.basename(yol).split("-", 1)[1]] = ilk.split("i")[0]   # "1024x768i" → "1024x768"
+    return d
+
+
+def uygula(cikis, boyut):
+    """True: uygulandı ya da gerek yok (ekran kapalı/yok). False: KWin yeni kipi henüz listelemedi, sonra denenir."""
+    k, c = calis(["kscreen-doctor", "-j"])
+    if k != 0:
+        return False
+    try:
+        cikislar = json.loads(c).get("outputs", [])
+    except ValueError:
+        return False
+    o = next((x for x in cikislar if x.get("name") == cikis and x.get("connected") and x.get("enabled", True)), None)
+    if not o:
+        return True
+    try:
+        en, boy = (int(x) for x in boyut.split("x"))
+    except ValueError:
+        return True
+    uyan = [m for m in o.get("modes", []) if (m.get("size") or {}).get("width") == en
+            and (m.get("size") or {}).get("height") == boy]
+    if not uyan:
+        return False
+    tercih = [str(x) for x in o.get("preferredModes", [])]
+    m = next((m for m in uyan if str(m.get("id")) in tercih), None) or max(uyan, key=lambda m: m.get("refreshRate", 0))
+    if str(m.get("id")) != str(o.get("currentModeId")):
+        return calis(["kscreen-doctor", f"output.{cikis}.mode.{m.get('id')}"], zaman=15)[0] == 0
+    return True
+
+
+def main():
+    if not sanal_makine():
+        return 0
+    try:
+        izle = subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    except OSError:
+        return 1
+    w = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    soket = w if os.path.isabs(w) else os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), w)
+    son = onerilenler()
+    bekleyen = False
+    deneme = 0
+    while True:
+        hazir, _, _ = select.select([izle.stdout], [], [], 0.6 if bekleyen else 30)
+        if not hazir and not bekleyen:
+            if not os.path.exists(soket):   # oturum kapandı
+                izle.terminate()
+                return 0
+            continue
+        if hazir:
+            satir = izle.stdout.readline()
+            if not satir:          # udevadm kapandı
+                return 1
+            if "change" in satir or " add " in satir:
+                bekleyen, deneme = True, 0
+            continue
+        # Olay yağmuru dindi (pencere sürüklenerek boyutlanırken art arda gelir): bir kez uygula.
+        # KWin yeni kipi biraz geç listeleyebilir: olmazsa birkaç kez daha denenir.
+        bekleyen = False
+        simdi = onerilenler()
+        for cikis, boyut in simdi.items():
+            if son.get(cikis) == boyut:
+                continue
+            if uygula(cikis, boyut) or deneme >= 5:
+                son[cikis] = boyut
+            else:
+                bekleyen = True
+        for cikis in list(son):
+            if cikis not in simdi:
+                del son[cikis]
+        deneme += 1
+        if bekleyen:
+            time.sleep(0.4)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

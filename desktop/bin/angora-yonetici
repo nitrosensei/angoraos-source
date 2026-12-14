@@ -1,0 +1,141 @@
+#!/bin/bash
+# AngoraOS yönetici yardımcısı: kök yetkisi gereken sınırlı işler (pkexec / sudo ile çağrılır).
+set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+[ "$(id -u)" = 0 ] || { echo "kök yetkisi gerekiyor" >&2; exit 1; }
+gecerli_ad() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; }
+case "${1:-}" in
+  guncelle-denetle)
+    apt-get update -qq
+    apt list --upgradable 2>/dev/null | tail -n +2
+    # Aygıt yazılımı (UEFI/BIOS, SSD, dock, dokunmatik yüzey…): LVFS üzerinden fwupd. Satır: AYGIT|ad|yeni|eski
+    if command -v fwupdmgr >/dev/null; then
+      timeout 120 fwupdmgr refresh --force -y >/dev/null 2>&1 || true
+      timeout 60 fwupdmgr get-updates --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    for d in json.load(sys.stdin).get("Devices", []):
+        r = (d.get("Releases") or [{}])[0]
+        if r.get("Version"):
+            print("AYGIT|%s|%s|%s" % (d.get("Name", "").replace("|", " "), r["Version"], d.get("Version", "")))
+except ValueError:
+    pass' || true
+    fi ;;
+  guncelle-yukle)
+    apt-get -y -q -o Dpkg::Options::=--force-confold full-upgrade
+    flatpak update -y --noninteractive --system 2>/dev/null || true
+    # UEFI aygıt yazılımı bir sonraki yeniden başlatmada yazılır (fwupd kapsülü)
+    if command -v fwupdmgr >/dev/null; then
+      timeout 1800 fwupdmgr update -y --no-reboot-check >/dev/null 2>&1 || true
+    fi ;;
+  kullanici-ekle)
+    ad="$2"; tam="$3"; yonetici="$4"
+    gecerli_ad "$ad" || { echo "Geçersiz kullanıcı adı: $ad" >&2; exit 2; }
+    read -r parola
+    gruplar="audio,video,input,render,plugdev,netdev,bluetooth,lpadmin"
+    [ "$yonetici" = 1 ] && gruplar="sudo,$gruplar"
+    mevcut=$(for g in ${gruplar//,/ }; do getent group "$g" >/dev/null && printf '%s,' "$g"; done)
+    useradd -m -s /bin/bash -c "$tam" -G "${mevcut%,}" "$ad"
+    printf '%s:%s\n' "$ad" "$parola" | chpasswd ;;
+  kullanici-sil)
+    ad="$2"
+    gecerli_ad "$ad" || exit 2
+    uid=$(id -u "$ad"); [ "$uid" -ge 1000 ] || { echo "Sistem hesabı silinemez" >&2; exit 2; }
+    [ "$ad" != "${PKEXEC_UID:+$(id -nu "$PKEXEC_UID")}" ] || { echo "Kendi hesabınızı silemezsiniz" >&2; exit 2; }
+    # Parmak izleri (okuyucu belleği dahil) ve yönetici onayı kaydı da silinir
+    /usr/lib/angora/angora-parmak sil hepsi --kullanici "$ad" >/dev/null 2>&1 || true
+    [ -f /etc/angora/parmak-izi-yonetici ] && sed -i "/^${ad}\$/d" /etc/angora/parmak-izi-yonetici || true
+    userdel -r "$ad" ;;
+  parmak-yonetici)
+    # Ayarlar → Parmak İzi ve Şifre → "Yönetici onayı": sudo ve yönetici onayı pencerelerinde parmak izi
+    # (PAM: /etc/pam.d/angora-parmak-izi bu listeyi okur). Yalnız kendi hesabı için.
+    ad="$2"; ac="${3:-0}"
+    gecerli_ad "$ad" || exit 2
+    if [ -n "${PKEXEC_UID:-}" ] && [ "$ad" != "$(id -nu "$PKEXEC_UID")" ]; then
+      echo "Yalnız kendi hesabınız için değiştirebilirsiniz" >&2; exit 2
+    fi
+    id "$ad" >/dev/null 2>&1 || { echo "Böyle bir hesap yok: $ad" >&2; exit 2; }
+    L=/etc/angora/parmak-izi-yonetici
+    mkdir -p /etc/angora
+    { [ -f "$L" ] && grep -vxF -- "$ad" "$L" || true; [ "$ac" = 1 ] && echo "$ad" || true; } > "$L.yeni"
+    chmod 644 "$L.yeni"; mv -f "$L.yeni" "$L" ;;
+  guvenlik-duvari)
+    # Güvenlik duvarı aç/kapat (durum herkesçe okunur: /etc/ufw/ufw.conf ENABLED=yes|no)
+    command -v ufw >/dev/null || { echo "Güvenlik duvarı kurulu değil" >&2; exit 2; }
+    case "${2:-}" in
+      1) ufw --force enable >/dev/null ;;
+      0) ufw disable >/dev/null ;;
+      *) exit 2 ;;
+    esac ;;
+  otomatik-giris)
+    # Giriş ekranında parola sormadan bu hesaba gir (yalnız kendi hesabı için). 0: kapat
+    ad="$2"; ac="${3:-0}"
+    gecerli_ad "$ad" || exit 2
+    if [ -n "${PKEXEC_UID:-}" ] && [ "$ad" != "$(id -nu "$PKEXEC_UID")" ]; then
+      echo "Yalnız kendi hesabınız için değiştirebilirsiniz" >&2; exit 2
+    fi
+    mkdir -p /etc/sddm.conf.d
+    if [ "$ac" = 1 ]; then
+      id "$ad" >/dev/null 2>&1 || { echo "Böyle bir hesap yok: $ad" >&2; exit 2; }
+      printf '[Autologin]\nUser=%s\nSession=angora\nRelogin=false\n' "$ad" > /etc/sddm.conf.d/20-otomatik.conf
+    else
+      rm -f /etc/sddm.conf.d/20-otomatik.conf
+    fi ;;
+  sarj-siniri)
+    # Ayarlar → Pil → "Şarjı %80'de durdur": pilin charge_control_end_threshold'u (yalnız destekleyen dizüstülerde).
+    # Kalıcı: udev kuralı her açılışta (ve pil yeniden algılanınca) aynı sınırı yazar. 100 = sınır yok (kural silinir).
+    s="${2:-}"
+    [[ "$s" =~ ^(80|100)$ ]] || exit 2
+    yazildi=0
+    for p in /sys/class/power_supply/*; do
+      [ "$(cat "$p/type" 2>/dev/null)" = Battery ] && [ -w "$p/charge_control_end_threshold" ] || continue
+      echo "$s" > "$p/charge_control_end_threshold" && yazildi=1
+    done
+    [ "$yazildi" = 1 ] || { echo "Bu bilgisayarın pili şarj sınırını desteklemiyor" >&2; exit 2; }
+    K=/etc/udev/rules.d/90-angora-sarj-siniri.rules
+    if [ "$s" = 100 ]; then rm -f "$K"
+    else
+      printf 'SUBSYSTEM=="power_supply", ATTR{type}=="Battery", TEST=="charge_control_end_threshold", ATTR{charge_control_end_threshold}="%s"\n' "$s" > "$K"
+    fi ;;
+  guc-dugmesi)
+    # Ayarlar → Güç → "Güç düğmesine basınca": systemd-logind HandlePowerKey (uzun basış her zaman kapatır)
+    case "${2:-}" in suspend|poweroff|hibernate|ignore) ;; *) exit 2 ;; esac
+    mkdir -p /etc/systemd/logind.conf.d
+    printf '[Login]\nHandlePowerKey=%s\nHandlePowerKeyLongPress=poweroff\n' "$2" > /etc/systemd/logind.conf.d/zz-angora-guc-dugmesi.conf
+    systemctl kill -s HUP systemd-logind ;;
+  kapak)
+    # Ayarlar → Pil → "Kapak kapanınca": prizde ve pilde aynı davranış; harici ekrana bağlıyken (yuva) hiçbir şey
+    # yapılmaz, iş harici ekranda sürer. "lock": yalnız ekran kilitlenip kapanır.
+    case "${2:-}" in suspend|lock|ignore|poweroff|hibernate) ;; *) exit 2 ;; esac
+    mkdir -p /etc/systemd/logind.conf.d
+    printf '[Login]\nHandleLidSwitch=%s\nHandleLidSwitchExternalPower=%s\nHandleLidSwitchDocked=ignore\n' "$2" "$2" \
+      > /etc/systemd/logind.conf.d/zz-angora-kapak.conf
+    systemctl kill -s HUP systemd-logind ;;
+  paket-kur)
+    # Mağaza: kullanıcının seçtiği .deb dosyasını bağımlılıklarıyla kurar. Dosya önce yalnız kökün yazabildiği bir
+    # klasöre kopyalanır (denetimle kurulum arasında değiştirilemesin; apt'nin _apt kullanıcısı da okuyabilsin).
+    f="${2:-}"
+    [ -f "$f" ] && [ "${f##*.}" = deb ] || { echo "geçerli bir .deb dosyası değil" >&2; exit 2; }
+    g=$(mktemp -d /var/tmp/angora-deb.XXXXXX); trap 'rm -rf "$g"' EXIT
+    cp -- "$f" "$g/paket.deb"; chmod 755 "$g"; chmod 644 "$g/paket.deb"
+    ad=$(dpkg-deb -f "$g/paket.deb" Package) || { echo "paket okunamadı" >&2; exit 2; }
+    case "$ad" in angora|angora-*|linux-image-*|base-files|systemd|libc6|dpkg|apt)
+      echo "korumali: bu paket sistemin parçası, yalnız Yazılım Güncelleme ile değişir" >&2; exit 3 ;; esac
+    apt-get -y -q -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$g/paket.deb" ;;
+  paket-kaldir)
+    # Mağaza: sistem paketini kaldırır. Sistemin kendisini bozacak kaldırmalar reddedilir: zorunlu paketler ve
+    # kaldırınca AngoraOS paketlerini de götürecek olanlar.
+    ad="${2:-}"
+    [[ "$ad" =~ ^[a-z0-9][a-z0-9+.-]{1,80}$ ]] || { echo "geçersiz paket adı" >&2; exit 2; }
+    dpkg-query -W -f='${db:Status-Status}' "$ad" 2>/dev/null | grep -qx installed || { echo "not installed" >&2; exit 2; }
+    oz=$(dpkg-query -W -f='${Essential} ${Priority}' "$ad")
+    case "$ad" in angora|angora-*|linux-image-*) oz="yes" ;; esac
+    case "$oz" in yes*|*required|*important) echo "korumali: bu paket sistemin çalışması için gerekli" >&2; exit 3 ;; esac
+    if apt-get -s -q remove "$ad" | awk '/^Remv /{print $2}' | grep -Eq '^(angora|angora-.*|linux-image-.*|systemd|network-manager|kwin-wayland)$'; then
+      echo "korumali: bu paket kaldırılırsa AngoraOS bileşenleri de kaldırılır" >&2; exit 3
+    fi
+    apt-get -y -q -o DPkg::Lock::Timeout=120 remove "$ad" ;;
+  *)
+    echo "kullanım: angora-yonetici paket-kur DOSYA.deb|paket-kaldir PAKET|guncelle-denetle|guncelle-yukle|kullanici-ekle AD TAMAD 0/1|kullanici-sil AD|parmak-yonetici AD 0/1|guvenlik-duvari 0/1|otomatik-giris AD 0/1|sarj-siniri 80/100|guc-dugmesi EYLEM|kapak EYLEM" >&2
+    exit 2 ;;
+esac

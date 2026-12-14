@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=AngoraOS
+Description=Sessiz açılış: logo ve ilerleme çubuğu
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/angora
+ScriptFile=/usr/share/plymouth/themes/angora/angora.script

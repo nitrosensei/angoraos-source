@@ -1,0 +1,28 @@
+#!/bin/sh
+# AngoraOS Mobile: aygıta özgü donanım yolunu yazar (kök betikleri için; Python karşılığı desktop/angora/aygit.py).
+#   aygit-yol arka-isik | titresim | pil
+# Sıra: /etc/angora/aygit'teki değer (aygıt profili, distro/mobil/aygit/<kod>/aygit.conf) → sysfs algılama.
+# Bulunamazsa hiçbir şey yazmaz, 1 ile çıkar.
+AYAR=/etc/angora/aygit
+deger() { [ -r "$AYAR" ] && sed -n "s/^$1=//p" "$AYAR" | tail -1 | tr -d "\"'"; }
+case "${1:-}" in
+  arka-isik)
+    for p in "$(deger ARKA_ISIK)" /sys/class/leds/lcd-backlight /sys/class/backlight/*; do
+      [ -n "$p" ] && [ -w "$p/brightness" -o -e "$p/brightness" ] && { echo "$p"; exit 0; }
+    done ;;
+  titresim)
+    for p in "$(deger TITRESIM)" /sys/class/leds/vibrator /sys/class/timed_output/vibrator; do
+      [ -n "$p" ] && { [ -e "$p/activate" ] || [ -e "$p/enable" ]; } && { echo "$p"; exit 0; }
+    done ;;
+  pil)
+    for p in "$(deger PIL)" /sys/class/power_supply/battery; do
+      [ -n "$p" ] && [ -e "$p/capacity" ] && { echo "$p"; exit 0; }
+    done
+    for p in /sys/class/power_supply/*; do
+      [ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue
+      [ "$(cat "$p/scope" 2>/dev/null)" = Device ] && continue
+      [ -e "$p/capacity" ] && { echo "$p"; exit 0; }
+    done ;;
+  *) echo "kullanım: aygit-yol arka-isik|titresim|pil" >&2; exit 2 ;;
+esac
+exit 1

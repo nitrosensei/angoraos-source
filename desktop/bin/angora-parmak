@@ -1,0 +1,421 @@
+#!/usr/bin/python3
+"""AngoraOS parmak izi yardımcısı: fprintd (net.reactivated.Fprint) istemcisi. Her satıra bir JSON olayı yazar.
+
+  angora-parmak durum   [--kullanici AD]   Okuyucu var mı, adı, kayıt kaç dokunuş sürer, kayıtlı parmaklar
+  angora-parmak kaydet  PARMAK [--kullanici AD]   Parmak izi kaydı (her dokunuşta bir olay)
+  angora-parmak sil     PARMAK|hepsi [--kullanici AD]
+  angora-parmak dogrula [--kullanici AD]   Parmak izi bekler; tanınınca 0 ile çıkar (kilit ekranı)
+
+PARMAK fprintd adıdır: right-index-finger, left-thumb …
+--kullanici başka bir hesap için yalnız kök olarak kullanılabilir. Kurulum Yardımcısı'nın geçici hesabı
+(angora-ilk, sudo ile) yalnız henüz açılmamış hesap için kayıt/silme yapabilir; var olan hesaplara dokunamaz.
+SIGTERM / SIGINT ya da standart girdinin kapanması işlemi durdurur, okuyucu serbest bırakılır.
+Çıkış kodları: 0 tamam, 1 hata, 2 kayıtlı parmak izi yok, 3 okuyucu yok, 4 okuyucu bir an koptu (yeniden başlat)."""
+import glob
+import json
+import os
+import pwd
+import re
+import signal
+import sys
+
+SERVIS = "net.reactivated.Fprint"
+YONETICI_YOLU = "/net/reactivated/Fprint/Manager"
+HATA = "net.reactivated.Fprint.Error."
+PARMAKLAR = ("right-index-finger", "left-index-finger", "right-thumb", "left-thumb", "right-middle-finger",
+             "left-middle-finger", "right-ring-finger", "left-ring-finger", "right-little-finger", "left-little-finger")
+ILK = "angora-ilk"
+# libfprint'in kendi listesi: desteklenen ve "bilinen ama desteklenmeyen" USB okuyucular
+HWDB = ("/usr/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb", "/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb")
+
+KAYIT_ILETI = {
+    "enroll-retry-scan": "Okunamadı. Parmağınızı yeniden koyun.",
+    "enroll-swipe-too-short": "Parmağınızı biraz daha uzun tutun.",
+    "enroll-finger-not-centered": "Parmağınızı okuyucunun ortasına koyun.",
+    "enroll-remove-and-retry": "Parmağınızı kaldırıp yeniden koyun.",
+    "enroll-duplicate": "Bu parmak izi zaten kayıtlı. Başka bir parmak deneyin.",
+    "enroll-data-full": "Okuyucunun belleği dolu. Önce kayıtlı bir parmak izini silin.",
+    "enroll-disconnected": "Okuyucuyla bağlantı bir an koptu. Yeniden deneyin.",
+    "enroll-failed": "Parmak izi kaydedilemedi. Yeniden deneyin.",
+    "enroll-unknown-error": "Parmak izi kaydedilemedi. Yeniden deneyin.",
+    "enroll-completed": "Parmak izi eklendi.",
+}
+DOGRULA_ILETI = {
+    "verify-match": "Tanındı",
+    "verify-no-match": "Parmak izi tanınmadı",
+    "verify-retry-scan": "Okunamadı, yeniden deneyin",
+    "verify-swipe-too-short": "Parmağınızı biraz daha uzun tutun",
+    "verify-finger-not-centered": "Parmağınızı okuyucunun ortasına koyun",
+    "verify-remove-and-retry": "Parmağınızı kaldırıp yeniden koyun",
+    "verify-disconnected": "",
+    "verify-unknown-error": "Parmak izi okunamadı",
+}
+HATA_ILETI = {
+    "NoSuchDevice": "Parmak izi okuyucu bulunamadı.",
+    "PermissionDenied": "Bu işlem için izin verilmedi.",
+    "AlreadyInUse": "Parmak izi okuyucu şu anda başka bir işlemde kullanılıyor.",
+    "NoEnrolledPrints": "Kayıtlı parmak izi yok.",
+    "PrintsNotDeleted": "Parmak izi silinemedi.",
+    "ClaimDevice": "Parmak izi okuyucu hazırlanamadı.",
+    "Internal": "Parmak izi okuyucuda bir sorun oluştu.",
+}
+
+
+def yaz(**olay):
+    try:
+        print(json.dumps(olay, ensure_ascii=False), flush=True)
+    except (BrokenPipeError, OSError):     # çağıran kapandı
+        os._exit(1)
+
+
+def hata_adi(h):
+    ad = h.get_dbus_name() if hasattr(h, "get_dbus_name") else ""
+    return (ad or "")[len(HATA):] if (ad or "").startswith(HATA) else (ad or "")
+
+
+def hata_iletisi(h):
+    ad = hata_adi(h)
+    if ad in HATA_ILETI:
+        return HATA_ILETI[ad]
+    if "AccessDenied" in ad or "NotAuthorized" in ad:
+        return HATA_ILETI["PermissionDenied"]
+    if "ServiceUnknown" in ad or "NameHasNoOwner" in ad or "Spawn" in ad:
+        return "Parmak izi hizmeti çalışmıyor."
+    if "NoReply" in ad or "Timeout" in ad:
+        return "Parmak izi okuyucu yanıt vermedi."
+    return "Parmak izi okuyucuda bir sorun oluştu."
+
+
+# ── Donanım (fprintd'siz): okuyucu takılı ama libfprint desteklemiyor mu? ──
+def hwdb_kimlikleri():
+    destekli, desteksiz = {}, set()
+    for yol in HWDB:
+        try:
+            satirlar = open(yol, encoding="utf-8").read().splitlines()
+        except OSError:
+            continue
+        bolum = None
+        for s in satirlar:
+            if s.startswith("# Supported by libfprint driver"):
+                bolum = s.split()[-1]
+            elif s.startswith("# Known unsupported"):
+                bolum = ""
+            m = re.match(r"usb:v([0-9A-Fa-f]{4})p([0-9A-Fa-f]{4})", s)
+            if m and bolum is not None:
+                k = (m.group(1) + ":" + m.group(2)).lower()
+                if bolum:
+                    destekli[k] = bolum
+                else:
+                    desteksiz.add(k)
+        break
+    return destekli, desteksiz
+
+
+def usb_kimlikleri():
+    kimlikler = []
+    for d in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            v = open(d + "/idVendor").read().strip().lower()
+            p = open(d + "/idProduct").read().strip().lower()
+        except OSError:
+            continue
+        kimlikler.append(v + ":" + p)
+    return kimlikler
+
+
+def desteksiz_okuyucu():
+    _destekli, desteksiz = hwdb_kimlikleri()
+    return next((k for k in usb_kimlikleri() if k in desteksiz), "")
+
+
+# ── fprintd ──────────────────────────────────────────────────────
+def hedef_kullanici(istenen, komut):
+    ben = pwd.getpwuid(os.getuid()).pw_name
+    if os.geteuid() == 0 and os.environ.get("SUDO_USER") == ILK and komut != "durum" and not istenen:
+        raise SystemExit(yaz(olay="hata", ileti=HATA_ILETI["PermissionDenied"]) or 1)
+    if not istenen or (istenen == ben and os.environ.get("SUDO_USER") != ILK):
+        return ben
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", istenen) or istenen in ("root", ILK):
+        raise SystemExit(yaz(olay="hata", ileti="Hesap adı geçersiz.") or 1)
+    if os.geteuid() != 0:
+        raise SystemExit(yaz(olay="hata", ileti=HATA_ILETI["PermissionDenied"]) or 1)
+    if os.environ.get("SUDO_USER") == ILK:
+        try:
+            pwd.getpwnam(istenen)
+            raise SystemExit(yaz(olay="hata", ileti=HATA_ILETI["PermissionDenied"]) or 1)
+        except KeyError:
+            pass        # henüz açılmamış hesap: Yardımcı kaydedebilir
+    return istenen
+
+
+class Okuyucu:
+    def __init__(self):
+        import dbus
+        from dbus.mainloop.glib import DBusGMainLoop
+        self.dbus = dbus
+        self.bus = dbus.SystemBus(mainloop=DBusGMainLoop())
+        yonetici = dbus.Interface(self.bus.get_object(SERVIS, YONETICI_YOLU), "net.reactivated.Fprint.Manager")
+        self.yol = yonetici.GetDefaultDevice(timeout=30)
+        nesne = self.bus.get_object(SERVIS, self.yol)
+        self.aygit = dbus.Interface(nesne, "net.reactivated.Fprint.Device")
+        o = dbus.Interface(nesne, "org.freedesktop.DBus.Properties").GetAll("net.reactivated.Fprint.Device")
+        self.ad = str(o.get("name", ""))
+        self.tur = str(o.get("scan-type", "press"))
+        self.asama = int(o.get("num-enroll-stages", 0))
+        self.sahip = False
+
+    def parmaklar(self, kullanici):
+        try:
+            return [str(p) for p in self.aygit.ListEnrolledFingers(kullanici, timeout=30)]
+        except self.dbus.DBusException as h:
+            if hata_adi(h) == "NoEnrolledPrints":
+                return []
+            raise
+
+    def al(self, kullanici):
+        self.aygit.Claim(kullanici, timeout=120)
+        self.sahip = True
+
+    def birak(self):
+        if self.sahip:
+            try:
+                self.aygit.Release(timeout=10)
+            except self.dbus.DBusException:
+                pass
+            self.sahip = False
+
+
+def okuyucu_ac():
+    """Okuyucu ya da (yoksa) None; hizmet hiç yoksa da None."""
+    try:
+        return Okuyucu(), None
+    except ImportError:
+        return None, "Parmak izi desteği kurulu değil."
+    except Exception as h:  # dbus.DBusException
+        ad = hata_adi(h)
+        if ad == "NoSuchDevice" or "ServiceUnknown" in ad:     # okuyucu yok / fprintd kurulu değil
+            return None, ""
+        return None, hata_iletisi(h)
+
+
+def dongu_kur(durdur):
+    """GLib döngüsü; SIGTERM/SIGINT ya da standart girdinin kapanması durdur()'u çağırır."""
+    from gi.repository import GLib
+    dongu = GLib.MainLoop()
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, s, lambda *_: (durdur(), False)[1])
+    try:
+        if not os.isatty(0):
+            def girdi(kaynak, kosul):
+                veri = os.read(0, 4096) if kosul & GLib.IO_IN else b""
+                if not veri:
+                    durdur()
+                    return False
+                return True
+            GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, girdi)
+    except OSError:
+        pass
+    return dongu, GLib
+
+
+def durum(kullanici):
+    o, hata = okuyucu_ac()
+    if not o:
+        yaz(olay="durum", okuyucu=False, desteksiz=desteksiz_okuyucu(), hata=hata or "")
+        return 3
+    # Liste okunamazsa (ör. yetki yok) boş liste DEĞİL hata bildirilir: "kayıtlı parmak yok" sanılmasın
+    hata = ""
+    try:
+        parmaklar = o.parmaklar(kullanici)
+    except o.dbus.DBusException as h:
+        parmaklar, hata = [], hata_iletisi(h)
+    yaz(olay="durum", okuyucu=True, ad=o.ad, tur=o.tur, asama=o.asama, parmaklar=parmaklar, desteksiz="", hata=hata)
+    return 0
+
+
+def kaydet(kullanici, parmak):
+    if parmak not in PARMAKLAR:
+        yaz(olay="hata", ileti="Geçersiz parmak.")
+        return 1
+    o, hata = okuyucu_ac()
+    if not o:
+        yaz(olay="hata", ileti=hata or HATA_ILETI["NoSuchDevice"])
+        return 3
+    sonuc = {"kod": 1, "basladi": False, "gecen": 0}
+    dongu = None
+
+    def bitir(kod):
+        sonuc["kod"] = kod
+        if dongu and dongu.is_running():
+            dongu.quit()
+
+    def durum_geldi(s, bitti):
+        s, bitti = str(s), bool(bitti)
+        if s == "enroll-stage-passed":
+            sonuc["gecen"] += 1
+            yari = o.asama > 0 and sonuc["gecen"] >= (o.asama + 1) // 2
+            ileti = ("Şimdi parmağınızın kenarlarını okutun." if yari else "Güzel. Parmağınızı kaldırıp yeniden koyun.") \
+                if o.tur != "swipe" else "Güzel. Bir kez daha kaydırın."
+        elif s == "enroll-swipe-too-short" and o.tur == "swipe":
+            ileti = "Kaydırma kısa kaldı. Parmağınızı baştan sona kaydırın."
+        else:
+            ileti = KAYIT_ILETI.get(s, "Yeniden deneyin.")
+        yaz(olay="kayit", sonuc=s, ileti=ileti, bitti=bitti, gecen=sonuc["gecen"], asama=o.asama,
+            basarili=s == "enroll-completed")
+        if bitti:
+            bitir(0 if s == "enroll-completed" else 1)
+
+    dongu, GLib = dongu_kur(lambda: bitir(1))
+    try:
+        o.al(kullanici)
+        o.aygit.connect_to_signal("EnrollStatus", durum_geldi)
+        yaz(olay="basladi", ad=o.ad, tur=o.tur, asama=o.asama,
+            ileti="Parmağınızı okuyucu üzerinde kaydırın." if o.tur == "swipe" else "Parmağınızı okuyucuya koyup kaldırın.")
+        # Yetki penceresi (polkit) açılabilir: uzun bekleme süresi
+        o.aygit.EnrollStart(parmak, timeout=600)
+        sonuc["basladi"] = True
+        dongu.run()
+    except o.dbus.DBusException as h:
+        yaz(olay="hata", ileti=hata_iletisi(h))
+        sonuc["kod"] = 1
+    finally:
+        if sonuc["basladi"]:
+            try:
+                o.aygit.EnrollStop(timeout=10)
+            except o.dbus.DBusException:
+                pass
+        o.birak()
+    return sonuc["kod"]
+
+
+def sil(kullanici, parmak):
+    if parmak != "hepsi" and parmak not in PARMAKLAR:
+        yaz(olay="hata", ileti="Geçersiz parmak.")
+        return 1
+    o, hata = okuyucu_ac()
+    if not o:
+        # Okuyucu yoksa (çıkarılmış) kayıtlar dosyada durur; hesap silinirken de temizlensin
+        if parmak == "hepsi" and os.geteuid() == 0 and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", kullanici):
+            import shutil
+            shutil.rmtree("/var/lib/fprint/" + kullanici, ignore_errors=True)
+            yaz(olay="silindi", parmak=parmak)
+            return 0
+        yaz(olay="hata", ileti=hata or HATA_ILETI["NoSuchDevice"])
+        return 3
+    try:
+        o.al(kullanici)
+        if parmak == "hepsi":
+            o.aygit.DeleteEnrolledFingers2(timeout=120)
+        else:
+            o.aygit.DeleteEnrolledFinger(parmak, timeout=120)
+        yaz(olay="silindi", parmak=parmak)
+        return 0
+    except o.dbus.DBusException as h:
+        if hata_adi(h) == "NoEnrolledPrints":
+            yaz(olay="silindi", parmak=parmak)
+            return 0
+        yaz(olay="hata", ileti=hata_iletisi(h))
+        return 1
+    finally:
+        o.birak()
+
+
+def dogrula(kullanici):
+    o, hata = okuyucu_ac()
+    if not o:
+        yaz(olay="hata", kod="okuyucu-yok", ileti=hata or HATA_ILETI["NoSuchDevice"])
+        return 3
+    sonuc = {"kod": 1, "calisiyor": False, "hata": 0}
+    dongu, GLib = None, None
+
+    def bitir(kod):
+        sonuc["kod"] = kod
+        if dongu and dongu.is_running():
+            dongu.quit()
+
+    def baslat():
+        try:
+            o.aygit.VerifyStart("any", timeout=60)
+            sonuc["calisiyor"] = True
+        except o.dbus.DBusException as h:
+            if hata_adi(h) == "NoEnrolledPrints":
+                yaz(olay="hata", kod="kayit-yok", ileti=HATA_ILETI["NoEnrolledPrints"])
+                bitir(2)
+            else:
+                yaz(olay="hata", kod="baslamadi", ileti=hata_iletisi(h))
+                bitir(1)
+        return False
+
+    def durdur():
+        if sonuc["calisiyor"]:
+            sonuc["calisiyor"] = False
+            try:
+                o.aygit.VerifyStop(timeout=10)
+            except o.dbus.DBusException:
+                pass
+
+    def durum_geldi(s, bitti):
+        s, bitti = str(s), bool(bitti)
+        ileti = DOGRULA_ILETI.get(s, "Yeniden deneyin")
+        if s == "verify-swipe-too-short" and o.tur == "swipe":
+            ileti = "Kaydırma kısa kaldı, baştan sona kaydırın"
+        if s == "verify-disconnected":
+            # Dizüstünün kendi okuyucusu güç tasarrufunda ya da uykudan dönüşte bir an kopabilir: kullanıcıya
+            # "çıkarıldı" denmez; çağıran okuyucuyu yeniden açıp beklemeyi sürdürür (çıkış kodu 4).
+            bitir(4)
+            return
+        yaz(olay="dogrula", sonuc=s, ileti=ileti, bitti=bitti)
+        if s == "verify-match":
+            bitir(0)
+        elif bitti:
+            # Tanınmadı ya da okuma hatası: yeniden beklemeye başla (çok sayıda ardışık hata varsa çık)
+            durdur()
+            sonuc["hata"] = sonuc["hata"] + 1 if s == "verify-unknown-error" else 0
+            if sonuc["hata"] > 5:
+                bitir(1)
+            else:
+                GLib.timeout_add(400 if s == "verify-no-match" else 1000, baslat)
+
+    dongu, GLib = dongu_kur(lambda: bitir(1))
+    try:
+        if not o.parmaklar(kullanici):
+            yaz(olay="hata", kod="kayit-yok", ileti=HATA_ILETI["NoEnrolledPrints"])
+            return 2
+        o.al(kullanici)
+        o.aygit.connect_to_signal("VerifyStatus", durum_geldi)
+        baslat()
+        if sonuc["calisiyor"]:
+            yaz(olay="hazir", ad=o.ad, tur=o.tur)
+            dongu.run()
+    except o.dbus.DBusException as h:
+        yaz(olay="hata", kod="baslamadi", ileti=hata_iletisi(h))
+        sonuc["kod"] = 1
+    finally:
+        durdur()
+        o.birak()
+    return sonuc["kod"]
+
+
+def main():
+    a = sys.argv[1:]
+    istenen = ""
+    if "--kullanici" in a:
+        i = a.index("--kullanici")
+        istenen = a[i + 1] if i + 1 < len(a) else ""
+        del a[i:i + 2]
+    komut = a[0] if a else ""
+    if komut not in ("durum", "kaydet", "sil", "dogrula") or (komut in ("kaydet", "sil") and len(a) < 2):
+        print(__doc__, file=sys.stderr)
+        return 1
+    kullanici = hedef_kullanici(istenen, komut)
+    if komut == "durum":
+        return durum(kullanici)
+    if komut == "kaydet":
+        return kaydet(kullanici, a[1])
+    if komut == "sil":
+        return sil(kullanici, a[1])
+    return dogrula(kullanici)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,14 @@
+{
+  "id": "saat-dijital",
+  "ad": "Dijital Saat",
+  "aciklama": "İnce, büyük rakamlarla saat ve tarih; isterseniz başka bir şehrin saati.",
+  "kategori": "Saat",
+  "simge": "F0E97",
+  "renk": "#FF9F0A",
+  "sira": 14,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Şehir", "bos": "Bu Bilgisayar", "varsayilan": false },
+    { "ad": "saniye", "tur": "anahtar", "baslik": "Saniyeyi göster", "varsayilan": false }
+  ]
+}

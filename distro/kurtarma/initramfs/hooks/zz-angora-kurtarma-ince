@@ -1,0 +1,18 @@
+#!/bin/sh
+# Kurtarma ortamı yazı ekranında çalışır: ekran kartı sürücüleri ve yazılımları gerekmez (ortamı ~4 kat küçültür).
+# Görüntüyü UEFI/BIOS'un ekran tamponu (simpledrm/efifb) verir. mkinitramfs modül listesini bu kancalardan sonra kurar.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+# Diğer kancaların (kms, plymouth) sıraya koyduğu ekran kartı sürücüleri çıkarılır (sıra kancalardan sonra kurulur)
+if [ -n "$__MODULES_TO_ADD" ] && [ -f "$__MODULES_TO_ADD" ]; then
+	sed -i -E '/drivers\/gpu|^(amdgpu|i915|xe|nouveau|radeon|nvidia.*|virtio.gpu|vmwgfx|qxl|bochs|ast|mgag200|gma500.*|hyperv_drm|cirrus.*)$/d' "$__MODULES_TO_ADD"
+fi
+for d in amdgpu nvidia i915 xe radeon nouveau; do
+	rm -rf "$DESTDIR/usr/lib/firmware/$d" "$DESTDIR/lib/firmware/$d"
+done
+for m in "$DESTDIR"/usr/lib/modules/*/kernel/drivers/gpu/drm "$DESTDIR"/lib/modules/*/kernel/drivers/gpu/drm; do
+	[ -d "$m" ] || continue
+	find "$m" -mindepth 1 -maxdepth 1 -type d ! -name tiny ! -name display ! -name ttm -exec rm -rf {} +
+done
+exit 0

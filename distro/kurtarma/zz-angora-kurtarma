@@ -1,0 +1,5 @@
+#!/bin/sh
+# Çekirdek güncellenince internetten kurtarma ortamı da yeni çekirdekle yenilenir (zz-update-grub'dan önce çalışır).
+[ -x /usr/lib/angora/angora-kurtarma-hazirla ] || exit 0
+/usr/lib/angora/angora-kurtarma-hazirla "$1" >&2 || echo "AngoraOS kurtarma ortamı yenilenemedi" >&2
+exit 0

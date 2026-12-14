@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * AngoraOS Mark10-ana (deneme hattı): Lenovo Tab M10 FHD Plus (TB-X606F)
+ * kod adı achilles6_row_wifi, SoC MediaTek MT8768 (= MT6765 / Helio P22T), PMIC MT6357.
+ *
+ * Kaynak işaretleri (her düğümün nereden geldiği):
+ *   [V49]  Lenovo satıcı çekirdeği 4.9: arch/arm64/boot/dts/mediatek/achilles6_row_wifi.dts
+ *          (Dawnace01/Lenovo_TB-X606F_kernel)
+ *   [DWS]  satıcı pin tablosu drivers/misc/mediatek/dws/mt6765/achilles6_row_wifi.dws
+ *          (achilles6_prc_wifi.dws'e sembolik bağ; GPIO adları ve tuş matrisi)
+ *   [CFG]  satıcı defconfig achilles6_row_wifi_defconfig (hangi sürücü kullanılıyor)
+ *   [NOK]  adomerle/linux-mt6765 mt6765-nokia-roo.dts (aynı SoC + aynı PMIC, ana hatta açılmış cihaz)
+ *   [UT]   tabletteki çalışan Ubuntu Touch boot.img'inin dtb'si (/root/mobil/yedek/boot.img)
+ *   [V]    varsayım: tablette doğrulanacak
+ *
+ * Bilerek EKLENMEYENLER (ilk açılış güvenliği): DSI/panel, OVL/RDMA DRM yolu, LCD bias (OCP2131, i2c5@3e),
+ * arka ışık (SGM37604A, i2c5@36), GPU, Wi-Fi/BT (connsys), ses, kamera. Ekranı LK açık bırakıyor,
+ * biz yalnız tamponu devralıyoruz (simple-framebuffer + mtk-lk-fb yaması). Ayrıntı: docs/mobil-ana-cekirdek.md
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
+
+#include "mt6765.dtsi"
+#include "mt6357.dtsi"
+
+/ {
+	model = "Lenovo Tab M10 FHD Plus (TB-X606F)";
+	compatible = "lenovo,achilles6-row-wifi", "mediatek,mt8768", "mediatek,mt6765";
+	chassis-type = "tablet";
+
+	aliases {
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		serial0 = &uart0;
+	};
+
+	/*
+	 * LK bu düğüme bootargs ve atag,videolfb-* özelliklerini yazar [V49 chosen, UT].
+	 * framebuffer: reg/geometri açılışta mtk-lk-fb tarafından LK etiketlerinden ve OVL0
+	 * yazmaçlarından doldurulur; değerler burada yalnız yedek (1200x1920, MTK 32 hizalı adım
+	 * 1216*4). Saatler + güç alanı simpledrm açık tutsun diye (LK'nın kurduğu ekran yolu).
+	 */
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial0:921600n8";
+
+		framebuffer0: framebuffer@0 {
+			compatible = "simple-framebuffer";
+			mediatek,lk-framebuffer;
+			reg = <0 0 0 0>;
+			width = <1200>;
+			height = <1920>;
+			stride = <(1216 * 4)>;
+			format = "a8r8g8b8";
+			clocks = <&mmsys CLK_MM_DISP_OVL0>,
+				 <&mmsys CLK_MM_DISP_OVL0_2L>,
+				 <&mmsys CLK_MM_DISP_RDMA0>,
+				 <&mmsys CLK_MM_DISP_COLOR0>,
+				 <&mmsys CLK_MM_DISP_CCORR0>,
+				 <&mmsys CLK_MM_DISP_AAL0>,
+				 <&mmsys CLK_MM_DISP_GAMMA0>,
+				 <&mmsys CLK_MM_DISP_DITHER0>,
+				 <&mmsys CLK_MM_DSI0>,
+				 <&mmsys CLK_MM_DIG_DSI>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_LARB0>,
+				 <&mmsys CLK_MM_SMI_COMM0>,
+				 <&mmsys CLK_MM_SMI_COMM1>,
+				 <&mmsys CLK_MM_FAKE_ENG>,
+				 <&apmixed CLK_APMIXED_MIPID0_26M>;
+			power-domains = <&spm MT6765_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+	};
+
+	/*
+	 * Yer tutucu: LK gerçek DRAM boyunu buraya yazar (2 GB / 4 GB sürümler) [V49 mt6765.dts, UT
+	 * aynı "memory" adını ve 512 MB yer tutucuyu kullanıyor].
+	 */
+	memory {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* LK'nın kendi kaydı; üzerine yazmayalım [V49 mt6765.dts] */
+		ram_console@47c80000 {
+			reg = <0 0x47c80000 0 0x10000>;
+			no-map;
+		};
+
+		/*
+		 * pstore/ramoops: satıcı çekirdeğiyle AYNI yer ve yerleşim [V49 defconfig
+		 * CONFIG_PSTORE_MEM_ADDR=0x47C90000, MEM_SIZE=0xe0000, CONSOLE 0x40000, PMSG 0x10000,
+		 * kayıt/ftrace 4 KiB, ecc yok]. Ana hat çekirdeği çöküp sıcak yeniden başlarsa günlük,
+		 * Ubuntu Touch / Android altında /sys/fs/pstore/console-ramoops* olarak okunabilir.
+		 */
+		ramoops@47c90000 {
+			compatible = "ramoops";
+			reg = <0 0x47c90000 0 0xe0000>;
+			record-size = <0x1000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x1000>;
+			pmsg-size = <0x10000>;
+		};
+
+		minirdump@47d70000 {
+			reg = <0 0x47d70000 0 0x10000>;
+			no-map;
+		};
+	};
+
+	/* [NOK] "stok önyükleyicinin beklediği" düğümler: LK yol/etiket arıyor */
+	scp@10500000 {
+		compatible = "mediatek,scp";
+	};
+
+	gpio@10005000 {
+		linux,phandle = <0xdead>;
+		phandle = <0xdead>;
+	};
+
+	__symbols__ {
+		gpio = "/gpio@10005000";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hall_pins>;
+
+		/* Kapak/kılıf mıknatısı [DWS GPIO4 = GPIO_HALL_1_PIN, V49 hall,switch int-gpios <&pio 4>] [V: kutup] */
+		switch-lid {
+			label = "Kapak";
+			gpios = <&pio 4 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			linux,can-disable;
+			wakeup-source;
+			debounce-interval = <30>;
+		};
+	};
+
+	/* bq25601 için pil bilgisi; değerler [V49 &charger battery_cv=4400000], akımlar bilerek düşük */
+	battery: battery {
+		compatible = "simple-battery";
+		voltage-max-design-microvolt = <4400000>;
+		constant-charge-current-max-microamp = <1500000>;
+		precharge-current-microamp = <256000>;
+		charge-term-current-microamp = <300000>;
+	};
+};
+
+/* MP1 kümesi (cpu4-7) stok ATF ile açılamıyor [NOK]; aynı ATF ailesi → ilk açılışta kapalı [V] */
+&cpu4 { status = "disabled"; };
+&cpu5 { status = "disabled"; };
+&cpu6 { status = "disabled"; };
+&cpu7 { status = "disabled"; };
+
+&cpu0 {
+	proc-supply = <&mt6357_vproc_reg>;
+	sram-supply = <&mt6357_vsram_proc_reg>;
+};
+
+&cpu1 {
+	proc-supply = <&mt6357_vproc_reg>;
+	sram-supply = <&mt6357_vsram_proc_reg>;
+};
+
+&cpu2 {
+	proc-supply = <&mt6357_vproc_reg>;
+	sram-supply = <&mt6357_vsram_proc_reg>;
+};
+
+&cpu3 {
+	proc-supply = <&mt6357_vproc_reg>;
+	sram-supply = <&mt6357_vsram_proc_reg>;
+};
+
+/*
+ * M4U: ekran şimdilik fiziksel adresle taranıyor (LK); IOMMU sürücüsü larb portlarına dokunmasın
+ * diye kapalı. DRM yolu açılınca etkinleştirilecek.
+ */
+&iommu {
+	status = "disabled";
+};
+
+&pwrap {
+	status = "okay";
+};
+
+/* PMIC kesmesi sanal EINT 144 [NOK, yama 0014 "virtual GPIOs"] */
+&mt6357_pmic {
+	interrupt-controller;
+	interrupt-parent = <&pio>;
+	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
+	#interrupt-cells = <2>;
+};
+
+&mt6357_vdram_reg {
+	regulator-always-on;
+};
+
+/* Ekran yolunun 1.8 V G/Ç beslemesi LK'dan açık gelir; kapatılmasın [V] */
+&mt6357_vio18_reg {
+	regulator-always-on;
+};
+
+&mt6357_vio28_reg {
+	regulator-always-on;
+};
+
+/*
+ * Ses/Sesi kıs: MTK tuş matrisi [DWS kpd: satır0 sütun0 = VOLUMEUP, sütun1 = VOLUMEDOWN;
+ * GPIO92 KROW0, GPIO93 KCOL0, GPIO94 KCOL1]. Güç tuşu PMIC'ten (mt6357.dtsi keys/key-power).
+ */
+&keypad {
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	keypad,num-rows = <8>;
+	keypad,num-columns = <9>;
+	debounce-delay-ms = <32>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)>;
+	wakeup-source;
+	status = "okay";
+};
+
+/* eMMC [V49 cust_mt6765_msdc.dtsi: 8 bit, HS200/HS400 1.8 V, vmmc = vemc] [NOK pinler]. HS400 ilk açılışta kapalı. */
+&mmc0 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc0_pins_default>;
+	pinctrl-1 = <&mmc0_pins_uhs>;
+	bus-width = <8>;
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+	non-removable;
+	no-sd;
+	no-sdio;
+	vmmc-supply = <&mt6357_vemc_reg>;
+	vqmmc-supply = <&mt6357_vio18_reg>;
+	status = "okay";
+};
+
+/* microSD [V49 msdc1: 4 bit, UHS, cd-gpios <&pio 1 0>, cd_level HIGH] [DWS GPIO1 = SDHC_EINT] */
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc1_default_pins>;
+	pinctrl-1 = <&mmc1_default_pins>;
+	bus-width = <4>;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
+	cd-gpios = <&pio 1 GPIO_ACTIVE_HIGH>;
+	no-mmc;
+	no-sdio;
+	vmmc-supply = <&mt6357_vmch_reg>;
+	vqmmc-supply = <&mt6357_vmc_reg>;
+	status = "okay";
+};
+
+/* Dokunmatik: FocalTech FT8201 (TDDI) [V49 i2c0 focaltech@38, CFG TOUCHSCREEN_MTK_FT8201,
+ * DWS GPIO10 = CTP_EINT, GPIO172 = CTP_RST, V49 tpd-resolution 1200x1920].
+ * Himax HX83102E'li panel sürümünde dokunmatik i2c0@48'dedir; ana hatta sürücüsü yok. */
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@38 {
+		compatible = "focaltech,ft8201";
+		reg = <0x38>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ctp_pins>;
+		interrupts-extended = <&pio 10 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 172 GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <1200>;
+		touchscreen-size-y = <1920>;
+	};
+};
+
+/* SAR yakınlık algılayıcısı Semtech SX9311 [V49 i2c3 sx9311@28, DWS GPIO11 = CAPSENSOR_EINT] */
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	proximity@28 {
+		compatible = "semtech,sx9311";
+		reg = <0x28>;
+		interrupts-extended = <&pio 11 IRQ_TYPE_LEVEL_LOW>;
+		#io-channel-cells = <1>;
+	};
+};
+
+/*
+ * i2c5: şarj (TI BQ25601 @6b) ve USB-C denetleyici (WillSemi WUSB3801 @60) [V49].
+ * Aynı veri yolunda LCD bias OCP2131 @3e ve arka ışık SGM37604A @36 var: ilk açılışta
+ * bilerek tanımlanmadı (ekran LK'dan açık kalsın).
+ */
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+		monitored-battery = <&battery>;
+		/* [V49 usb-ilim 500 mA başlangıç, ac_charger_input_current 2050000] → ortası */
+		input-current-limit-microamp = <1500000>;
+		input-voltage-limit-microvolt = <4500000>;
+		ti,watchdog-timeout-ms = <0>;
+	};
+
+	typec@60 {
+		compatible = "willsemi,wusb3801";
+		reg = <0x60>;
+		/* [V49 wusb3801,irq-gpio = <&pio 152>; DWS GPIO41'i "TYPEC_EINT" adlandırıyor] [V] */
+		interrupts-extended = <&pio 152 IRQ_TYPE_LEVEL_LOW>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			typec-power-opmode = "default";
+
+			port {
+				typec_hs: endpoint {
+					remote-endpoint = <&usb_role_sw>;
+				};
+			};
+		};
+	};
+};
+
+/* Yakıt göstergesi Mitsumi MM8013 [V49 i2c6 mm8013@55] */
+&i2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "mitsumi,mm8013";
+		reg = <0x55>;
+	};
+};
+
+/*
+ * USB 2.0 OTG (MUSB). İlk açılışta aygıt (gadget) rolü: USB ağı (RNDIS/NCM) ile bağlanmak için.
+ * Rol değişimi WUSB3801'den gelir.
+ */
+&usb2 {
+	dr_mode = "otg";
+	maximum-speed = "high-speed";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	status = "okay";
+
+	port {
+		usb_role_sw: endpoint {
+			remote-endpoint = <&typec_hs>;
+		};
+	};
+};
+
+&u2phy {
+	status = "okay";
+};
+
+/* UART0 test noktaları [DWS GPIO95 URXD0, GPIO96 UTXD0] */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins>;
+	status = "okay";
+};
+
+&pio {
+	ctp_pins: ctp-pins {
+		pins-int {
+			pinmux = <PINMUX_GPIO10__FUNC_GPIO10>;
+			bias-disable;
+			input-enable;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO172__FUNC_GPIO172>;
+			output-high;
+		};
+	};
+
+	hall_pins: hall-pins {
+		pins {
+			pinmux = <PINMUX_GPIO4__FUNC_GPIO4>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	i2c0_pins: i2c0-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO82__FUNC_SDA0>,
+				 <PINMUX_GPIO83__FUNC_SCL0>;
+			bias-disable;
+		};
+	};
+
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
+				 <PINMUX_GPIO51__FUNC_SDA3>;
+			bias-disable;
+		};
+	};
+
+	i2c5_pins: i2c5-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
+				 <PINMUX_GPIO49__FUNC_SDA5>;
+			bias-disable;
+		};
+	};
+
+	i2c6_pins: i2c6-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
+				 <PINMUX_GPIO162__FUNC_SDA6>;
+			bias-disable;
+		};
+	};
+
+	keypad_pins: keypad-pins {
+		pins-row {
+			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>;
+			output-low;
+		};
+
+		pins-col {
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	/* eMMC/SD pinleri SoC'ye özgü, cihazdan bağımsız: [NOK] ile aynı (DWS GPIO122-133, 29-34) */
+	mmc0_pins_default: mmc0-pins-default {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
+				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+			input-enable;
+			drive-strength = <3>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	mmc0_pins_uhs: mmc0-pins-uhs {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO129__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_AUX1_MSDC0_DAT3>,
+				 <PINMUX_GPIO123__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_AUX2_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_AUX2_MSDC0_CMD>;
+			input-enable;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO124__FUNC_AUX2_MSDC0_CLK>;
+			drive-strength = <4>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-ds {
+			pinmux = <PINMUX_GPIO131__FUNC_AUX2_MSDC0_DSL>;
+			drive-strength = <4>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO133__FUNC_AUX2_MSDC0_RSTB>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	mmc1_default_pins: mmc1-default-pins {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO32__FUNC_MSDC1_DAT0>,
+				 <PINMUX_GPIO34__FUNC_MSDC1_DAT1>,
+				 <PINMUX_GPIO33__FUNC_MSDC1_DAT2>,
+				 <PINMUX_GPIO31__FUNC_MSDC1_DAT3>,
+				 <PINMUX_GPIO30__FUNC_MSDC1_CMD>;
+			input-enable;
+			drive-strength = <3>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-clk {
+			pinmux = <PINMUX_GPIO29__FUNC_MSDC1_CLK>;
+			drive-strength = <3>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-insert {
+			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
+			bias-pull-up;
+		};
+	};
+
+	uart0_pins: uart0-pins {
+		pins {
+			pinmux = <PINMUX_GPIO95__FUNC_URXD0>,
+				 <PINMUX_GPIO96__FUNC_UTXD0>;
+		};
+	};
+};

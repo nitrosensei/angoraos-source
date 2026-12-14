@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=AngoraOS Kurtarma
+Description=İnternet Kurtarma: dönen küre, durum, ilerleme ve kalan süre; Wi-Fi seçimi ortada
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/angora-kurtarma
+ScriptFile=/usr/share/plymouth/themes/angora-kurtarma/angora-kurtarma.script

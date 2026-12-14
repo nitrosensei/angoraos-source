@@ -1,0 +1,14 @@
+{
+  "id": "takvim",
+  "ad": "Takvim",
+  "aciklama": "Bugünün tarihi, ay görünümü ve yaklaşan resmî tatiller ile tarihli hatırlatıcılar.",
+  "kategori": "Takvim",
+  "simge": "F00ED",
+  "renk": "#FF3B30",
+  "sira": 30,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "tatiller", "tur": "anahtar", "baslik": "Resmî tatilleri göster", "varsayilan": true },
+    { "ad": "hatirlaticilar", "tur": "anahtar", "baslik": "Tarihli hatırlatıcıları göster", "varsayilan": true }
+  ]
+}

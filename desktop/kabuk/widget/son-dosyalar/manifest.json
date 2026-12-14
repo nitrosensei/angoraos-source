@@ -1,0 +1,11 @@
+{
+  "id": "son-dosyalar",
+  "ad": "Son Dosyalar",
+  "aciklama": "En son açtığınız belgeler ve görseller.",
+  "kategori": "Verimlilik",
+  "simge": "F12E2",
+  "renk": "#0A84FF",
+  "sira": 250,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": []
+}

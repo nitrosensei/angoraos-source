@@ -1,0 +1,824 @@
+#!/usr/bin/python3
+"""AngoraOS Yazılım Güncelleme arka ucu (Ayarlar → Genel → Yazılım Güncelleme, günlük zamanlayıcı, bildirim).
+
+Kök olarak (systemd hizmetleri ya da pkexec):
+  denetle               AngoraOS + Debian + Mağaza (sistem) + aygıt yazılımı güncellemelerini bul
+                        → /var/lib/angora/guncelleme/durum.json (herkes okuyabilir)
+  yukle [--aygitsiz]    bekleyenlerin hepsini kur; ilerleme → /run/angora-guncelleme/ilerleme.json
+  baslat                yüklemeyi arka planda başlat (angora-guncelleme-yukle.service; Ayarlar kapansa da sürer)
+  zamanli               günlük zamanlayıcı: denetle; "tümünü kendiliğinden yükle" açıksa ve prizdeyse yükle
+  ayar ANAHTAR 0|1      denetle | guvenlik | otomatik   (/etc/angora/guncelleme.conf)
+  kanal kararli|deneme  AngoraOS güncelleme kanalı (kararli: bu sürümün kendi akışı, ör. mark8)
+  baslat --yukselt X.Y  yeni sürüme yükseltmeyi arka planda başlat (önce pil/disk denetlenir)
+  yukselt X.Y           yükseltmeyi şimdi yap (hizmet kullanır; elle de çalıştırılabilir)
+Kullanıcı olarak:
+  bildir                bekleyen güncelleme, yeni sürüm, destek sonu ya da yeniden başlatma için masaüstü bildirimi
+
+Sürüm politikası (akışlar, destek süresi, yükseltme): docs/surum-politikasi.md, mantık: angora/surum_politika.py.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+_YEREL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if os.path.isfile(os.path.join(_YEREL, "angora", "__init__.py")):   # kaynak ağacından çalıştırma
+    sys.path.insert(0, _YEREL)
+from angora import surum_politika as sp                   # noqa: E402
+
+DURUM_DIZIN = "/var/lib/angora/guncelleme"
+DURUM = DURUM_DIZIN + "/durum.json"
+CALISMA = "/run/angora-guncelleme"
+ILERLEME = CALISMA + "/ilerleme.json"
+YENIDEN = CALISMA + "/yeniden-baslat"
+AYAR = "/etc/angora/guncelleme.conf"
+GUVENLIK_APT = "/etc/apt/apt.conf.d/21angora-guvenlik"
+KAYNAK = sp.KAYNAK
+DEBIAN_KAYNAK = "/etc/apt/sources.list.d/debian.sources"
+SURUMLER = DURUM_DIZIN + "/surumler.json"       # son doğrulanmış sürüm listesi (çevrimdışıyken de kullanılır)
+YUKSELT_ISTEK = CALISMA + "/yukselt.json"        # baslat --yukselt yazar, hizmetteki yukle okur
+YEDEK_DIZIN = DURUM_DIZIN + "/yukseltme"         # yükseltme öncesi depo kayıtları + son.json (aşama)
+YUKSELT_PIL = 50                                 # pilde en az bu kadar şarj (prizdeyse sınır yok)
+YUKSELT_DISK = 4 << 30                           # kökte en az bu kadar boş yer (indirme + açılma payı)
+GUNLUK = "/var/log/angora-guncelleme.log"
+VARSAYILAN = {"DENETLE": "1", "GUVENLIK": "1", "OTOMATIK": "0"}
+# Bunlar güncellenince yeniden başlatmak gerekir (çekirdek, C kitaplığı, init, oturum veriyolu, Angora kabuğu)
+YENIDEN_KALIP = re.compile(r"^(linux-image|linux-modules|libc6|systemd|libsystemd|dbus|kwin|angora-masaustu|"
+                           r"intel-microcode|amd64-microcode|firmware-|nvidia)")
+ORTAM = dict(os.environ, LC_ALL="C.UTF-8", LANG="C.UTF-8", DEBIAN_FRONTEND="noninteractive",
+             APT_LISTCHANGES_FRONTEND="none", NEEDRESTART_MODE="l")
+APT_SECENEK = ["-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confdef",
+               "-o", "Dpkg::Options::=--force-confold"]
+
+
+# ── Yardımcılar ──────────────────────────────────────────────────
+def gunluk(*ileti):
+    try:
+        with open(GUNLUK, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(i) for i in ileti) + "\n")
+    except OSError:
+        pass
+
+
+def calistir(komut, zaman=600):
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman, env=ORTAM)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def json_yaz(yol, veri, kip=0o644):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    gecici = yol + ".yeni"
+    with open(gecici, "w", encoding="utf-8") as f:
+        json.dump(veri, f, ensure_ascii=False, indent=1)
+    os.chmod(gecici, kip)
+    os.replace(gecici, yol)
+
+
+def json_oku(yol, varsayilan=None):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {} if varsayilan is None else varsayilan
+
+
+def ayarlar():
+    a = dict(VARSAYILAN)
+    try:
+        for s in open(AYAR, encoding="utf-8"):
+            m = re.match(r"^\s*([A-Z_]+)\s*=\s*(\S*)", s)
+            if m:
+                a[m.group(1)] = m.group(2)
+    except OSError:
+        pass
+    return a
+
+
+def canli():
+    return os.path.isdir("/run/live/medium")
+
+
+def kok_gerek():
+    if os.geteuid() != 0:
+        sys.exit("kök yetkisi gerekiyor")
+
+
+def ilerleme(**alanlar):
+    v = json_oku(ILERLEME)
+    v.update(alanlar, zaman=int(time.time()))
+    json_yaz(ILERLEME, v)
+
+
+# ── Denetim ──────────────────────────────────────────────────────
+INST = re.compile(r"^Inst (\S+) (?:\[(\S+)\] )?\((\S+) (.*?)(?: \[[^\]]+\])?\)")
+
+
+def apt_bekleyenler():
+    """apt-get -s full-upgrade → [{ad, eski, yeni, kaynak, guvenlik, angora}] ve indirme boyutu (bayt)."""
+    k, c, h = calistir(["apt-get", "-s", "-q", *APT_SECENEK, "full-upgrade"], zaman=300)
+    if k != 0:
+        raise RuntimeError(h.strip() or c.strip())
+    l = []
+    for s in c.splitlines():
+        m = INST.match(s)
+        if m:
+            ad, eski, yeni, kaynak = m.group(1), m.group(2) or "", m.group(3), m.group(4)
+            l.append({"ad": ad, "eski": eski, "yeni": yeni,
+                      "guvenlik": "Debian-Security" in kaynak or "-security" in kaynak,
+                      "angora": ad == "angora" or ad.startswith("angora-") or kaynak.startswith("Angora")})
+    boyut = 0
+    k, c, _ = calistir(["apt-get", "-qq", "--print-uris", *APT_SECENEK, "full-upgrade"], zaman=300)
+    for s in c.splitlines():
+        p = s.split()
+        if len(p) >= 3 and p[2].isdigit():
+            boyut += int(p[2])
+    return l, boyut
+
+
+def aygit_bekleyenler():
+    """fwupd (LVFS): [{ad, eski, yeni, aciklama, yeniden}]. fwupd yoksa ya da ağ yoksa boş."""
+    if not os.path.exists("/usr/bin/fwupdmgr"):
+        return []
+    # Üst veri bayatsa yenilenir (fwupd-refresh.timer da günde iki kez yeniler); güncelse hemen döner
+    calistir(["fwupdmgr", "refresh", "--no-unreported-check"], zaman=180)
+    k, c, _ = calistir(["fwupdmgr", "get-updates", "--json", "--no-unreported-check"], zaman=120)
+    l = []
+    try:
+        for d in json.loads(c or "{}").get("Devices", []):
+            r = (d.get("Releases") or [{}])[0]
+            if r.get("Version"):
+                bayrak = " ".join(d.get("Flags", []) or []) + " " + " ".join(r.get("Flags", []) or [])
+                l.append({"ad": d.get("Name", "") or d.get("Plugin", ""), "eski": d.get("Version", ""),
+                          "yeni": r["Version"], "aciklama": (r.get("Summary") or "").strip(),
+                          "satici": d.get("Vendor", ""),
+                          "yeniden": "needs-reboot" in bayrak or "needs-shutdown" in bayrak
+                                     or d.get("Plugin") in ("uefi_capsule", "uefi")})
+    except (ValueError, AttributeError):
+        pass
+    return l
+
+
+def magaza_bekleyenler():
+    """Sistem geneli Flatpak (Mağaza) uygulamaları; kullanıcı kurulumlarını Ayarlar kendisi denetler."""
+    if not os.path.exists("/usr/bin/flatpak"):
+        return []
+    k, c, _ = calistir(["flatpak", "remote-ls", "--system", "--updates", "--app",
+                        "--columns=application,name,version"], zaman=180)
+    l = []
+    for s in c.splitlines() if k == 0 else []:
+        p = s.split("\t")
+        if len(p) >= 2:
+            l.append({"ad": p[1] or p[0], "kimlik": p[0], "yeni": p[2] if len(p) > 2 else ""})
+    return l
+
+
+def kurulu_surum(paket):
+    k, c, _ = calistir(["dpkg-query", "-W", "-f=${Version}", paket], zaman=30)
+    return c.strip() if k == 0 else ""
+
+
+def guncelleme_hatasi(cikti):
+    """apt-get update başarısızsa neden: "depo" (yalnız AngoraOS deposu yanıt vermiyor ya da bu sürümün akışı
+    sunucuda yok; internet ve Debian depoları çalışıyor) ya da "baglanti" (hiçbir depoya ulaşılamadı).
+
+    0.9'da akış (mark9) sunucuda yokken her denetim "internet bağlantınızı denetleyin" diyordu; oysa bağlantı vardı.
+    """
+    hatali = [s for s in cikti.splitlines() if re.match(r"\s*(E|Err|Hata|W):?\s", s)]
+    adresli = [s for s in hatali if "://" in s]
+    if adresli and all("angora.org.tr" in s or "/depo" in s for s in adresli):
+        return "depo"
+    return "baglanti"
+
+
+def denetle(listeyi_yenile=True):
+    kok_gerek()
+    os.makedirs(DURUM_DIZIN, mode=0o755, exist_ok=True)
+    d = {"zaman": int(time.time()), "hata": "", "kanal": kanal_oku(), "kurulu": kurulu_surum("angora-masaustu")}
+    if listeyi_yenile:
+        k, c, h = calistir(["apt-get", "update", "-q", "-o", "DPkg::Lock::Timeout=600"], zaman=600)
+        if k != 0:
+            gunluk("apt-get update:", (h or c).strip()[-500:])
+            d["hata"] = guncelleme_hatasi((c or "") + "\n" + (h or ""))
+    try:
+        paketler, boyut = apt_bekleyenler()
+    except RuntimeError as e:
+        gunluk("apt-get -s:", str(e)[-500:])
+        paketler, boyut, d["hata"] = [], 0, "sistem"
+    ang = [p for p in paketler if p["angora"]]
+    deb = [p for p in paketler if not p["angora"]]
+    yeni_angora = next((p["yeni"] for p in ang if p["ad"] == "angora-masaustu"), "") or \
+        (ang[0]["yeni"] if ang else "")
+    d["angora"] = {"sayi": len(ang), "surum": yeni_angora}
+    d["sistem"] = {"sayi": len(deb), "guvenlik": sum(1 for p in deb if p["guvenlik"]),
+                   "ogeler": [{"ad": p["ad"], "eski": p["eski"], "yeni": p["yeni"]} for p in deb]}
+    d["boyut"] = boyut
+    d["yeniden_gerekecek"] = any(YENIDEN_KALIP.match(p["ad"]) for p in paketler)
+    d["magaza"] = magaza_bekleyenler()
+    d["aygit"] = aygit_bekleyenler()
+    d["yeniden"] = yeniden_gerekli()
+    try:
+        d["surum"] = surum_denetle(indir=listeyi_yenile)
+    except Exception as e:      # sürüm listesi okunamasa da paket denetimi yazılsın
+        gunluk("sürüm denetimi:", repr(e))
+        d["surum"] = {"durum": "bilinmiyor"}
+    json_yaz(DURUM, d)
+    gunluk("denetim: angora=%d sistem=%d (güvenlik %d) mağaza=%d aygıt=%d" % (
+        len(ang), len(deb), d["sistem"]["guvenlik"], len(d["magaza"]), len(d["aygit"])))
+    return d
+
+
+def bekleyen_sayi(d, aygit=True):
+    return (d.get("angora", {}).get("sayi", 0) + d.get("sistem", {}).get("sayi", 0)
+            + len(d.get("magaza", [])) + (len(d.get("aygit", [])) if aygit else 0))
+
+
+def yeniden_gerekli():
+    return os.path.exists(YENIDEN) or os.path.exists("/run/reboot-required")
+
+
+# ── Sürüm akışı (yeni sürüm, destek sonu) ────────────────────────
+def surum_listesi(indir=True):
+    """İmzası doğrulanmış sürüm listesi. İndirilemezse (ağ yok) son doğrulanmış kopya; o da yoksa {}."""
+    eski = json_oku(SURUMLER)
+    if indir:
+        try:
+            yeni = sp.liste_indir()
+            if sp.daha_yeni_mi(yeni, eski):
+                json_yaz(SURUMLER, yeni)
+                return yeni
+            gunluk("sürüm listesi: sunucudaki liste eldekinden eski, yok sayıldı")
+        except (OSError, ValueError) as e:
+            gunluk("sürüm listesi indirilemedi:", str(e)[:200])
+    try:
+        return sp.dogrula_liste(eski) if eski else {}
+    except ValueError:
+        return {}
+
+
+def surum_denetle(indir=True):
+    liste = surum_listesi(indir)
+    k = sp.karar(liste, kanal_oku(), sp.sistem_kimligi())
+    k["liste_tarihi"] = liste.get("olusturma", "")
+    return k
+
+
+def bos_yer(yol="/"):
+    try:
+        s = os.statvfs(yol)
+        return s.f_bavail * s.f_frsize
+    except OSError:
+        return 0
+
+
+def pil_yuzdesi():
+    """Bilgisayarın pil yüzdesi (birden çok pilde en düşüğü); pil yoksa None."""
+    yol, l = "/sys/class/power_supply", []
+    try:
+        for a in os.listdir(yol):
+            p = os.path.join(yol, a)
+            if open(os.path.join(p, "type")).read().strip() != "Battery":
+                continue
+            kapsam = os.path.join(p, "scope")
+            if os.path.exists(kapsam) and open(kapsam).read().strip() == "Device":
+                continue
+            l.append(int(open(os.path.join(p, "capacity")).read().strip()))
+    except (OSError, ValueError):
+        pass
+    return min(l) if l else None
+
+
+def yukseltme_engeli(gereken=0):
+    """Yükseltmeye engel: "pil" (pilde ve şarj < %50), "disk" (boş yer az) ya da ""."""
+    if not prizde():
+        y = pil_yuzdesi()
+        if y is not None and y < YUKSELT_PIL:
+            return "pil"
+    if bos_yer("/") < max(YUKSELT_DISK, gereken):
+        return "disk"
+    return ""
+
+
+def yukseltme_hedefi(hedef_ad, liste=None):
+    """İstenen hedef geçerli mi? (listede, desteği sürüyor, şimdikinden yeni) → kayıt; değilse None."""
+    liste = liste if liste is not None else surum_listesi(indir=False)
+    k = sp.karar(liste, kanal_oku(), sp.sistem_kimligi())
+    h = next((s for s in liste.get("surumler", []) if s.get("ad") == hedef_ad), None)
+    if not h or h.get("durum") == "eol" or k["durum"] == "deneme":
+        return None
+    simdiki = (k.get("mevcut") or {}).get("ad") or sp.sistem_kimligi().get("surum")
+    if sp.surum_anahtari(h["ad"]) <= sp.surum_anahtari(simdiki):
+        return None
+    if k.get("hedef") and k["hedef"]["ad"] != h["ad"] and k["hedef"].get("ara_adim"):
+        return None     # taban (Debian) değişen sürüm atlanamaz: önce ara adıma
+    return h
+
+
+def _dosya_yaz(yol, metin):
+    with open(yol + ".yeni", "w", encoding="utf-8") as f:
+        f.write(metin)
+    os.chmod(yol + ".yeni", 0o644)
+    os.replace(yol + ".yeni", yol)
+
+
+def _debian_tabani(metin, eski, yeni):
+    """debian.sources'ta eski Debian adını (trixie, trixie-updates, trixie-security) yenisiyle değiştirir."""
+    return re.sub(r"^(Suites:.*)$", lambda m: re.sub(r"\b%s(?=(-[a-z]+)?\b)" % re.escape(eski), yeni, m.group(1)),
+                  metin, flags=re.M)
+
+
+def yukselt(hedef_ad):
+    """Yeni sürüme yükseltme. Güvenlik ilkesi:
+      kurulumdan önceki her hata (indirme, çözümleme, yer) → depo kayıtları eski hâline döner, sistem hiç değişmez;
+      kurulum başladıktan sonra hata → bir kez onarılıp yeniden denenir; olmazsa yeni akışta kalınır ("Şimdi Güncelle"
+      tamamlar) ve kurulumdan hemen önce alınan anlık görüntüyle Kurtarma'dan geri dönülebilir."""
+    kok_gerek()
+    if canli():
+        sys.exit("Canlı oturumda yükseltme yapılmaz")
+    os.makedirs(CALISMA, exist_ok=True)
+    kilit = open(CALISMA + "/kilit", "w")
+    try:
+        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Güncelleme zaten yükleniyor")
+    ilerleme(calisiyor=True, bitti=False, basarili=None, hata="", yuzde=1, metin="Yükseltme hazırlanıyor…",
+             baslangic=int(time.time()), yeniden=False, yukseltme=hedef_ad)
+
+    def bitir(hata, yeniden=False):
+        try:
+            os.remove(YUKSELT_ISTEK)
+        except OSError:
+            pass
+        ilerleme(yuzde=97, metin="Bitiriliyor…")
+        try:
+            denetle(listeyi_yenile=False)
+        except Exception as e:
+            gunluk("son denetim:", repr(e))
+        ilerleme(calisiyor=False, bitti=True, basarili=not hata, hata=hata, yuzde=100, metin="",
+                 yeniden=yeniden or yeniden_gerekli(), yukseltme=hedef_ad)
+        gunluk("yükseltme bitti", "hata=" + hata if hata else "başarılı")
+        return 0 if not hata else 1
+
+    liste = surum_listesi(indir=True)
+    hedef = yukseltme_hedefi(hedef_ad, liste)
+    if not hedef:
+        gunluk("yükseltme: geçersiz hedef", hedef_ad)
+        return bitir("hedef")
+    engel = yukseltme_engeli()
+    if engel:
+        return bitir(engel)
+    if not os.path.exists(KAYNAK):
+        return bitir("kaynak")
+    kimlik = sp.sistem_kimligi()
+    gunluk("yükseltme başladı:", kimlik.get("surum"), kanal_oku(), "→", hedef["ad"], hedef["kod"])
+
+    # Yedek: depo kayıtları (geri almak için) ve aşama bilgisi (tanılama ve Kurtarma için)
+    yedek = os.path.join(YEDEK_DIZIN, time.strftime("%Y-%m-%d_%H-%M-%S"))
+    os.makedirs(yedek, mode=0o755, exist_ok=True)
+    kayitlar = [y for y in (KAYNAK, DEBIAN_KAYNAK) if os.path.exists(y)]
+    for y in kayitlar:
+        shutil.copy2(y, os.path.join(yedek, os.path.basename(y)))
+    calistir(["sh", "-c", "dpkg-query -W -f='${Package} ${Version}\\n' > '%s/paketler.txt'" % yedek], zaman=60)
+
+    def asama(a, **ek):
+        json_yaz(os.path.join(YEDEK_DIZIN, "son.json"), dict(
+            {"zaman": int(time.time()), "onceki": kimlik, "onceki_kanal": kanal_oku() if a == "basladi" else
+             json_oku(os.path.join(YEDEK_DIZIN, "son.json")).get("onceki_kanal", ""),
+             "hedef": hedef["ad"], "kod": hedef["kod"], "yedek": yedek, "asama": a}, **ek))
+
+    asama("basladi")
+
+    def geri_al(neden):
+        for y in kayitlar:
+            shutil.copy2(os.path.join(yedek, os.path.basename(y)), y)
+        calistir(["apt-get", "update", "-q", "-o", "DPkg::Lock::Timeout=600"], zaman=600)
+        asama("geri_alindi", neden=neden)
+        gunluk("yükseltme geri alındı (sistem değişmedi):", neden)
+        return bitir(neden)
+
+    try:
+        calistir(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], zaman=1800)
+        # 1) Depo kaydını yeni sürümün akışına çevir (taban değişiyorsa Debian kaydını da)
+        metin = open(KAYNAK, encoding="utf-8").read()
+        _dosya_yaz(KAYNAK, re.sub(r"^Suites:.*$", "Suites: " + hedef["kod"], metin, flags=re.M))
+        eski_taban = kimlik.get("debian") or "trixie"
+        if hedef.get("debian") and hedef["debian"] != eski_taban and os.path.exists(DEBIAN_KAYNAK):
+            gunluk("Debian tabanı değişiyor:", eski_taban, "→", hedef["debian"])
+            _dosya_yaz(DEBIAN_KAYNAK, _debian_tabani(open(DEBIAN_KAYNAK, encoding="utf-8").read(),
+                                                     eski_taban, hedef["debian"]))
+        # 2) Listeleri yenile: yeni akış sunucuda yoksa ya da ağ yoksa burada durulur
+        ilerleme(yuzde=4, metin="Yeni sürüm denetleniyor…")
+        k, c, h = calistir(["apt-get", "update", "-q", "-o", "DPkg::Lock::Timeout=600"], zaman=900)
+        import glob
+        if k != 0 or not glob.glob("/var/lib/apt/lists/*_dists_%s_InRelease" % hedef["kod"]):
+            gunluk("apt-get update:", (h or c).strip()[-500:])
+            return geri_al("baglanti")
+        # 3) Çözümleme ve yer denetimi (indirme boyutu artık belli)
+        try:
+            paketler, boyut = apt_bekleyenler()
+        except RuntimeError as e:
+            gunluk("yükseltme çözümlenemedi:", str(e)[-500:])
+            return geri_al("cozulemedi")
+        engel = yukseltme_engeli(gereken=2 * boyut + (1 << 30))
+        if engel:
+            return geri_al(engel)
+        # 4) Önce her şeyi indir: bağlantı koparsa sistem hâlâ dokunulmamış olur
+        k, _ = apt_ilerlemeli(["apt-get", "-y", "-q", "-d", *APT_SECENEK, "full-upgrade"], bas=6, son=55, orta=55,
+                              metin_indir="AngoraOS %s indiriliyor…" % hedef["ad"])
+        if k != 0:
+            return geri_al("baglanti")
+        # 5) Kurulum öncesi anlık görüntü (btrfs; Kurtarma → Zamanda Geri Dön)
+        ilerleme(yuzde=56, metin="Geri dönüş noktası hazırlanıyor…")
+        if os.path.exists("/usr/lib/angora/angora-anlik"):
+            calistir(["/usr/lib/angora/angora-anlik", "AngoraOS %s sürümüne yükseltmeden önce" % hedef["ad"]], zaman=600)
+        # 6) Kur. Buradan sonra eski hâle depo kaydıyla dönülmez (paketler geri indirilemez)
+        asama("kuruluyor")
+        komut = ["apt-get", "-y", "-q", *APT_SECENEK, "full-upgrade"]
+        if os.path.exists("/usr/bin/systemd-inhibit"):
+            komut = ["systemd-inhibit", "--what=shutdown:sleep", "--who=AngoraOS",
+                     "--why=AngoraOS yükseltiliyor", "--mode=block", *komut]
+        metin_kur = "AngoraOS %s yükleniyor…" % hedef["ad"]
+        k, dpkg_hata = apt_ilerlemeli(komut, bas=57, son=92, orta=57, metin_kur=metin_kur)
+        if k != 0:
+            gunluk("yükseltme kurulumu hata verdi, onarılıyor:", k, dpkg_hata)
+            ilerleme(yuzde=80, metin="Yarım kalan adımlar tamamlanıyor…")
+            calistir(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], zaman=3600)
+            calistir(["apt-get", "-y", "-q", *APT_SECENEK, "-f", "install"], zaman=3600)
+            k, dpkg_hata = apt_ilerlemeli(komut, bas=82, son=92, orta=82, metin_kur=metin_kur)
+        if k != 0:
+            asama("yarim", hata=dpkg_hata)
+            open(YENIDEN, "w").close()
+            return bitir("yarim")
+        calistir(["apt-get", "-y", "-q", *APT_SECENEK, "autoremove", "--purge"], zaman=900)
+        calistir(["apt-get", "-y", "-q", "autoclean"], zaman=300)
+        sonra = sp.sistem_kimligi()
+        if sonra.get("kod") != hedef["kod"]:
+            gunluk("uyarı: yükseltmeden sonra kimlik", sonra, "(angora-surum paketi bu akışta yok mu?)")
+        asama("bitti", sonra=sonra)
+        open(YENIDEN, "w").close()      # yeni çekirdek, kabuk ve sistem bileşenleri için
+        return bitir("", yeniden=True)
+    except Exception as e:
+        gunluk("yükseltme hatası:", repr(e))
+        if json_oku(os.path.join(YEDEK_DIZIN, "son.json")).get("asama") == "basladi":
+            return geri_al("yuklenemedi")
+        asama("yarim", hata=repr(e))
+        return bitir("yarim")
+
+
+# ── Yükleme ──────────────────────────────────────────────────────
+def apt_ilerlemeli(komut, bas=5, son=85, metin_indir="Güncellemeler indiriliyor…",
+                   metin_kur="Güncellemeler yükleniyor…", orta=None):
+    """apt-get'i APT::Status-Fd ile çalıştırır (önünde systemd-inhibit olabilir); yüzdeyi [bas, son]'a yayar.
+    İndirme [bas, orta], kurulum [orta, son] (varsayılan orta: aralığın %45'i)."""
+    i = komut.index("apt-get")
+    oku, yaz = os.pipe()
+    with open(GUNLUK, "a") as g:
+        p = subprocess.Popen(komut[:i + 1] + ["-o", "APT::Status-Fd=%d" % yaz] + komut[i + 1:], stdout=g, stderr=g,
+                             stdin=subprocess.DEVNULL, pass_fds=(yaz,), env=ORTAM)
+    os.close(yaz)
+    orta = bas + (son - bas) * 0.45 if orta is None else orta
+    hata = ""
+    with os.fdopen(oku, errors="replace") as f:
+        for s in f:
+            p_ = s.rstrip("\n").split(":", 3)
+            if len(p_) < 4:
+                continue
+            tur, _, yuzde, ileti = p_
+            try:
+                y = float(yuzde)
+            except ValueError:
+                continue
+            if tur == "dlstatus":
+                ilerleme(yuzde=int(bas + (orta - bas) * y / 100), metin=metin_indir)
+            elif tur == "pmstatus":
+                ilerleme(yuzde=int(orta + (son - orta) * y / 100), metin=metin_kur)
+            elif tur == "pmerror":
+                hata = ileti
+                gunluk("dpkg hatası:", s.strip())
+    return p.wait(), hata
+
+
+def yukle(aygitsiz=False):
+    kok_gerek()
+    if canli():
+        sys.exit("Canlı oturumda güncelleme yapılmaz")
+    istek = json_oku(YUKSELT_ISTEK)
+    if istek.get("hedef"):       # Ayarlar → "Yükselt" (baslat --yukselt) hizmeti bu istekle başlattı
+        return yukselt(istek["hedef"])
+    os.makedirs(CALISMA, exist_ok=True)
+    kilit = open(CALISMA + "/kilit", "w")
+    try:
+        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("Güncelleme zaten yükleniyor")
+    ilerleme(calisiyor=True, bitti=False, basarili=None, hata="", yuzde=1, metin="Hazırlanıyor…",
+             baslangic=int(time.time()), yeniden=False, yukseltme="")
+    gunluk("yükleme başladı")
+    hata = ""
+    try:
+        # Yarıda kalmış bir kurulum varsa önce onu tamamla
+        calistir(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], zaman=1800)
+        ilerleme(yuzde=3, metin="Güncellemeler denetleniyor…")
+        k, c, h = calistir(["apt-get", "update", "-q", "-o", "DPkg::Lock::Timeout=600"], zaman=600)
+        if k != 0:
+            gunluk("apt-get update:", (h or c).strip()[-500:])
+        bekleyen_adlar = {p["ad"] for p in apt_bekleyenler_guvenli()}
+        komut = ["apt-get", "-y", "-q", *APT_SECENEK, "full-upgrade"]
+        if os.path.exists("/usr/bin/systemd-inhibit"):   # kapanma/uyku yükleme bitene kadar ertelenir
+            komut = ["systemd-inhibit", "--what=shutdown:sleep", "--who=AngoraOS",
+                     "--why=Güncellemeler yükleniyor", "--mode=block", *komut]
+        k, dpkg_hata = apt_ilerlemeli(komut)
+        if k != 0:
+            hata = "yuklenemedi"
+            gunluk("apt-get full-upgrade çıkış kodu", k, dpkg_hata)
+        else:
+            calistir(["apt-get", "-y", "-q", "autoclean"], zaman=300)
+            # Artık hiçbir şeyin kullanmadığı kütüphaneler (ör. kaldırılan uygulamalardan kalanlar) temizlenir;
+            # elle kurulan paketler ve angora-* bağımlılıkları (apparmor dahil) dokunulmaz kalır.
+            k2, c2, *h2 = calistir(["apt-get", "-y", "-q", *APT_SECENEK, "autoremove", "--purge"], zaman=900)
+            if k2 != 0:
+                gunluk("apt-get autoremove:", ((h2[0] if h2 else "") or c2).strip()[-300:])
+            if any(YENIDEN_KALIP.match(a) for a in bekleyen_adlar):
+                open(YENIDEN, "w").close()
+        # Mağaza (sistem geneli) uygulamaları
+        if os.path.exists("/usr/bin/flatpak"):
+            ilerleme(yuzde=87, metin="Mağaza uygulamaları güncelleniyor…")
+            calistir(["flatpak", "update", "--system", "-y", "--noninteractive"], zaman=3600)
+        # Aygıt yazılımı (UEFI kapsülü bir sonraki açılışta yazılır)
+        if not aygitsiz and os.path.exists("/usr/bin/fwupdmgr"):
+            bekleyen = json_oku(DURUM).get("aygit", [])
+            if bekleyen:
+                ilerleme(yuzde=92, metin="Donanım yazılımı güncelleniyor…")
+                fk, fc, fh = calistir(["fwupdmgr", "update", "-y", "--no-reboot-check", "--no-unreported-check"],
+                                      zaman=3600)
+                gunluk("fwupdmgr update:", fk, (fh or fc).strip()[-500:])
+                if fk == 0 and any(a.get("yeniden") for a in bekleyen):
+                    open(YENIDEN, "w").close()
+                elif fk not in (0, 2):
+                    hata = hata or "aygit"
+    except Exception as e:     # beklenmeyen durumda da ilerleme dosyası "bitti"ye geçmeli
+        gunluk("yükleme hatası:", repr(e))
+        hata = "yuklenemedi"
+    ilerleme(yuzde=97, metin="Bitiriliyor…")
+    try:
+        denetle(listeyi_yenile=False)
+    except Exception as e:
+        gunluk("son denetim:", repr(e))
+    ilerleme(calisiyor=False, bitti=True, basarili=not hata, hata=hata, yuzde=100,
+             metin="", yeniden=yeniden_gerekli())
+    gunluk("yükleme bitti", "hata=" + hata if hata else "başarılı")
+    return 0 if not hata else 1
+
+
+def apt_bekleyenler_guvenli():
+    try:
+        return apt_bekleyenler()[0]
+    except RuntimeError:
+        return []
+
+
+def baslat(yukselt_hedef=""):
+    kok_gerek()
+    if canli():
+        sys.exit("Canlı oturumda güncelleme yapılmaz")
+    os.makedirs(CALISMA, exist_ok=True)
+    try:
+        os.remove(YUKSELT_ISTEK)
+    except OSError:
+        pass
+    if yukselt_hedef:
+        # Engeller hemen bildirilir (hizmet başlamadan): Ayarlar nedeni ilerleme dosyasından okur
+        engel = "" if yukseltme_hedefi(yukselt_hedef) else "hedef"
+        engel = engel or yukseltme_engeli()
+        if engel:
+            ilerleme(calisiyor=False, bitti=True, basarili=False, hata=engel, yuzde=0, metin="",
+                     baslangic=int(time.time()), yeniden=False, yukseltme=yukselt_hedef)
+            return 0
+        json_yaz(YUKSELT_ISTEK, {"hedef": yukselt_hedef, "zaman": int(time.time())}, kip=0o600)
+    ilerleme(calisiyor=True, bitti=False, basarili=None, hata="", yuzde=0,
+             metin="Yükseltme hazırlanıyor…" if yukselt_hedef else "Hazırlanıyor…",
+             baslangic=int(time.time()), yeniden=False, yukseltme=yukselt_hedef)
+    k, _, h = calistir(["systemctl", "start", "--no-block", "angora-guncelleme-yukle.service"], zaman=60)
+    if k != 0:
+        ilerleme(calisiyor=False, bitti=True, basarili=False, hata="baslatilamadi", yuzde=0)
+        sys.exit(h.strip() or "başlatılamadı")
+    return 0
+
+
+# ── Zamanlayıcı ──────────────────────────────────────────────────
+def prizde():
+    """Pil yoksa ya da şarj aletine bağlıysa True."""
+    yol = "/sys/class/power_supply"
+    pil = False
+    try:
+        for a in os.listdir(yol):
+            tur = open(os.path.join(yol, a, "type")).read().strip()
+            if tur == "Mains" and open(os.path.join(yol, a, "online")).read().strip() == "1":
+                return True
+            if tur == "Battery":
+                kapsam = os.path.join(yol, a, "scope")   # "Device": fare/klavye pili, sayılmaz
+                if not os.path.exists(kapsam) or open(kapsam).read().strip() != "Device":
+                    pil = True
+    except OSError:
+        pass
+    return not pil
+
+
+def kotali_baglanti():
+    """NetworkManager: Metered 1 (evet) ya da 3 (tahminen evet) → mobil veri, otomatik indirme yapılmaz."""
+    k, c, _ = calistir(["busctl", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+                        "org.freedesktop.NetworkManager", "Metered"], zaman=10)
+    return k == 0 and c.split()[-1:] in (["1"], ["3"])
+
+
+def zamanli():
+    kok_gerek()
+    a = ayarlar()
+    if a["DENETLE"] != "1" and a["OTOMATIK"] != "1":
+        return 0
+    d = denetle()
+    if a["OTOMATIK"] == "1" and bekleyen_sayi(d, aygit=False) and not d.get("hata"):
+        if prizde() and not kotali_baglanti():
+            return yukle(aygitsiz=True)   # aygıt yazılımı her zaman kullanıcıya sorulur
+        gunluk("otomatik yükleme ertelendi: pilde ya da kotalı bağlantıda")
+    return 0
+
+
+# ── Ayarlar ve kanal ─────────────────────────────────────────────
+def ayar_yaz(anahtar, deger):
+    kok_gerek()
+    harita = {"denetle": "DENETLE", "guvenlik": "GUVENLIK", "otomatik": "OTOMATIK"}
+    if anahtar not in harita or deger not in ("0", "1"):
+        sys.exit("kullanım: angora-guncelleme ayar denetle|guvenlik|otomatik 0|1")
+    a = ayarlar()
+    a[harita[anahtar]] = deger
+    os.makedirs(os.path.dirname(AYAR), exist_ok=True)
+    with open(AYAR + ".yeni", "w") as f:
+        f.write("# Ayarlar → Yazılım Güncelleme\n" + "".join("%s=%s\n" % (k, a[k]) for k in VARSAYILAN))
+    os.chmod(AYAR + ".yeni", 0o644)
+    os.replace(AYAR + ".yeni", AYAR)
+    # Güvenlik düzeltmeleri Debian'ın unattended-upgrades'iyle kurulur; kapatma ayrı dosyada (20auto-upgrades'i
+    # angora-sistem her güncellemede yeniden yazar, bu dosyaya dokunmaz)
+    if a["GUVENLIK"] == "1":
+        if os.path.exists(GUVENLIK_APT):
+            os.remove(GUVENLIK_APT)
+    else:
+        with open(GUVENLIK_APT, "w") as f:
+            f.write('// AngoraOS: Ayarlar → Yazılım Güncelleme → "Güvenlik düzeltmelerini kendiliğinden yükle" kapalı\n'
+                    'APT::Periodic::Unattended-Upgrade "0";\n')
+    return 0
+
+
+def kanal_oku():
+    return sp.kanal_oku(KAYNAK)
+
+
+def kanal_yaz(kanal):
+    """kararli: bu sürümün kendi akışı (markN; kimlik bilinmiyorsa eski "kararli" takma adı); deneme: en yeni paketler."""
+    kok_gerek()
+    if kanal not in ("kararli", "deneme") and not re.fullmatch(r"mark\d+", kanal):
+        sys.exit("kullanım: angora-guncelleme kanal kararli|deneme")
+    if not os.path.exists(KAYNAK):
+        sys.exit("AngoraOS güncelleme kaydı yok: " + KAYNAK)
+    if kanal == "kararli":
+        kanal = sp.sistem_kimligi().get("kod") or "kararli"
+    metin = open(KAYNAK, encoding="utf-8").read()
+    metin = re.sub(r"^Suites:.*$", "Suites: " + kanal, metin, flags=re.M)
+    with open(KAYNAK, "w", encoding="utf-8") as f:
+        f.write(metin)
+    print("AngoraOS güncelleme kanalı:", kanal)
+    return 0
+
+
+# ── Bildirim (kullanıcı oturumu) ─────────────────────────────────
+def bildirim_gonder(baslik, govde, uygulama="Yazılım Güncelleme", simge="system-software-update"):
+    # Bildirime tıklanınca Ayarlar'ın Yazılım Güncelleme bölmesi açılır (bekleyici ayrı süreçte, hizmet hemen biter)
+    betik = ('a=$(notify-send -a "$2" -i "$3" -u normal '
+             '-A default=Aç -A ac="Ayrıntılar" --wait "$0" "$1" 2>/dev/null); '
+             'case "$a" in default|ac) exec angora-ayarlar guncelleme ;; esac')
+    subprocess.Popen(["sh", "-c", betik, baslik, govde, uygulama, simge], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def surum_bildirimi(s, gun_kaldi=None):
+    """Sürüm durumuna göre (başlık, metin, tekrar saniyesi) ya da None. Saf işlev (sınanabilir)."""
+    durum = s.get("durum")
+    mevcut, hedef = s.get("mevcut") or {}, s.get("hedef")
+    tarih = sp.tarih_yazi(s.get("eol_tarihi"))
+    yukselt = (" Ücretsizdir; dosyalarınız, ayarlarınız ve uygulamalarınız korunur." if hedef else "")
+    if durum == "eol":
+        govde = "%s artık güvenlik güncellemesi almıyor%s." % (sp.surum_adi(mevcut), " (son gün: %s)" % tarih if tarih else "")
+        if hedef:
+            govde += " Güvende kalmak için %s sürümüne yükseltin." % sp.surum_adi(hedef) + yukselt
+        return "Bu sürümün desteği sona erdi", govde, 2 * 86400
+    if durum == "eol-yakin":
+        govde = "%s için güncellemeler %s tarihinde sona eriyor." % (sp.surum_adi(mevcut), tarih)
+        if hedef:
+            govde += " %s sürümüne yükseltmeniz önerilir." % sp.surum_adi(hedef) + yukselt
+        gun = s.get("kalan_gun") if gun_kaldi is None else gun_kaldi
+        return "Bu sürümün desteği bitiyor", govde, (86400 if gun is not None and gun <= 7 else 7 * 86400)
+    if durum == "yukseltme" and hedef:
+        return ("Yeni sürüm hazır", "%s yüklenmeye hazır. İsterseniz şimdi, isterseniz daha sonra yükseltebilirsiniz."
+                % sp.surum_adi(hedef) + yukselt, 14 * 86400)
+    return None
+
+
+def surum_bildir(d, il):
+    s = d.get("surum") or {}
+    b = surum_bildirimi(s)
+    if not b or (il.get("bitti") and il.get("yukseltme") and il.get("basarili")):
+        return
+    baslik, govde, tekrar = b
+    yol = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "angora",
+                       "guncelleme-surum-bildirim.json")
+    once = json_oku(yol)
+    anahtar = "%s:%s" % (s.get("durum"), (s.get("hedef") or {}).get("ad", ""))
+    simdi = int(time.time())
+    if once.get("anahtar") == anahtar and simdi - once.get("zaman", 0) < tekrar:
+        return
+    json_yaz(yol, {"anahtar": anahtar, "zaman": simdi})
+    bildirim_gonder(baslik, govde)
+
+
+def bildir():
+    if canli():
+        return 0
+    d = json_oku(DURUM)
+    il = json_oku(ILERLEME)
+    durum_dosyasi = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+                                 "angora", "guncelleme-bildirim.json")
+    once = json_oku(durum_dosyasi)
+    simdi = int(time.time())
+    if il.get("calisiyor"):
+        return 0
+    surum_bildir(d, il)
+    if il.get("bitti") and il.get("basarili") and yeniden_gerekli():
+        anahtar = "yeniden-%s" % il.get("baslangic", 0)
+        baslik, govde = "Yeniden başlatın", "Güncellemeler yüklendi. Bitirmek için bilgisayarınızı yeniden başlatın."
+        tekrar = 6 * 3600
+    else:
+        n = bekleyen_sayi(d)
+        if not n:
+            return 0
+        anahtar = hashlib.sha256(json.dumps([d.get("angora"), d.get("sistem", {}).get("ogeler"),
+                                             d.get("magaza"), d.get("aygit")], sort_keys=True).encode()).hexdigest()
+        ang = d.get("angora", {})
+        if ang.get("sayi") and ang.get("surum"):
+            govde = "AngoraOS %s yüklenmeye hazır." % ang["surum"].split("+")[0]
+        else:
+            govde = "%d güncelleme yüklenmeye hazır." % n
+        if d.get("sistem", {}).get("guvenlik"):
+            govde += " Güvenlik düzeltmeleri içeriyor."
+        if d.get("aygit"):
+            govde += " Donanım yazılımı güncellemesi de var."
+        baslik = "Güncellemeler hazır"
+        tekrar = 3 * 86400
+    if once.get("anahtar") == anahtar and simdi - once.get("zaman", 0) < tekrar:
+        return 0
+    json_yaz(durum_dosyasi, {"anahtar": anahtar, "zaman": simdi})
+    bildirim_gonder(baslik, govde)
+    return 0
+
+
+def main():
+    a = sys.argv[1:]
+    # AngoraOS Mobile: sistem tam görüntüyle, Angora Kurtarma'da güncellenir (angora/mobil_guncelleme.py, docs/mobil.md §12)
+    if os.path.exists("/etc/angora-mobil"):
+        from angora import mobil_guncelleme
+        return mobil_guncelleme.main(a)
+    komut = a[0] if a else ""
+    if komut == "denetle":
+        d = denetle()
+        return 1 if d.get("hata") == "sistem" else 0
+    if komut == "yukle":
+        return yukle(aygitsiz="--aygitsiz" in a)
+    if komut == "baslat":
+        if "--yukselt" in a:
+            i = a.index("--yukselt")
+            if i + 1 >= len(a) or not re.fullmatch(r"\d+(\.\d+)+", a[i + 1]):
+                sys.exit("kullanım: angora-guncelleme baslat --yukselt X.Y")
+            return baslat(a[i + 1])
+        return baslat()
+    if komut == "yukselt" and len(a) == 2 and re.fullmatch(r"\d+(\.\d+)+", a[1]):
+        return yukselt(a[1])
+    if komut == "zamanli":
+        return zamanli()
+    if komut == "ayar" and len(a) == 3:
+        return ayar_yaz(a[1], a[2])
+    if komut == "kanal" and len(a) == 2:
+        return kanal_yaz(a[1])
+    if komut == "bildir":
+        return bildir()
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

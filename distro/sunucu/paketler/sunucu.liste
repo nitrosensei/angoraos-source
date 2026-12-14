@@ -1,0 +1,89 @@
+# AngoraOS Server paket seti: angora-sunucu üst paketinin bağımlılıkları (paketle.sh) ve kök dosya sistemi (derle.sh).
+# Bir satıra bir paket; # sonrası açıklama. Paket adları Debian 13 (trixie) ana deposundandır.
+
+# Temel sistem
+systemd-sysv
+systemd-resolved
+systemd-timesyncd
+libpam-systemd
+dbus
+udev
+kmod
+sudo
+locales
+console-setup
+keyboard-configuration
+kbd
+bash-completion
+less
+nano
+vim-tiny
+man-db
+python3                 # konsol ekranı (angora-dcui) ve kurucu yalnız standart kitaplığı kullanır
+needrestart             # güncellemeden sonra hangi hizmetin yeniden başlatılması gerektiğini söyler
+
+# Ağ ve uzaktan erişim
+iproute2
+iputils-ping
+ethtool
+tcpdump
+ca-certificates
+curl
+wget
+openssh-server
+ufw                     # kurulu gelir, kapalıdır (Ubuntu Server gibi); açmak: sudo ufw allow OpenSSH && sudo ufw enable
+
+# Güncellemeler: güvenlik güncellemeleri kendiliğinden (yeniden başlatmadan)
+unattended-upgrades
+apt-listchanges
+
+# Bulut ve sanal makine misafiri
+cloud-init              # bulut kalıplarında açık; ISO'dan kurulumda kurucu kapatır
+cloud-guest-utils       # growpart: disk büyütülünce kök bölüm kendiliğinden büyür
+qemu-guest-agent
+open-vm-tools
+
+# Diskler ve dosya sistemleri
+btrfs-progs
+e2fsprogs
+xfsprogs
+dosfstools
+lvm2
+thin-provisioning-tools
+mdadm
+cryptsetup
+nfs-common
+parted
+gdisk
+fdisk
+smartmontools
+nvme-cli
+rsync
+zstd
+
+# Donanım
+pciutils
+usbutils
+dmidecode
+lm-sensors
+intel-microcode
+amd64-microcode
+firmware-linux-free
+firmware-misc-nonfree
+firmware-realtek
+firmware-bnx2
+firmware-bnx2x
+firmware-qlogic
+
+# Açılış yükleyicisi (Secure Boot: Microsoft imzalı shim → Debian imzalı GRUB → AngoraOS imzalı Mark)
+grub-efi-amd64-bin
+grub-pc-bin
+grub2-common
+grub-efi-amd64-signed
+shim-signed
+efibootmgr
+mokutil
+
+# Gözlem
+htop
+tmux

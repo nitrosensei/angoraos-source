@@ -1,0 +1,18 @@
+#!/bin/sh
+# angora-nitrodrop: Wi-Fi yardımcısının kullanıcısı, soket ve oturum hizmeti.
+set -e
+if [ "$1" = configure ]; then
+  systemd-sysusers /usr/lib/sysusers.d/angora-drop.conf 2>/dev/null || true
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl enable angora-drop-radyo.socket >/dev/null 2>&1 || true
+    systemctl restart angora-drop-radyo.socket || true
+    systemctl --global daemon-reload >/dev/null 2>&1 || true
+    # Açık oturumlarda NitroDrop yeni sürümle yeniden başlasın (kullanıcı hizmeti)
+    for u in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $2}'); do
+      runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user daemon-reload 2>/dev/null || true
+      runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user try-restart angora-drop.service 2>/dev/null || true
+    done
+  fi
+fi
+exit 0

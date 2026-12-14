@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.local>
+Date: Sun, 15 Nov 2026 09:02:19 +0000
+Subject: [PATCH 4/4] =?UTF-8?q?ANGORA:=20net:=20fib=5Ftrie:=20clang=206'n?=
+ =?UTF-8?q?=C4=B1n=20yanl=C4=B1=C5=9F=20constant-conversion=20uyar=C4=B1s?=
+ =?UTF-8?q?=C4=B1n=C4=B1=20kapat?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+4.9.302'deki "fib_trie: ... TNODE_VMALLOC_MAX" denetimi ilog2() sabit
+katlamasında clang 6 ile -Wconstant-conversion uyarısı verir; MTK
+net/Makefile'da -Werror açık olduğundan derleme durur. Kod doğru
+(upstream ile aynı); uyarı yalnızca fib_trie.o için kapatılır.
+---
+ net/ipv4/Makefile | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/net/ipv4/Makefile b/net/ipv4/Makefile
+index a8b934aa9d..eb3d878dfa 100644
+--- a/net/ipv4/Makefile
++++ b/net/ipv4/Makefile
+@@ -62,3 +62,7 @@ obj-$(CONFIG_NETLABEL) += cipso_ipv4.o
+ 
+ obj-$(CONFIG_XFRM) += xfrm4_policy.o xfrm4_state.o xfrm4_input.o \
+ 		      xfrm4_output.o xfrm4_protocol.o
++
++# clang 6: ilog2() sabit katlamasında TNODE_VMALLOC_MAX için yanlış -Wconstant-conversion uyarısı
++# (net/ altında -Werror açık); kod upstream 4.9.302 ile aynı, uyarı yalnızca bu dosyada kapatılır
++CFLAGS_fib_trie.o += $(call cc-disable-warning, constant-conversion)

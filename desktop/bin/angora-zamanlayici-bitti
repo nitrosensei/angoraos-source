@@ -1,0 +1,14 @@
+#!/bin/sh
+# Saat → Zamanlayıcı süresi doldu (systemd-run --user geçici zamanlayıcısı çağırır; uygulama kapalı da olsa çalışır).
+# Bildirim + zil. Ses: telefon/tablet kabuğunda PulseAudio köprüsü (paplay), yoksa PipeWire (pw-play).
+ZIL=/usr/share/sounds/angora/stereo/zil.oga
+notify-send -a "Saat" -i angora-saat -u critical "Zamanlayıcı" "Süre doldu." 2>/dev/null &
+if [ -f "$ZIL" ]; then
+  for i in 1 2 3; do
+    if command -v paplay >/dev/null 2>&1; then paplay "$ZIL" 2>/dev/null
+    elif command -v pw-play >/dev/null 2>&1; then pw-play "$ZIL" 2>/dev/null
+    fi
+  done
+fi
+wait
+exit 0

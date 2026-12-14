@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=AngoraOS Mobile
+Description=Tablet/telefon açılışı: ara ara bozulan (glitch) logo ve ilerleme çubuğu, ekran yönüne göre döndürülmüş
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/angora-mobil
+ScriptFile=/usr/share/plymouth/themes/angora-mobil/angora-mobil.script

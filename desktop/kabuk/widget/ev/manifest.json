@@ -1,0 +1,11 @@
+{
+  "id": "ev",
+  "ad": "Ev",
+  "aciklama": "Home Assistant'taki favori aksesuarlarınız ve sahneleriniz; dokunarak açıp kapatın.",
+  "kategori": "Ev",
+  "simge": "F02DC",
+  "renk": "#FF9F0A",
+  "sira": 380,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": []
+}

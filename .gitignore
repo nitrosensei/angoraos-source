@@ -1,0 +1,54 @@
+build-output/
+*.img
+*.iso
+*.qcow2
+*.raw
+out/
+.cache/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+target/
+kernel/target/
+
+# Python önbelleği
+__pycache__/
+*.pyc
+
+# Web sitesi derleme çıktısı (npm run hepsi ile src'den yeniden üretilir) ve bağımlılıklar
+web/dist/
+node_modules/
+
+# Paket ve derleme artıkları
+*.deb
+*.ddeb
+*.changes
+*.buildinfo
+*.tar.gpg
+
+# Gizli/yerel dosyalar
+.env
+.env.*
+*.key
+!*.pub
+yonetim-ayar.php
+
+# Geliştirme aracı ve oturum dosyaları
+.claude/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.cursor/
+DEVIR.md
+
+# Windows betikleri çekirdek *.cmd kuralından muaf
+!distro/build/windows/*.cmd
+!web/src/indir/*.cmd
+
+# Yerel derleme/yayın ayarları (sunucu adresleri; örnek: distro/build/yerel.conf.ornek)
+distro/build/yerel.conf

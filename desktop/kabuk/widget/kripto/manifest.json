@@ -1,0 +1,20 @@
+{
+  "id": "kripto",
+  "ad": "Kripto Para",
+  "aciklama": "Seçtiğiniz kripto paraların anlık fiyatı, 24 saatlik değişimi ve 7 günlük grafiği. Veri: CoinGecko.",
+  "kategori": "Finans",
+  "simge": "F0813",
+  "renk": "#F7931A",
+  "sira": 410,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "paralar", "tur": "coklu", "baslik": "Paralar", "varsayilan": ["bitcoin", "ethereum", "solana", "binancecoin", "ripple", "avalanche-2"],
+      "secenekler": [
+        { "deger": "bitcoin", "yazi": "Bitcoin" }, { "deger": "ethereum", "yazi": "Ethereum" }, { "deger": "solana", "yazi": "Solana" },
+        { "deger": "binancecoin", "yazi": "BNB" }, { "deger": "ripple", "yazi": "XRP" }, { "deger": "cardano", "yazi": "Cardano" },
+        { "deger": "avalanche-2", "yazi": "Avalanche" }, { "deger": "dogecoin", "yazi": "Dogecoin" }, { "deger": "tron", "yazi": "TRON" },
+        { "deger": "tether", "yazi": "Tether" } ] },
+    { "ad": "birim", "tur": "secim", "baslik": "Para birimi", "varsayilan": "try",
+      "secenekler": [{ "deger": "try", "yazi": "Türk Lirası (₺)" }, { "deger": "usd", "yazi": "ABD Doları ($)" }] }
+  ]
+}

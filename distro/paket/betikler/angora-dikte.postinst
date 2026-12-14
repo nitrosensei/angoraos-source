@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+# Doğal Türkçe ses (Piper) speech-dispatcher'ın varsayılan modülü olur; espeak-ng yedek olarak açık kalır.
+# (desktop/kur.sh ve distro/modeller/kur.sh ile aynı kural.) Eski tek model düzeni (model.bin) kaldırılır.
+SPD=/etc/speech-dispatcher/speechd.conf
+if [ "$1" = configure ] && [ -f "$SPD" ]; then
+  grep -q '^AddModule "espeak-ng"' "$SPD" || echo 'AddModule "espeak-ng" "sd_espeak-ng" "espeak-ng.conf"' >> "$SPD"
+  grep -q '^AddModule "angora-piper"' "$SPD" || echo 'AddModule "angora-piper" "sd_generic" "angora-piper.conf"' >> "$SPD"
+  sed -i -E 's/^#?[[:space:]]*DefaultModule[[:space:]].*/DefaultModule angora-piper/' "$SPD"
+  grep -q '^DefaultModule' "$SPD" || echo 'DefaultModule angora-piper' >> "$SPD"
+  mkdir -p /usr/lib/angora/dikte/modeller
+  rm -f /usr/lib/angora/dikte/model.bin
+  # Çalışan speech-dispatcher yeni ayarı bir sonraki açılışta okur (kullanıcı oturumunda kendiliğinden başlar)
+fi
+exit 0

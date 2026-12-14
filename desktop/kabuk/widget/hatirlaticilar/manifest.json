@@ -1,0 +1,14 @@
+{
+  "id": "hatirlaticilar",
+  "ad": "Hatırlatıcılar",
+  "aciklama": "Yapılacaklar listesi; dokunarak tamamlayın, widget'tan yenisini ekleyin. Tüm hatırlatıcı widget'ları aynı listeyi paylaşır.",
+  "kategori": "Verimlilik",
+  "simge": "F0756",
+  "renk": "#0A84FF",
+  "sira": 210,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "renk", "tur": "renk", "baslik": "Renk", "varsayilan": "#0A84FF" },
+    { "ad": "tamamlananlar", "tur": "anahtar", "baslik": "Tamamlananları göster", "varsayilan": false }
+  ]
+}

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+# Kaldırılınca speech-dispatcher yeniden yalnız espeak-ng ile konuşur.
+SPD=/etc/speech-dispatcher/speechd.conf
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  if [ -f "$SPD" ]; then
+    sed -i '/^AddModule "angora-piper"/d' "$SPD"
+    sed -i -E 's/^DefaultModule[[:space:]]+angora-piper$/DefaultModule espeak-ng/' "$SPD"
+  fi
+fi
+exit 0

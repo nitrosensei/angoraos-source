@@ -1,0 +1,21 @@
+{
+  "id": "borsa",
+  "ad": "Borsa İstanbul",
+  "aciklama": "BIST endeksleri ve hisseler: son fiyat, günlük değişim ve gün içi grafik (15 dk gecikmeli). Veri: Yahoo Finance.",
+  "kategori": "Finans",
+  "simge": "F012A",
+  "renk": "#0A84FF",
+  "sira": 420,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "semboller", "tur": "coklu", "baslik": "Endeks ve hisseler (en çok 6)", "varsayilan": ["XU100", "THYAO", "ASELS", "GARAN", "BIMAS", "TUPRS"],
+      "secenekler": [
+        { "deger": "XU100", "yazi": "BIST 100" }, { "deger": "XU030", "yazi": "BIST 30" }, { "deger": "XBANK", "yazi": "BIST Banka" },
+        { "deger": "THYAO", "yazi": "Türk Hava Yolları" }, { "deger": "ASELS", "yazi": "Aselsan" }, { "deger": "GARAN", "yazi": "Garanti BBVA" },
+        { "deger": "AKBNK", "yazi": "Akbank" }, { "deger": "ISCTR", "yazi": "İş Bankası (C)" }, { "deger": "YKBNK", "yazi": "Yapı Kredi" },
+        { "deger": "BIMAS", "yazi": "BİM" }, { "deger": "KCHOL", "yazi": "Koç Holding" }, { "deger": "SAHOL", "yazi": "Sabancı Holding" },
+        { "deger": "TUPRS", "yazi": "Tüpraş" }, { "deger": "EREGL", "yazi": "Ereğli Demir Çelik" }, { "deger": "SISE", "yazi": "Şişecam" },
+        { "deger": "FROTO", "yazi": "Ford Otosan" }, { "deger": "TCELL", "yazi": "Turkcell" }, { "deger": "TTKOM", "yazi": "Türk Telekom" },
+        { "deger": "PGSUS", "yazi": "Pegasus" }, { "deger": "ASTOR", "yazi": "Astor Enerji" } ] }
+  ]
+}

@@ -1,0 +1,27 @@
+#!/bin/sh
+# AngoraOS Mobile: ekran ışığı ve titreşim (kök, angora-arkaisik.service).
+#   arka-isik baslat  → son parlaklığı (yoksa %60) geri yükler; ışık ve titreşim dosyalarını video grubuna açar
+#   arka-isik kaydet  → kapanışta parlaklığı saklar
+# Android'in ışık hizmeti (lights HAL) Halium kabında çalışmıyor; önyükleyiciden sonra ışık 0'da kalabiliyor.
+# Yollar aygıt profilinden ya da algılamayla (aygit-yol): LED sınıfı (lcd-backlight) ya da /sys/class/backlight/<panel>.
+KAYIT=/var/lib/angora/parlaklik
+I=$(/usr/lib/angora/aygit-yol arka-isik)
+case "${1:-}" in
+  baslat)
+    if [ -n "$I" ]; then
+      m=$(cat "$I/max_brightness" 2>/dev/null || echo 255)
+      s=$(cat "$KAYIT" 2>/dev/null)
+      { [ -n "$s" ] && [ "$s" -gt 0 ] 2>/dev/null && [ "$s" -le "$m" ]; } || s=$((m * 6 / 10))
+      echo "$s" > "$I/brightness"
+      chgrp video "$I/brightness" && chmod 0664 "$I/brightness"
+    fi
+    T=$(/usr/lib/angora/aygit-yol titresim)
+    if [ -n "$T" ]; then
+      for t in duration activate enable; do [ -e "$T/$t" ] && chgrp video "$T/$t" && chmod 0664 "$T/$t"; done
+    fi
+    exit 0 ;;
+  kaydet)
+    [ -n "$I" ] || exit 0
+    mkdir -p /var/lib/angora; cat "$I/brightness" > "$KAYIT" ;;
+  *) echo "kullanım: arka-isik baslat|kaydet" >&2; exit 2 ;;
+esac

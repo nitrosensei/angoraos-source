@@ -1,0 +1,11 @@
+{
+  "id": "muzik",
+  "ad": "Şimdi Çalınan",
+  "aciklama": "Spotify, YouTube Music, tarayıcı ya da başka bir oynatıcıda çalan şarkı; oynat, duraklat, geç.",
+  "kategori": "Medya",
+  "simge": "F0387",
+  "renk": "#FF2D55",
+  "sira": 340,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.local>
+Date: Sun, 15 Nov 2026 08:44:10 +0000
+Subject: [PATCH 2/4] =?UTF-8?q?ANGORA:=20binder:=204.9.302=20g=C3=BCvenlik?=
+ =?UTF-8?q?=20d=C3=BCzeltmelerini=20Android=20binder'a=20ta=C5=9F=C4=B1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+upstream 4.9.y'nin eski binder'ına giren ve Lenovo'nun Android ortak
+binder'ında eksik olan iki düzeltme:
+- "binder: use wake_up_pollfree()": iş parçacığı kapanırken POLLFREE
+  yerine wake_up_pollfree() (epoll kullanım-sonrası-serbest yarışı)
+- "binder: Prevent context manager from incrementing ref 0": bağlam
+  yöneticisi kendi düğümüne desc 0 başvurusu alamaz
+---
+ drivers/android/binder.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index eeabeca14a..bf9e03641b 100755
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -4232,10 +4232,17 @@ static int binder_thread_write(struct binder_proc *proc,
+ 				struct binder_node *ctx_mgr_node;
+ 				mutex_lock(&context->context_mgr_node_lock);
+ 				ctx_mgr_node = context->binder_context_mgr_node;
+-				if (ctx_mgr_node)
++				if (ctx_mgr_node) {
++					if (ctx_mgr_node->proc == proc) {
++						binder_user_error("%d:%d context manager tried to acquire desc 0\n",
++								  proc->pid, thread->pid);
++						mutex_unlock(&context->context_mgr_node_lock);
++						return -EINVAL;
++					}
+ 					ret = binder_inc_ref_for_node(
+ 							proc, ctx_mgr_node,
+ 							strong, NULL, &rdata);
++				}
+ 				mutex_unlock(&context->context_mgr_node_lock);
+ 			}
+ 			if (ret)
+@@ -5318,13 +5325,13 @@ static int binder_thread_release(struct binder_proc *proc,
+ 	 */
+ 	if ((thread->looper & BINDER_LOOPER_STATE_POLL) &&
+ 	    waitqueue_active(&thread->wait)) {
+-		wake_up_poll(&thread->wait, POLLHUP | POLLFREE);
++		wake_up_pollfree(&thread->wait);
+ 	}
+ 
+ 	binder_inner_proc_unlock(thread->proc);
+ 
+ 	/*
+-	 * This is needed to avoid races between wake_up_poll() above and
++	 * This is needed to avoid races between wake_up_pollfree() above and
+ 	 * and ep_remove_waitqueue() called for other reasons (eg the epoll file
+ 	 * descriptor being closed); ep_remove_waitqueue() holds an RCU read
+ 	 * lock, so we can be sure it's done after calling synchronize_rcu().

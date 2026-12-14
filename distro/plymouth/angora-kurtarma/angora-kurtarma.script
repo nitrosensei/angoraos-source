@@ -1,0 +1,134 @@
+# AngoraOS İnternet Kurtarma ekranı (macOS İnternet Kurtarma gibi): siyah zemin, ortada dönen küre, altında başlık,
+# ilerleme çubuğu, kalan süre; ağ yoksa Wi-Fi listesi ve soru ortada. Kurtarma betiği (init-premount/angora-kurtarma)
+# "plymouth display-message --text=X:..." ile yönetir:
+#   B:başlık  D:durum  P:yüzde (P:- çubuğu gizler)  K:kalan süre satırı  L:liste satırı (L:- temizler)  I:alt ipucu
+# Sorular "plymouth ask-question" / "ask-for-password" ile ortada sorulur.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+sw = Window.GetWidth();
+sh = Window.GetHeight();
+YAZI = "Sans 15";
+KUCUK = "Sans 11";
+
+for (i = 0; i < 36; i++) kare[i] = Image("kure-" + i + ".png");
+kh = Math.Int(sh * 0.16);
+if (kh > 160) kh = 160;
+for (i = 0; i < 36; i++) kare[i] = kare[i].Scale(kh, kh);
+kure.sprite = Sprite(kare[0]);
+kure.y = Math.Int(sh * 0.36 - kh / 2);
+kure.sprite.SetPosition(Math.Int((sw - kh) / 2), kure.y, 1);
+
+global.ust = kure.y + kh + 28;
+baslik.sprite = Sprite();
+durum.sprite = Sprite();
+kalan.sprite = Sprite();
+ipucu.sprite = Sprite();
+soru.sprite = Sprite();
+giris.sprite = Sprite();
+
+bar_w = 300;
+bar_h = 6;
+bar_x = Math.Int((sw - bar_w) / 2);
+bar_y = global.ust + 72;
+track.sprite = Sprite(Image("track.png").Scale(bar_w, bar_h));
+track.sprite.SetPosition(bar_x, bar_y, 2);
+track.sprite.SetOpacity(0);
+fill_src = Image("fill.png");
+fill.sprite = Sprite();
+fill.sprite.SetPosition(bar_x, bar_y, 3);
+
+fun ortala(sprite, metin, y, r, g, b, font) {
+    im = Image.Text(metin, r, g, b, 1, font);
+    sprite.SetImage(im);
+    sprite.SetPosition(Math.Int((sw - im.GetWidth()) / 2), y, 4);
+}
+
+fun sayi(s) {
+    n = 0;
+    i = 0;
+    while (i < 3) {
+        c = s.CharAt(i);
+        d = -1;
+        if (c == "0") d = 0; if (c == "1") d = 1; if (c == "2") d = 2; if (c == "3") d = 3; if (c == "4") d = 4;
+        if (c == "5") d = 5; if (c == "6") d = 6; if (c == "7") d = 7; if (c == "8") d = 8; if (c == "9") d = 9;
+        if (d < 0) return n;
+        n = n * 10 + d;
+        i = i + 1;
+    }
+    return n;
+}
+
+global.liste_n = 0;
+for (i = 0; i < 12; i++) global.liste[i] = Sprite();
+fun liste_temizle() {
+    for (i = 0; i < global.liste_n; i++) global.liste[i].SetOpacity(0);
+    global.liste_n = 0;
+}
+fun liste_ekle(metin) {
+    if (global.liste_n >= 12) return;
+    i = global.liste_n;
+    im = Image.Text(metin, 0.92, 0.92, 0.94, 1, KUCUK);
+    global.liste[i].SetImage(im);
+    global.liste[i].SetPosition(Math.Int(sw / 2 - 170), bar_y + 10 + i * 26, 4);
+    global.liste[i].SetOpacity(1);
+    global.liste_n = i + 1;
+}
+
+fun mesaj_cb(metin) {
+    tur = metin.SubString(0, 2);
+    geri = metin.SubString(2, 9999);
+    if (tur == "B:") ortala(baslik.sprite, geri, global.ust, 1, 1, 1, YAZI);
+    if (tur == "D:") ortala(durum.sprite, geri, global.ust + 16 + 18, 0.62, 0.62, 0.65, KUCUK);
+    if (tur == "K:") ortala(kalan.sprite, geri, bar_y + 16, 0.62, 0.62, 0.65, KUCUK);
+    if (tur == "I:") ortala(ipucu.sprite, geri, sh - 64, 0.54, 0.54, 0.56, KUCUK);
+    if (tur == "P:") {
+        if (geri == "-") {
+            track.sprite.SetOpacity(0);
+            fill.sprite.SetOpacity(0);
+            kalan.sprite.SetOpacity(0);
+        } else {
+            y = sayi(geri);
+            if (y > 100) y = 100;
+            w = Math.Int(bar_w * y / 100);
+            if (w < bar_h) w = bar_h;
+            fill.sprite.SetImage(fill_src.Scale(w, bar_h));
+            track.sprite.SetOpacity(1);
+            fill.sprite.SetOpacity(1);
+            kalan.sprite.SetOpacity(1);
+        }
+    }
+    if (tur == "L:") {
+        if (geri == "-") liste_temizle(); else liste_ekle(geri);
+    }
+}
+Plymouth.SetDisplayMessageFunction(mesaj_cb);
+
+fun soru_y() { return bar_y + 24 + global.liste_n * 26; }
+fun soru_cb(istem, yazilan) {
+    ortala(soru.sprite, istem, soru_y(), 1, 1, 1, KUCUK);
+    ortala(giris.sprite, yazilan + "_", soru_y() + 26, 0.40, 0.70, 1, YAZI);
+    soru.sprite.SetOpacity(1);
+    giris.sprite.SetOpacity(1);
+}
+Plymouth.SetDisplayQuestionFunction(soru_cb);
+fun parola_cb(istem, noktalar) {
+    s = "";
+    for (i = 0; i < noktalar; i++) s = s + "•";
+    soru_cb(istem, s);
+}
+Plymouth.SetDisplayPasswordFunction(parola_cb);
+fun normal_cb() {
+    soru.sprite.SetOpacity(0);
+    giris.sprite.SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(normal_cb);
+
+global.tik = 0;
+fun yenile_cb() {
+    global.tik = global.tik + 1;
+    f = Math.Int(global.tik / 2);
+    f = f - Math.Int(f / 36) * 36;
+    kure.sprite.SetImage(kare[f]);
+}
+Plymouth.SetRefreshFunction(yenile_cb);

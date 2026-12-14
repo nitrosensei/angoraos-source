@@ -1,0 +1,23 @@
+# Canlı AngoraOS Server / Hypervisor ortamı: tty1'de metin kipinde kurucu açılır.
+[Unit]
+Description=AngoraOS Server kurucusu
+After=systemd-user-sessions.service network.target
+Conflicts=getty@tty1.service
+Before=getty.target
+ConditionPathExists=/run/live/medium
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/angora/angora-sunucu-kur
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Environment=TERM=linux LANG=tr_TR.UTF-8
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

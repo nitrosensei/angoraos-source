@@ -1,0 +1,13 @@
+{
+  "id": "namaz",
+  "ad": "Namaz Vakitleri",
+  "aciklama": "Diyanet hesaplama yöntemiyle günün vakitleri, sıradaki vakte kalan süre ve hicri tarih.",
+  "kategori": "Yaşam",
+  "simge": "F0D45",
+  "renk": "#30B0C7",
+  "sira": 440,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Konum" }
+  ]
+}

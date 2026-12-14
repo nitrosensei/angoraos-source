@@ -1,0 +1,13 @@
+NAME="Angora GNU/Linux"
+PRETTY_NAME="AngoraOS 0.1"
+VERSION="0.1 (Mark1)"
+VERSION_ID="0.1"
+VERSION_CODENAME=mark1
+ID=angora
+ID_LIKE=debian
+HOME_URL="https://angora.org.tr"
+SUPPORT_URL="https://angora.org.tr"
+BUG_REPORT_URL="https://angora.org.tr"
+LOGO=angoraos
+ANSI_COLOR="1;37"
+DEBIAN_CODENAME=trixie

@@ -1,0 +1,678 @@
+#!/usr/bin/python3
+"""AngoraOS Server / Hypervisor konsol ekranı (DCUI). tty1'de çalışır (angora-dcui.service).
+
+ESXi'nin sarı-gri konsol ekranı gibi: makine adı, IP adresleri, sürüm ve yönetim adresi her zaman görünür.
+Ayar menüsü yönetici parolası sorulduktan sonra açılır (ekrana fiziksel erişen herkes ayar değiştiremesin).
+Yalnız Python standart kitaplığı kullanılır (curses, ctypes, json, subprocess); ek paket gerekmez.
+
+  angora-dcui                  etkileşimli ekran (kök yetkisiyle, tty1)
+  angora-dcui --durum          durum bilgisini düz yazı olarak basar (betikler, motd, sınama)
+  angora-dcui --durum --json   aynı bilgi JSON
+  angora-dcui --bir-kare       ana ekranı bir kez çizip çıkar (çizim sınaması; tuş beklemez)
+"""
+import ctypes
+import ctypes.util
+import curses
+import hmac
+import ipaddress
+import json
+import locale
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+AG_DIZIN = "/etc/systemd/network"
+AG_DOSYA = AG_DIZIN + "/10-angora-yonetim.network"
+GIRIS_SINIRI = 3          # art arda yanlış paroladan sonra bekleme
+GIRIS_BEKLEME = 30        # saniye
+YENILEME = 5              # ana ekran kaç saniyede bir tazelenir
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+# ── Sistem bilgisi ─────────────────────────────────────────────────────────────
+
+def komut(*k, girdi=None, sure=10):
+    """Komutu çalıştırır → (çıkış kodu, stdout, stderr). Komut yoksa (127, "", neden)."""
+    try:
+        r = subprocess.run(k, input=girdi, capture_output=True, text=True, timeout=sure)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, "", str(e)
+
+
+def os_bilgi():
+    b = {}
+    for yol in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            for s in open(yol, encoding="utf-8"):
+                if "=" in s:
+                    a, d = s.rstrip("\n").split("=", 1)
+                    b[a] = d.strip().strip('"')
+            break
+        except OSError:
+            continue
+    return b
+
+
+def urun():
+    """Hangi ürün kurulu: "hipervizor", "sunucu" ya da "" (paket adlarına göre; dpkg yoksa dosyalara bakar)."""
+    for ad, sonuc in (("angora-hipervizor", "hipervizor"), ("angora-sunucu", "sunucu")):
+        if os.path.exists(f"/var/lib/dpkg/info/{ad}.list"):
+            return sonuc
+    try:
+        return open("/etc/angora/urun", encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def arayuzler():
+    """[{ad, durum, mac, ipv4: [..], ipv6: [..], fiziksel}] — lo ve sanal makine/kapsayıcı arayüzleri hariç."""
+    k, c, _ = komut("ip", "-j", "addr")
+    liste = []
+    try:
+        veri = json.loads(c) if k == 0 else []
+    except ValueError:
+        veri = []
+    for a in veri:
+        ad = a.get("ifname", "")
+        if ad == "lo" or re.match(r"^(tap|veth|fwbr|fwpr|fwln|vnet|docker|virbr|incusbr|lxcbr)", ad):
+            continue
+        v4 = [f"{x['local']}/{x.get('prefixlen', '')}" for x in a.get("addr_info", [])
+              if x.get("family") == "inet"]
+        v6 = [f"{x['local']}/{x.get('prefixlen', '')}" for x in a.get("addr_info", [])
+              if x.get("family") == "inet6" and x.get("scope") == "global"]
+        liste.append({"ad": ad, "durum": a.get("operstate", "UNKNOWN"), "mac": a.get("address", ""),
+                      "ipv4": v4, "ipv6": v6, "fiziksel": os.path.exists(f"/sys/class/net/{ad}/device")})
+    return liste
+
+
+def varsayilan_yol():
+    k, c, _ = komut("ip", "-j", "route", "show", "default")
+    try:
+        r = json.loads(c) if k == 0 else []
+        return (r[0].get("gateway", ""), r[0].get("dev", "")) if r else ("", "")
+    except (ValueError, IndexError):
+        return "", ""
+
+
+def dns_sunuculari():
+    k, c, _ = komut("resolvectl", "dns")
+    adres = re.findall(r"[0-9a-fA-F:.]{3,}", c) if k == 0 else []
+    if not adres:
+        try:
+            adres = [s.split()[1] for s in open("/etc/resolv.conf") if s.startswith("nameserver")]
+        except (OSError, IndexError):
+            adres = []
+    sonuc = []
+    for a in adres:
+        try:
+            ipaddress.ip_address(a)
+            if a not in sonuc and a != "127.0.0.53":
+                sonuc.append(a)
+        except ValueError:
+            pass
+    return sonuc
+
+
+def servis_acik(ad):
+    return komut("systemctl", "is-active", "--quiet", ad)[0] == 0
+
+
+def yonetim_arayuzu(ifs=None):
+    """Ayarı yapılacak arayüz: köprü (vmbr0) varsa o, yoksa varsayılan yolun arayüzü, yoksa ilk fiziksel kart."""
+    ifs = ifs if ifs is not None else arayuzler()
+    adlar = [a["ad"] for a in ifs]
+    if "vmbr0" in adlar:
+        return "vmbr0"
+    _, dev = varsayilan_yol()
+    if dev in adlar:
+        return dev
+    fiz = [a["ad"] for a in ifs if a["fiziksel"]]
+    return fiz[0] if fiz else (adlar[0] if adlar else "")
+
+
+def ana_ip(ifs):
+    ad = yonetim_arayuzu(ifs)
+    for a in ifs:
+        if a["ad"] == ad and a["ipv4"]:
+            return a["ipv4"][0].split("/")[0]
+    for a in ifs:
+        if a["ipv4"]:
+            return a["ipv4"][0].split("/")[0]
+    return ""
+
+
+def yonetim_adresleri(ip):
+    """Web yönetim adresleri: Hipervizör 8006 (Cockpit bu kapıda dinler), Sunucu'da web yönetimi açıksa 9090."""
+    if not ip:
+        return []
+    adresler = []
+    u = urun()
+    kapi = 8006 if u == "hipervizor" else 9090
+    if servis_acik("cockpit.socket"):
+        adresler.append(f"https://{ip}:{kapi}/")
+    return adresler
+
+
+def durum():
+    b = os_bilgi()
+    ifs = arayuzler()
+    gw, gwdev = varsayilan_yol()
+    ip = ana_ip(ifs)
+    try:
+        acik = float(open("/proc/uptime").read().split()[0])
+    except (OSError, ValueError, IndexError):
+        acik = 0.0
+    try:
+        bellek = {s.split(":")[0]: int(s.split()[1]) for s in open("/proc/meminfo")}
+    except (OSError, ValueError, IndexError):
+        bellek = {}
+    return {
+        "urun": urun(),
+        "ad": b.get("PRETTY_NAME", "AngoraOS"),
+        "surum": b.get("VERSION", ""),
+        "makine": socket.gethostname(),
+        "cekirdek": os.uname().release,
+        "arayuzler": ifs,
+        "ip": ip,
+        "ag_gecidi": gw,
+        "ag_gecidi_arayuz": gwdev,
+        "dns": dns_sunuculari(),
+        "yonetim": yonetim_adresleri(ip),
+        "ssh": servis_acik("ssh.service"),
+        "acik_kalma_sn": int(acik),
+        "bellek_mb": bellek.get("MemTotal", 0) // 1024,
+        "bos_bellek_mb": bellek.get("MemAvailable", 0) // 1024,
+        "islemci": os.cpu_count() or 0,
+        "kvm": os.path.exists("/dev/kvm"),
+    }
+
+
+def sure_yazi(sn):
+    g, sn = divmod(sn, 86400)
+    s, sn = divmod(sn, 3600)
+    d = sn // 60
+    return (f"{g} gün " if g else "") + f"{s} sa {d} dk"
+
+
+def urun_adi(u):
+    return {"hipervizor": "AngoraOS Hypervisor", "sunucu": "AngoraOS Server"}.get(u, "AngoraOS")
+
+
+def durum_yazi(d):
+    satir = [f"{urun_adi(d['urun'])} {d['surum']}".rstrip(),
+             f"Makine adı   : {d['makine']}",
+             f"Çekirdek     : {d['cekirdek']}"]
+    for a in d["arayuzler"]:
+        ips = ", ".join(a["ipv4"] + a["ipv6"]) or "adres yok"
+        satir.append(f"Ağ ({a['ad']:<8}): {ips}  [{'bağlı' if a['durum'] == 'UP' else a['durum'].lower()}]")
+    satir.append(f"Ağ geçidi    : {d['ag_gecidi'] or 'yok'}")
+    satir.append(f"DNS          : {', '.join(d['dns']) or 'yok'}")
+    satir.append(f"SSH          : {'açık' if d['ssh'] else 'kapalı'}")
+    for y in d["yonetim"]:
+        satir.append(f"Yönetim      : {y}")
+    satir.append(f"Açık kalma   : {sure_yazi(d['acik_kalma_sn'])}")
+    satir.append(f"Bellek       : {d['bos_bellek_mb']} / {d['bellek_mb']} MB boş, {d['islemci']} işlemci"
+                 + ("" if d["kvm"] or d["urun"] != "hipervizor" else "  (UYARI: donanım sanallaştırması kapalı)"))
+    return "\n".join(satir)
+
+
+# ── Kimlik doğrulama (libcrypt, ctypes) ─────────────────────────────────────────
+
+def _crypt():
+    ad = ctypes.util.find_library("crypt") or "libcrypt.so.1"
+    lib = ctypes.CDLL(ad)
+    lib.crypt.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    lib.crypt.restype = ctypes.c_char_p
+    return lib.crypt
+
+
+def yoneticiler():
+    """Parolası olan yönetici hesapları: root (kilitli değilse) + sudo grubundakiler."""
+    uyeler = set()
+    try:
+        for s in open("/etc/group", encoding="utf-8"):
+            p = s.rstrip("\n").split(":")
+            if len(p) >= 4 and p[0] in ("sudo", "wheel", "admin"):
+                uyeler.update(x for x in p[3].split(",") if x)
+    except OSError:
+        pass
+    uyeler.add("root")
+    golge = _golge()
+    return sorted(u for u in uyeler if _parola_var(golge.get(u, "")))
+
+
+def _golge():
+    g = {}
+    try:
+        for s in open("/etc/shadow", encoding="utf-8"):
+            p = s.split(":")
+            if len(p) > 1:
+                g[p[0]] = p[1]
+    except OSError:
+        pass
+    return g
+
+
+def _parola_var(h):
+    return bool(h) and not h.startswith(("!", "*"))
+
+
+def parola_dogru(kullanici, parola):
+    h = _golge().get(kullanici, "")
+    if not _parola_var(h) or kullanici not in yoneticiler():
+        return False
+    try:
+        sonuc = _crypt()(parola.encode(), h.encode())
+    except (OSError, AttributeError):
+        return False
+    return bool(sonuc) and hmac.compare_digest(sonuc, h.encode())
+
+
+# ── Ayar işlemleri ─────────────────────────────────────────────────────────────
+
+def ag_yaz(arayuz, kip, adres="", gecit="", dns=""):
+    """systemd-networkd ayarı yazar ve uygular. kip: "dhcp" | "statik". Hata → metin, başarı → ""."""
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", arayuz or ""):
+        return "Geçersiz ağ arayüzü."
+    satir = ["# AngoraOS konsol ekranı (angora-dcui) yazdı. Elle değiştirebilirsiniz.",
+             "[Match]", f"Name={arayuz}", "", "[Network]"]
+    if kip == "dhcp":
+        satir += ["DHCP=yes", "IPv6AcceptRA=yes"]
+    else:
+        try:
+            ag = ipaddress.ip_interface(adres)
+            if ag.network.prefixlen in (0, ag.max_prefixlen) and ag.version == 4:
+                return "Adres ağ önekiyle yazılmalı (ör. 192.168.1.50/24)."
+        except ValueError:
+            return "IP adresi geçersiz (ör. 192.168.1.50/24)."
+        satir.append(f"Address={ag.with_prefixlen}")
+        if gecit:
+            try:
+                g = ipaddress.ip_address(gecit)
+            except ValueError:
+                return "Ağ geçidi geçersiz."
+            if g not in ag.network:
+                return "Ağ geçidi bu ağda değil."
+            satir.append(f"Gateway={g}")
+        for d in re.split(r"[,\s]+", dns.strip()):
+            if not d:
+                continue
+            try:
+                satir.append(f"DNS={ipaddress.ip_address(d)}")
+            except ValueError:
+                return f"DNS adresi geçersiz: {d}"
+    os.makedirs(AG_DIZIN, exist_ok=True)
+    gecici = AG_DOSYA + ".yeni"
+    with open(gecici, "w", encoding="utf-8") as f:
+        f.write("\n".join(satir) + "\n")
+    os.chmod(gecici, 0o644)
+    os.replace(gecici, AG_DOSYA)
+    k, _, h = komut("networkctl", "reload")
+    if k == 0:
+        komut("networkctl", "reconfigure", arayuz)
+        return ""
+    return "Ayar yazıldı ama ağ hizmeti yeniden yüklenemedi: " + (h.strip()[-120:] or "networkctl yok")
+
+
+def makine_adi_yaz(ad):
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", ad or ""):
+        return "Makine adı küçük harf, rakam ve tire içerebilir (ör. angora-01)."
+    k, _, h = komut("hostnamectl", "set-hostname", ad)
+    if k != 0:
+        try:
+            with open("/etc/hostname", "w") as f:
+                f.write(ad + "\n")
+        except OSError as e:
+            return f"Makine adı yazılamadı: {e}"
+    try:
+        hosts = open("/etc/hosts", encoding="utf-8").read().splitlines()
+        hosts = [s for s in hosts if not s.startswith("127.0.1.1")]
+        hosts.insert(1 if hosts else 0, f"127.0.1.1 {ad}")
+        with open("/etc/hosts", "w", encoding="utf-8") as f:
+            f.write("\n".join(hosts) + "\n")
+    except OSError:
+        pass
+    return ""
+
+
+def parola_yaz(kullanici, parola):
+    if len(parola) < 8:
+        return "Parola en az 8 karakter olmalı."
+    if ":" in kullanici or "\n" in parola:
+        return "Geçersiz karakter."
+    k, _, h = komut("chpasswd", girdi=f"{kullanici}:{parola}\n")
+    return "" if k == 0 else "Parola değiştirilemedi: " + h.strip()[-120:]
+
+
+def ssh_ayarla(ac):
+    k, _, h = komut("systemctl", "enable" if ac else "disable", "--now", "ssh.service")
+    return "" if k == 0 else h.strip()[-120:] or "ssh hizmeti bulunamadı"
+
+
+# ── Ekran ──────────────────────────────────────────────────────────────────────
+
+class Ekran:
+    def __init__(self, scr):
+        self.scr = scr
+        self.yanlis = 0
+        curses.curs_set(0)
+        if curses.has_colors():
+            curses.start_color()
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                pass
+            # 1: üst şerit (koyu zemin, beyaz yazı)  2: alt şerit  3: vurgu  4: uyarı  5: seçili satır
+            curses.init_pair(1, curses.COLOR_WHITE, curses.COLOR_BLUE)
+            curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_WHITE)
+            curses.init_pair(3, curses.COLOR_CYAN, -1)
+            curses.init_pair(4, curses.COLOR_YELLOW, -1)
+            curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)
+
+    # yardımcılar
+    def yaz(self, y, x, metin, renk=0, kalin=False):
+        h, w = self.scr.getmaxyx()
+        if y < 0 or y >= h or x >= w:
+            return
+        a = curses.color_pair(renk) if renk and curses.has_colors() else 0
+        if kalin:
+            a |= curses.A_BOLD
+        try:
+            self.scr.addnstr(y, x, metin, max(0, w - x - 1), a)
+        except curses.error:
+            pass
+
+    def serit(self, y, metin, renk):
+        h, w = self.scr.getmaxyx()
+        self.yaz(y, 0, " " * (w - 1), renk)
+        self.yaz(y, 1, metin, renk, kalin=True)
+
+    def ana(self, d):
+        """Durum ekranı (ESXi'nin karşılama ekranı gibi)."""
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        self.serit(0, f"{urun_adi(d['urun'])} {d['surum']}".rstrip(), 1)
+        y = 2
+        self.yaz(y, 2, d["makine"], 0, kalin=True); y += 2
+        if d["yonetim"]:
+            self.yaz(y, 2, "Bu sunucuyu bir web tarayıcısından yönetin:", 0); y += 1
+            for a in d["yonetim"]:
+                self.yaz(y, 4, a, 3, kalin=True); y += 1
+            y += 1
+        elif d["ip"]:
+            self.yaz(y, 2, "Bu sunucuya bağlanın:", 0); y += 1
+            self.yaz(y, 4, f"ssh <kullanıcı>@{d['ip']}" if d["ssh"] else "SSH kapalı (menüden açılabilir)", 3, kalin=True)
+            y += 2
+        else:
+            self.yaz(y, 2, "Ağ bağlantısı yok. Ağ kablosunu denetleyin ya da F2 ile ağ ayarı yapın.", 4, kalin=True)
+            y += 2
+        for a in d["arayuzler"]:
+            ips = ", ".join(a["ipv4"] + a["ipv6"]) or "adres yok"
+            durum = "bağlı" if a["durum"] == "UP" else ("bağlı değil" if a["durum"] == "DOWN" else a["durum"].lower())
+            self.yaz(y, 2, f"{a['ad']:<10} {ips}", 0)
+            self.yaz(y, max(2, min(w - 14, 60)), durum, 3 if a["durum"] == "UP" else 4)
+            y += 1
+        y += 1
+        self.yaz(y, 2, f"Ağ geçidi  {d['ag_gecidi'] or '-'}     DNS  {', '.join(d['dns']) or '-'}", 0); y += 1
+        self.yaz(y, 2, f"Çekirdek   {d['cekirdek']}", 0); y += 1
+        self.yaz(y, 2, f"Bellek     {d['bos_bellek_mb']} / {d['bellek_mb']} MB boş  ·  {d['islemci']} işlemci  ·  "
+                       f"açık {sure_yazi(d['acik_kalma_sn'])}", 0); y += 1
+        if d["urun"] == "hipervizor" and not d["kvm"]:
+            y += 1
+            self.yaz(y, 2, "Donanım sanallaştırması kapalı: BIOS/UEFI'de Intel VT-x ya da AMD-V'yi açın.", 4, kalin=True)
+        self.serit(h - 1, "F2 Ayarlar    F5 Yenile    Alt+F2 Komut satırı", 2)
+        self.scr.refresh()
+
+    def bekle_tus(self, sure_sn):
+        self.scr.timeout(int(sure_sn * 1000))
+        try:
+            return self.scr.get_wch()
+        except curses.error:
+            return None
+        finally:
+            self.scr.timeout(-1)
+
+    def kutu(self, baslik, satirlar, alt=""):
+        h, w = self.scr.getmaxyx()
+        gen = min(w - 4, max(44, len(baslik) + 6, *(len(s) + 6 for s in satirlar)))
+        yuk = len(satirlar) + 4 + (1 if alt else 0)
+        y0, x0 = max(0, (h - yuk) // 2), max(0, (w - gen) // 2)
+        pen = curses.newwin(yuk, gen, y0, x0)
+        pen.bkgd(" ", curses.color_pair(2) if curses.has_colors() else 0)
+        pen.box()
+        try:
+            pen.addnstr(0, 2, f" {baslik} ", gen - 4, curses.A_BOLD)
+            for i, s in enumerate(satirlar):
+                pen.addnstr(2 + i, 3, s, gen - 6)
+            if alt:
+                pen.addnstr(yuk - 2, 3, alt, gen - 6, curses.A_DIM)
+        except curses.error:
+            pass
+        pen.refresh()
+        return pen
+
+    def mesaj(self, baslik, metin):
+        satirlar = []
+        for p in metin.split("\n"):
+            while len(p) > 64:
+                kes = p.rfind(" ", 0, 64)
+                kes = kes if kes > 0 else 64
+                satirlar.append(p[:kes]); p = p[kes:].lstrip()
+            satirlar.append(p)
+        self.kutu(baslik, satirlar, "Devam etmek için bir tuşa basın")
+        self.scr.get_wch()
+
+    def sor(self, baslik, etiket, varsayilan="", gizli=False, uzunluk=40):
+        """Tek satır girdi. Esc → None."""
+        pen = self.kutu(baslik, [etiket, ""], "Enter: tamam   Esc: vazgeç")
+        metin = list(varsayilan)
+        curses.curs_set(1)
+        try:
+            while True:
+                goster = ("•" * len(metin)) if gizli else "".join(metin)
+                try:
+                    pen.addnstr(3, 3, " " * uzunluk, uzunluk)
+                    pen.addnstr(3, 3, goster[-uzunluk:], uzunluk, curses.A_UNDERLINE)
+                except curses.error:
+                    pass
+                pen.refresh()
+                t = pen.get_wch()
+                if t in ("\n", "\r", curses.KEY_ENTER):
+                    return "".join(metin)
+                if t == "\x1b":
+                    return None
+                if t in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                    if metin:
+                        metin.pop()
+                elif isinstance(t, str) and t.isprintable() and len(metin) < 256:
+                    metin.append(t)
+        finally:
+            curses.curs_set(0)
+
+    def sec(self, baslik, secenekler, alt="↑↓ seç   Enter: tamam   Esc: geri"):
+        """Liste seçimi → dizin ya da None."""
+        i = 0
+        while True:
+            pen = self.kutu(baslik, ["  " + s for s in secenekler], alt)
+            try:
+                pen.addnstr(2 + i, 3, "› " + secenekler[i], 60, curses.color_pair(5) | curses.A_BOLD
+                            if curses.has_colors() else curses.A_REVERSE)
+            except curses.error:
+                pass
+            pen.refresh()
+            t = self.scr.get_wch()
+            if t == curses.KEY_UP:
+                i = (i - 1) % len(secenekler)
+            elif t == curses.KEY_DOWN:
+                i = (i + 1) % len(secenekler)
+            elif t in ("\n", "\r", curses.KEY_ENTER):
+                return i
+            elif t == "\x1b":
+                return None
+            elif isinstance(t, str) and t.isdigit() and 1 <= int(t) <= len(secenekler):
+                return int(t) - 1
+
+    def onayla(self, baslik, metin):
+        return self.sec(baslik, ["Hayır", "Evet, " + metin], "↑↓ seç   Enter: tamam") == 1
+
+    # akış
+    def giris(self):
+        """Yönetici parolası; doğruysa kullanıcı adı döner."""
+        if self.yanlis >= GIRIS_SINIRI:
+            self.mesaj("Bekleyin", f"Çok fazla yanlış deneme. {GIRIS_BEKLEME} saniye sonra yeniden deneyin.")
+            time.sleep(GIRIS_BEKLEME)
+            self.yanlis = 0
+            return None
+        adaylar = yoneticiler()
+        if not adaylar:
+            self.mesaj("Yönetici yok", "Bu sistemde parolası olan bir yönetici hesabı bulunamadı.\n"
+                                       "Alt+F2 ile kurtarma kipine geçin ya da sistemi yeniden kurun.")
+            return None
+        varsayilan = next((u for u in adaylar if u != "root"), adaylar[0])
+        kullanici = self.sor("Ayarlar için giriş", "Yönetici hesabı:", varsayilan)
+        if kullanici is None:
+            return None
+        parola = self.sor("Ayarlar için giriş", f"{kullanici} parolası:", gizli=True)
+        if parola is None:
+            return None
+        if parola_dogru(kullanici.strip(), parola):
+            self.yanlis = 0
+            return kullanici.strip()
+        self.yanlis += 1
+        time.sleep(2)
+        self.mesaj("Giriş olmadı", "Hesap adı ya da parola yanlış.")
+        return None
+
+    def menu(self, kullanici):
+        while True:
+            ssh = servis_acik("ssh.service")
+            secenekler = ["Ağ ayarları", "Makine adı", "Parola değiştir",
+                          "SSH'yi kapat" if ssh else "SSH'yi aç", "Yeniden başlat", "Kapat", "Çıkış (ana ekran)"]
+            i = self.sec(f"Ayarlar — {kullanici}", secenekler)
+            if i is None or i == 6:
+                return
+            if i == 0:
+                self.ag_menu()
+            elif i == 1:
+                ad = self.sor("Makine adı", "Yeni makine adı:", socket.gethostname())
+                if ad:
+                    h = makine_adi_yaz(ad.strip().lower())
+                    self.mesaj("Makine adı", h or f"Makine adı \"{ad.strip().lower()}\" oldu.")
+            elif i == 2:
+                self.parola_menu()
+            elif i == 3:
+                h = ssh_ayarla(not ssh)
+                self.mesaj("SSH", h or ("SSH kapatıldı." if ssh else "SSH açıldı."))
+            elif i == 4 and self.onayla("Yeniden başlat", "yeniden başlat"):
+                komut("systemctl", "reboot")
+                return
+            elif i == 5 and self.onayla("Kapat", "kapat"):
+                komut("systemctl", "poweroff")
+                return
+
+    def ag_menu(self):
+        ifs = arayuzler()
+        if not ifs:
+            self.mesaj("Ağ ayarları", "Ağ kartı bulunamadı.")
+            return
+        adlar = [a["ad"] for a in ifs]
+        varsayilan = yonetim_arayuzu(ifs)
+        sira = [varsayilan] + [a for a in adlar if a != varsayilan]
+        j = self.sec("Hangi ağ arayüzü?", [f"{a}  {', '.join(next(x for x in ifs if x['ad'] == a)['ipv4']) or ''}"
+                                          for a in sira])
+        if j is None:
+            return
+        arayuz = sira[j]
+        k = self.sec(f"{arayuz} adresi", ["Otomatik (DHCP)", "Elle (sabit IP)"])
+        if k is None:
+            return
+        if k == 0:
+            h = ag_yaz(arayuz, "dhcp")
+        else:
+            adres = self.sor("Sabit IP", "IP adresi / önek (ör. 192.168.1.50/24):")
+            if not adres:
+                return
+            gecit = self.sor("Sabit IP", "Ağ geçidi (ör. 192.168.1.1):", varsayilan_yol()[0])
+            if gecit is None:
+                return
+            dns = self.sor("Sabit IP", "DNS sunucuları (virgülle):", "1.1.1.1, 9.9.9.9")
+            if dns is None:
+                return
+            h = ag_yaz(arayuz, "statik", adres.strip(), gecit.strip(), dns)
+        self.mesaj("Ağ ayarları", h or "Ayar kaydedildi ve uygulandı. Yeni adres birkaç saniye içinde görünür.")
+
+    def parola_menu(self):
+        adaylar = yoneticiler()
+        if not adaylar:
+            return
+        i = self.sec("Kimin parolası?", adaylar)
+        if i is None:
+            return
+        p1 = self.sor("Parola değiştir", f"{adaylar[i]} için yeni parola:", gizli=True)
+        if not p1:
+            return
+        p2 = self.sor("Parola değiştir", "Yeni parolayı yeniden yazın:", gizli=True)
+        if p2 is None:
+            return
+        if p1 != p2:
+            self.mesaj("Parola değiştir", "İki parola aynı değil; parola değişmedi.")
+            return
+        h = parola_yaz(adaylar[i], p1)
+        self.mesaj("Parola değiştir", h or "Parola değişti.")
+
+    def calis(self):
+        while True:
+            self.ana(durum())
+            t = self.bekle_tus(YENILEME)
+            if t == curses.KEY_F2 or t in ("\n", "\r"):
+                k = self.giris()
+                if k:
+                    self.menu(k)
+            # F5, başka tuş ya da süre dolması: ekran tazelenir
+
+
+def yerel_ayar():
+    """Sistem dili yüklenemezse (ör. tr_TR üretilmemiş) C.UTF-8: Türkçe harfler yine doğru çizilir."""
+    for ad in ("", "C.UTF-8"):
+        try:
+            locale.setlocale(locale.LC_ALL, ad)
+            return
+        except locale.Error:
+            continue
+
+
+def bir_kare(scr):
+    Ekran(scr).ana(durum())
+
+
+def main():
+    yerel_ayar()
+    arg = sys.argv[1:]
+    if "--durum" in arg:
+        d = durum()
+        print(json.dumps(d, ensure_ascii=False, indent=1) if "--json" in arg else durum_yazi(d))
+        return 0
+    if "--bir-kare" in arg:
+        curses.wrapper(bir_kare)
+        return 0
+    if os.geteuid() != 0:
+        print("angora-dcui kök yetkisiyle çalışmalı (tty1'de angora-dcui.service açar).", file=sys.stderr)
+        return 1
+    os.environ.setdefault("ESCDELAY", "50")
+    while True:
+        try:
+            curses.wrapper(lambda s: Ekran(s).calis())
+        except KeyboardInterrupt:
+            continue          # Ctrl+C konsol ekranını kapatmaz
+        except Exception as e:  # noqa: BLE001  — ekran asla düşmesin; hata yazılır, 5 sn sonra yeniden açılır
+            print(f"angora-dcui: {e}", file=sys.stderr, flush=True)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

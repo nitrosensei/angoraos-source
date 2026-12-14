@@ -1,0 +1,596 @@
+From 7a7a188fbfbdf44c767321e097170a799a44a4bc Mon Sep 17 00:00:00 2001
+From: AngoraOS <angora@local>
+Date: Sun, 15 Nov 2026 08:57:58 +0000
+Subject: [PATCH] =?UTF-8?q?soc:=20mediatek:=20LK=20=C3=A7er=C3=A7eve=20tam?=
+ =?UTF-8?q?ponunu=20simple-framebuffer=20olarak=20devral=20(AngoraOS)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+MT6765/MT8768'de ana hat DSI/panel sürücüsü yokken LK'nın açtığı ekranı simpledrm'e verir.
+---
+ arch/arm64/boot/dts/mediatek/Makefile  |   2 +
+ drivers/of/fdt.c                       |   5 +
+ drivers/soc/mediatek/Kconfig           |  10 +
+ drivers/soc/mediatek/Makefile          |   1 +
+ drivers/soc/mediatek/mtk-lk-fb.c       | 486 +++++++++++++++++++++++++
+ include/linux/soc/mediatek/mtk-lk-fb.h |  11 +
+ 6 files changed, 515 insertions(+)
+ create mode 100644 drivers/soc/mediatek/mtk-lk-fb.c
+ create mode 100644 include/linux/soc/mediatek/mtk-lk-fb.h
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index 3fc4de668..a01e977ee 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -189,3 +189,5 @@ DTC_FLAGS_mt7988a-bananapi-bpi-r4-2g5 := -@
+ DTC_FLAGS_mt7988a-bananapi-bpi-r4-pro-4e := -@
+ DTC_FLAGS_mt7988a-bananapi-bpi-r4-pro-8x := -@
+ DTC_FLAGS_mt8395-radxa-nio-12l := -@
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt8768-lenovo-achilles6-row-wifi.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt8768-lenovo-achilles6-asgari.dtb
+diff --git a/drivers/of/fdt.c b/drivers/of/fdt.c
+index a64afc3de..d752bc2ef 100644
+--- a/drivers/of/fdt.c
++++ b/drivers/of/fdt.c
+@@ -30,6 +30,8 @@
+ #include <asm/setup.h>  /* for COMMAND_LINE_SIZE */
+ #include <asm/page.h>
+ 
++#include <linux/soc/mediatek/mtk-lk-fb.h>
++
+ #include "of_private.h"
+ 
+ /*
+@@ -515,6 +517,9 @@ void __init early_init_fdt_scan_reserved_mem(void)
+ 			break;
+ 		memblock_reserve(base, size);
+ 	}
++
++	/* MediaTek LK'nın açık bıraktığı çerçeve tamponu (CONFIG_MTK_LK_FB) */
++	mtk_lkfb_reserve();
+ }
+ 
+ /**
+diff --git a/drivers/soc/mediatek/Kconfig b/drivers/soc/mediatek/Kconfig
+index d7293977f..fb7984b6b 100644
+--- a/drivers/soc/mediatek/Kconfig
++++ b/drivers/soc/mediatek/Kconfig
+@@ -79,6 +79,16 @@ config MTK_SVS
+ 	  chip process corner, temperatures and other factors. Then DVFS
+ 	  driver could apply SVS bank voltage to PMIC/Buck.
+ 
++config MTK_LK_FB
++	bool "MediaTek LK framebuffer handover (simple-framebuffer)"
++	depends on ARCH_MEDIATEK && OF_EARLY_FLATTREE
++	help
++	  Reserve the framebuffer left running by the MediaTek LK bootloader
++	  (reported in /chosen atag,videolfb-* properties), read the live scan-out
++	  geometry from the OVL0 layer registers and fill in a "simple-framebuffer"
++	  node marked "mediatek,lk-framebuffer", so simpledrm can take over the
++	  display on SoCs without a mainline DSI/panel driver (e.g. MT6765/MT8768).
++
+ config MTK_SOCINFO
+ 	tristate "MediaTek SoC Information"
+ 	default y
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 0665573e3..387912680 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -9,3 +9,4 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
+ obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
+ obj-$(CONFIG_MTK_SVS) += mtk-svs.o
+ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
++obj-$(CONFIG_MTK_LK_FB) += mtk-lk-fb.o
+diff --git a/drivers/soc/mediatek/mtk-lk-fb.c b/drivers/soc/mediatek/mtk-lk-fb.c
+new file mode 100644
+index 000000000..5093b54a9
+--- /dev/null
++++ b/drivers/soc/mediatek/mtk-lk-fb.c
+@@ -0,0 +1,486 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek LK (Little Kernel) önyükleyicisinin bıraktığı çerçeve tamponunu
++ * "simple-framebuffer" olarak çekirdeğe devreder (AngoraOS Mark10-ana).
++ *
++ * Neden: MT6765/MT8768 için ana hat DRM (DSI + panel) sürücüsü henüz yok.
++ * LK ekranı zaten açmış, OVL katmanı belleği tarıyor; biz yalnızca o belleği
++ * ayırıp simpledrm'e veriyoruz. Panel, DSI ve saat kurulumuna dokunulmaz.
++ *
++ * İki aşama:
++ *  1) mtk_lkfb_reserve(): bellek düzenlenirken (early_init_fdt_scan_reserved_mem)
++ *     /chosen içindeki LK etiketlerinden (atag,videolfb-fb_base_h/_l,
++ *     atag,videolfb-vramSize) tamponun yerini okur, memblock'ta ayırır ve
++ *     doğrusal eşlemeden çıkarır (nomap) — simpledrm ioremap_wc yapabilsin diye.
++ *  2) mtk_lkfb_init() (arch_initcall, of_platform doldurulmadan önce):
++ *     LK ekranı başlattıysa (atag,videolfb-islcm_inited) OVL0 katman
++ *     yazmaçlarından gerçek tarama adresini, satır adımını, boyutu ve renk
++ *     biçimini okur; /chosen altındaki "mediatek,lk-framebuffer" işaretli
++ *     simple-framebuffer düğümünü bu değerlerle günceller ve açar.
++ *
++ * Komut satırı ayarları (ilk açılışta deneme için, yeniden derlemeden):
++ *   mtk_lkfb.ovl=0        OVL yazmaçlarını okuma, yalnız etiket + DT değerleri
++ *   mtk_lkfb.offset=N     tampon başına bayt kaydırması (ör. LK logosu 4. sayfada ise)
++ *   mtk_lkfb.stride=N     satır adımı (bayt)
++ *   mtk_lkfb.format=STR   ör. a8r8g8b8, x8r8g8b8, a8b8g8r8, r5g6b5
++ *   mtk_lkfb.base=ADR     etiket yoksa elle taban adresi (yalnız ayrılmış/RAM dışı bölge)
++ *   mtk_lkfb.size=N       mtk_lkfb.base ile birlikte boyut
++ */
++
++#define pr_fmt(fmt) "mtk-lkfb: " fmt
++
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/libfdt.h>
++#include <linux/memblock.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/of_fdt.h>
++#include <linux/platform_data/simplefb.h>
++#include <linux/platform_device.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <asm/early_ioremap.h>
++#include <linux/soc/mediatek/mtk-lk-fb.h>
++#include <linux/string.h>
++
++/* OVL yazmaçları (drivers/gpu/drm/mediatek/mtk_disp_ovl.c ile aynı yerleşim, MT8183 ailesi) */
++#define OVL_SRC_CON		0x002c
++#define OVL_CON(n)		(0x0030 + 0x20 * (n))
++#define OVL_SRC_SIZE(n)		(0x0038 + 0x20 * (n))
++#define OVL_PITCH(n)		(0x0044 + 0x20 * (n))
++#define OVL_ADDR(n)		(0x0f40 + 0x20 * (n))
++#define OVL_CON_BYTE_SWAP	BIT(24)
++#define OVL_NR_LAYERS		4
++
++#undef MODULE_PARAM_PREFIX
++#define MODULE_PARAM_PREFIX "mtk_lkfb."
++
++static bool lkfb_ovl = true;
++module_param_named(ovl, lkfb_ovl, bool, 0444);
++static ulong lkfb_offset;
++module_param_named(offset, lkfb_offset, ulong, 0444);
++static uint lkfb_stride;
++module_param_named(stride, lkfb_stride, uint, 0444);
++static char lkfb_format[16];
++module_param_string(format, lkfb_format, sizeof(lkfb_format), 0444);
++/* base/size bellek ayrımından önce gerekli: early_param (setup_arch içinde çözülür) */
++static phys_addr_t lkfb_base_param __initdata;
++static phys_addr_t lkfb_size_param __initdata;
++
++static int __init lkfb_base_setup(char *s)
++{
++	lkfb_base_param = memparse(s, NULL);
++	return 0;
++}
++early_param("mtk_lkfb.base", lkfb_base_setup);
++
++static int __init lkfb_size_setup(char *s)
++{
++	lkfb_size_param = memparse(s, NULL);
++	return 0;
++}
++early_param("mtk_lkfb.size", lkfb_size_setup);
++
++static phys_addr_t lkfb_base __initdata;
++static phys_addr_t lkfb_size __initdata;
++static bool lkfb_lcm_inited __initdata;
++
++static u32 __init fdt_u32(const void *fdt, int node, const char *name, u32 def)
++{
++	const fdt32_t *p;
++	int len;
++
++	p = fdt_getprop(fdt, node, name, &len);
++	if (!p || len < (int)sizeof(*p))
++		return def;
++	return fdt32_to_cpu(*p);
++}
++
++/*
++ * Tanı işaretleri (mtk_lkfb.isaret=1): açılışın hangi aşamaya geldiğini, konsol/simpledrm hiç çalışmasa da
++ * görmek için LK tamponuna doğrudan renkli bantlar boyanır. Her ekran sayfasında (1216*4 bayt adım, 1920
++ * satır; LK tamponunda birden çok sayfa olabilir, hangisinin tarandığı bilinmediği için hepsine) satır bandı:
++ *   0. bant (üst çeyrek)  kırmızı : setup_arch, bellek ayrımı (çekirdeğin ilk C kodlarından)
++ *   1. bant               sarı    : early_initcall (SMP öncesi, zamanlayıcılar kuruldu)
++ *   2. bant               yeşil   : arch_initcall (aygıt ağacı aygıtları oluşturulmadan hemen önce)
++ *   3. bant (alt çeyrek)  beyaz   : late_initcall_sync (sürücüler yüklendi, sıradaki adım /init)
++ * Renk kanalı sırası bilinmediği için tonlar farklı görünebilir; önemli olan bandın değişmesi.
++ *
++ * mtk_lkfb.wdt_kapat=1: LK'nın açık bıraktığı TOPRGU donanım bekçisini setup_arch'ta kapatır. Böylece
++ * çekirdek kilitlenirse tablet sıfırlanmaz, ekran (bantlar) olduğu gibi kalır. Kapatmak için güç tuşuna
++ * uzun (~10-15 sn) basılır.
++ */
++#define ISARET_ADIM	(1216 * 4)
++#define ISARET_SATIR	1920
++#define ISARET_EKRAN	(ISARET_ADIM * ISARET_SATIR)
++#define ISARET_BANT	(ISARET_SATIR / 4)
++#define MTK_TOPRGU	0x10007000
++#define MTK_WDT_KEY	0x22000000
++
++static bool lkfb_isaret __initdata;
++static bool lkfb_wdt_kapat __initdata;
++static const u32 isaret_renk[4] __initconst = {
++	0xffff0000, 0xffffff00, 0xff00ff00, 0xffffffff,
++};
++
++static int __init lkfb_isaret_setup(char *s)
++{
++	lkfb_isaret = !s || *s != '0';
++	return 0;
++}
++early_param("mtk_lkfb.isaret", lkfb_isaret_setup);
++
++static int __init lkfb_wdt_setup(char *s)
++{
++	lkfb_wdt_kapat = !s || *s != '0';
++	return 0;
++}
++early_param("mtk_lkfb.wdt_kapat", lkfb_wdt_setup);
++
++static void __init isaret_bant(int n, bool erken)
++{
++	phys_addr_t sayfa, son_adr = lkfb_base + lkfb_size;
++	u32 renk = isaret_renk[n];
++
++	if (!lkfb_isaret || !lkfb_size)
++		return;
++	for (sayfa = lkfb_base; sayfa < son_adr; sayfa += ISARET_EKRAN) {
++		phys_addr_t a = sayfa + (phys_addr_t)n * ISARET_BANT * ISARET_ADIM;
++		phys_addr_t son = min_t(phys_addr_t, a + ISARET_BANT * ISARET_ADIM, son_adr);
++
++		while (a < son) {
++			size_t parca = min_t(phys_addr_t, SZ_128K, son - a);
++			void __iomem *p = erken ? early_ioremap(a, parca) : ioremap_wc(a, parca);
++			size_t i;
++
++			if (!p)
++				return;
++			for (i = 0; i < parca; i += 4)
++				writel_relaxed(renk, p + i);
++			if (erken)
++				early_iounmap(p, parca);
++			else
++				iounmap(p);
++			a += parca;
++		}
++	}
++	wmb();
++}
++
++/*
++ * mtk_lkfb.sifirla=N (0-3): N. aşamaya (bantlarla aynı numaralar) gelince SoC'yi TOPRGU yazılım
++ * sıfırlamasıyla HEMEN yeniden başlatır. Ekran hiç kullanılamasa bile "çekirdek buraya kadar geldi"
++ * bilgisini verir: tablet hemen yeniden başlıyorsa çekirdek o aşamaya ulaşmıştır.
++ */
++#define MTK_WDT_SWRST		0x14
++#define MTK_WDT_SWRST_KEY	0x1209
++static int lkfb_sifirla __initdata = -1;
++
++static int __init lkfb_sifirla_setup(char *s)
++{
++	if (s && kstrtoint(s, 0, &lkfb_sifirla))
++		lkfb_sifirla = -1;
++	return 0;
++}
++early_param("mtk_lkfb.sifirla", lkfb_sifirla_setup);
++
++static void __init asama(int n, bool erken)
++{
++	void __iomem *w;
++
++	isaret_bant(n, erken);
++	if (lkfb_sifirla != n)
++		return;
++	w = erken ? early_ioremap(MTK_TOPRGU, 0x100) : ioremap(MTK_TOPRGU, 0x100);
++	if (w)
++		writel(MTK_WDT_SWRST_KEY, w + MTK_WDT_SWRST);
++	for (;;)
++		cpu_relax();
++}
++
++/*
++ * LK etiket yazmadıysa (ör. fastboot boot yolu) tampon yerini doğrudan OVL0 yazmaçlarından bul.
++ * Ekran LK'da açık olduğundan (yazı görünüyor) OVL bloğu güçlü ve saatli. Kapatmak: mtk_lkfb.ovl_erken=0
++ */
++#define MTK_OVL0		0x1400b000
++static bool lkfb_ovl_erken __initdata = true;
++
++static int __init lkfb_ovl_erken_setup(char *s)
++{
++	lkfb_ovl_erken = !s || *s != '0';
++	return 0;
++}
++early_param("mtk_lkfb.ovl_erken", lkfb_ovl_erken_setup);
++
++static bool __init ovl_erken_oku(phys_addr_t *base, phys_addr_t *size)
++{
++	void __iomem *o;
++	u32 en;
++	int n;
++
++	if (!lkfb_ovl_erken)
++		return false;
++	o = early_ioremap(MTK_OVL0, 0x1000);
++	if (!o)
++		return false;
++	en = readl(o + OVL_SRC_CON) & GENMASK(OVL_NR_LAYERS - 1, 0);
++	for (n = 0; n < OVL_NR_LAYERS; n++) {
++		u32 a, h, pitch;
++
++		if (!(en & BIT(n)))
++			continue;
++		a = readl(o + OVL_ADDR(n));
++		h = (readl(o + OVL_SRC_SIZE(n)) >> 16) & 0x1fff;
++		pitch = readl(o + OVL_PITCH(n)) & 0xffff;
++		if (!a || !h || !pitch)
++			continue;
++		*base = a;
++		*size = (phys_addr_t)pitch * h;
++		break;
++	}
++	early_iounmap(o, 0x1000);
++	return *base && *size;
++}
++
++static void __init wdt_kapat(void)
++{
++	void __iomem *w = early_ioremap(MTK_TOPRGU, 0x100);
++	u32 kip;
++
++	if (!w)
++		return;
++	kip = readl(w);
++	writel((kip & ~BIT(0)) | MTK_WDT_KEY, w);
++	early_iounmap(w, 0x100);
++}
++
++static int __init isaret_erken(void)
++{
++	asama(1, false);
++	return 0;
++}
++early_initcall(isaret_erken);
++
++static int __init isaret_gec(void)
++{
++	asama(3, false);
++	return 0;
++}
++late_initcall_sync(isaret_gec);
++
++void __init mtk_lkfb_reserve(void)
++{
++	const void *fdt = initial_boot_params;
++	phys_addr_t base = 0, size = 0;
++	int node = -1;
++
++	if (lkfb_wdt_kapat)
++		wdt_kapat();
++	if (fdt)
++		node = fdt_path_offset(fdt, "/chosen");
++	if (node >= 0) {
++		base = ((u64)fdt_u32(fdt, node, "atag,videolfb-fb_base_h", 0) << 32) |
++		       fdt_u32(fdt, node, "atag,videolfb-fb_base_l", 0);
++		size = fdt_u32(fdt, node, "atag,videolfb-vramSize", 0);
++		lkfb_lcm_inited = fdt_u32(fdt, node, "atag,videolfb-islcm_inited", 0);
++	}
++	if (!base || !size) {
++		/* Etiket yok: önce komut satırı, sonra OVL0 yazmaçları (LK ekranı açık bıraktıysa) */
++		base = lkfb_base_param;
++		size = lkfb_size_param;
++		if ((!base || !size) && ovl_erken_oku(&base, &size)) {
++			lkfb_lcm_inited = true;
++			pr_info("LK etiketi yok, tampon OVL0'dan bulundu\n");
++		}
++	}
++	if (!base || !size) {
++		pr_info("LK cerceve tamponu bulunamadi, atlaniyor\n");
++		asama(0, true);
++		return;
++	}
++
++	size = PAGE_ALIGN(size + (base & ~PAGE_MASK));
++	base &= PAGE_MASK;
++
++	if (memblock_is_region_memory(base, size)) {
++		memblock_reserve(base, size);
++		memblock_mark_nomap(base, size);
++	}
++	lkfb_base = base;
++	lkfb_size = size;
++	asama(0, true);
++	pr_info("LK cerceve tamponu ayrildi: %pa + %pa (ekran LK'da %s)\n",
++		&base, &size, lkfb_lcm_inited ? "acik" : "kapali/bilinmiyor");
++}
++
++static const char * __init ovl_fmt_name(u32 con, u32 *bpp)
++{
++	u32 fmt = (con >> 12) & 0xf;
++	bool swap = con & OVL_CON_BYTE_SWAP;
++
++	switch (fmt) {
++	case 0:
++		*bpp = 2;
++		return swap ? NULL : "r5g6b5";
++	case 1:
++		*bpp = 3;
++		return swap ? NULL : "r8g8b8";
++	case 2:
++		*bpp = 4;
++		return swap ? "a8b8g8r8" : "a8r8g8b8";
++	default:
++		return NULL;
++	}
++}
++
++static int __init set_prop(struct device_node *np, const char *name,
++			   const void *val, int len)
++{
++	struct property *p = kzalloc(sizeof(*p), GFP_KERNEL);
++
++	if (!p)
++		return -ENOMEM;
++	p->name = kstrdup(name, GFP_KERNEL);
++	p->value = kmemdup(val, len, GFP_KERNEL);
++	p->length = len;
++	if (!p->name || !p->value)
++		return -ENOMEM;
++	return of_update_property(np, p);
++}
++
++static int __init set_u32(struct device_node *np, const char *name, u32 v)
++{
++	__be32 b = cpu_to_be32(v);
++
++	return set_prop(np, name, &b, sizeof(b));
++}
++
++static int __init mtk_lkfb_init(void)
++{
++	struct device_node *np, *ovl_np;
++	phys_addr_t addr = lkfb_base + lkfb_offset;
++	u32 width = 0, height = 0, stride = 0, bpp = 4;
++	const char *format = NULL;
++	__be32 reg[4];
++	phys_addr_t len;
++
++	asama(2, false);
++	if (!lkfb_size)
++		return 0;
++
++	np = NULL;
++	for_each_compatible_node(np, NULL, "simple-framebuffer")
++		if (of_property_read_bool(np, "mediatek,lk-framebuffer"))
++			break;
++	if (np) {
++		of_property_read_u32(np, "width", &width);
++		of_property_read_u32(np, "height", &height);
++		of_property_read_u32(np, "stride", &stride);
++		of_property_read_string(np, "format", &format);
++	} else {
++		/* Satıcı dtb'si gibi düğümsüz ağaç: TB-X606F öntanımlıları, platform aygıtı olarak kaydedilir */
++		pr_info("DT'de mediatek,lk-framebuffer dugumu yok, platform aygiti kullanilacak\n");
++		width = 1200;
++		height = 1920;
++		stride = ISARET_ADIM;
++		format = "a8r8g8b8";
++	}
++
++	ovl_np = of_find_compatible_node(NULL, NULL, "mediatek,mt6765-disp-ovl");
++	if (lkfb_ovl && lkfb_lcm_inited && ovl_np) {
++		struct resource res;
++		void __iomem *ovl;
++
++		if (!of_address_to_resource(ovl_np, 0, &res) &&
++		    (ovl = ioremap(res.start, resource_size(&res)))) {
++			u32 en = readl(ovl + OVL_SRC_CON) & GENMASK(OVL_NR_LAYERS - 1, 0);
++			int n;
++
++			for (n = 0; n < OVL_NR_LAYERS; n++) {
++				u32 a, sz, pitch, con;
++				const char *f;
++
++				if (!(en & BIT(n)))
++					continue;
++				a = readl(ovl + OVL_ADDR(n));
++				sz = readl(ovl + OVL_SRC_SIZE(n));
++				pitch = readl(ovl + OVL_PITCH(n)) & 0xffff;
++				con = readl(ovl + OVL_CON(n));
++				pr_info("OVL0 katman %d: adres %#x boyut %ux%u adim %u con %#x\n",
++					n, a, sz & 0x1fff, (sz >> 16) & 0x1fff, pitch, con);
++				if (a < lkfb_base || a >= lkfb_base + lkfb_size) {
++					pr_warn("katman adresi ayrilan bolgenin disinda, kullanilmiyor\n");
++					continue;
++				}
++				f = ovl_fmt_name(con, &bpp);
++				addr = a;
++				width = sz & 0x1fff;
++				height = (sz >> 16) & 0x1fff;
++				stride = pitch;
++				if (f)
++					format = f;
++				break;
++			}
++			iounmap(ovl);
++		}
++	}
++	of_node_put(ovl_np);
++
++	if (lkfb_stride)
++		stride = lkfb_stride;
++	if (lkfb_format[0])
++		format = lkfb_format;
++	if (!width || !height || !stride || !format) {
++		pr_err("geometri eksik (w=%u h=%u stride=%u)\n", width, height, stride);
++		goto out;
++	}
++
++	len = PAGE_ALIGN((phys_addr_t)stride * height);
++	if (addr < lkfb_base || addr + len > lkfb_base + lkfb_size) {
++		pr_warn("tampon ayrilan bolgeye sigmiyor, kirpiliyor\n");
++		if (addr < lkfb_base || addr >= lkfb_base + lkfb_size)
++			addr = lkfb_base;
++		len = min(len, lkfb_base + lkfb_size - addr);
++		height = len / stride;
++	}
++
++	if (!np) {
++		struct simplefb_platform_data pd = {
++			.width = width, .height = height, .stride = stride, .format = format,
++		};
++		struct resource res = DEFINE_RES_MEM(addr, len);
++		struct platform_device *pdev;
++
++		pdev = platform_device_register_resndata(NULL, "simple-framebuffer", 0,
++							 &res, 1, &pd, sizeof(pd));
++		if (IS_ERR(pdev))
++			pr_err("simple-framebuffer platform aygiti kaydedilemedi\n");
++		else
++			pr_info("simple-framebuffer (platform): %pa %ux%u adim %u %s\n",
++				&addr, width, height, stride, format);
++		return 0;
++	}
++
++	reg[0] = cpu_to_be32(upper_32_bits(addr));
++	reg[1] = cpu_to_be32(lower_32_bits(addr));
++	reg[2] = cpu_to_be32(upper_32_bits(len));
++	reg[3] = cpu_to_be32(lower_32_bits(len));
++	if (set_prop(np, "reg", reg, sizeof(reg)) ||
++	    set_u32(np, "width", width) || set_u32(np, "height", height) ||
++	    set_u32(np, "stride", stride) ||
++	    set_prop(np, "format", format, strlen(format) + 1) ||
++	    set_prop(np, "status", "okay", sizeof("okay"))) {
++		pr_err("DT dugumu guncellenemedi\n");
++		goto out;
++	}
++	pr_info("simple-framebuffer: %pa %ux%u adim %u %s\n",
++		&addr, width, height, stride, format);
++out:
++	of_node_put(np);
++	return 0;
++}
++/* of_platform_default_populate_init (arch_initcall_sync) öncesi */
++arch_initcall(mtk_lkfb_init);
+diff --git a/include/linux/soc/mediatek/mtk-lk-fb.h b/include/linux/soc/mediatek/mtk-lk-fb.h
+new file mode 100644
+index 000000000..a8606e9cd
+--- /dev/null
++++ b/include/linux/soc/mediatek/mtk-lk-fb.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __MTK_LK_FB_H
++#define __MTK_LK_FB_H
++
++#ifdef CONFIG_MTK_LK_FB
++void mtk_lkfb_reserve(void);
++#else
++static inline void mtk_lkfb_reserve(void) { }
++#endif
++
++#endif
+-- 
+2.47.3
+

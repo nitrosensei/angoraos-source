@@ -1,0 +1,40 @@
+Yüz izleme modelleri — MediaPipe Face Landmarker
+================================================
+
+face_detector.onnx, face_landmarks_detector.onnx ve face_blendshapes.onnx, Google'ın MediaPipe
+Face Landmarker modelinden (face_landmarker.task, float16) türetilmiştir.
+
+Kaynak: https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+Proje:  https://github.com/google-ai-edge/mediapipe
+Telif:  Copyright 2023 The MediaPipe Authors.
+Lisans: Apache License, Version 2.0 — https://www.apache.org/licenses/LICENSE-2.0
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use these files except in compliance with the License.
+    You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+Değişiklik bildirimi (Apache-2.0 madde 4b)
+------------------------------------------
+AngoraOS, 2026-11-09 tarihinde .task arşivindeki üç TFLite modelini biçim olarak ONNX'e çevirmiştir.
+Ağırlıklar ve mimari değiştirilmemiştir.
+  - Çevirici: tf2onnx 1.17.0 (--tflite, opset 17), TensorFlow 2.21; sonra onnxsim 0.8.1 ile sadeleştirme,
+    ir_version 8 (Debian python3-onnxruntime 1.21 uyumu). float16 ağırlıklar float32'ye açılmıştır.
+  - Doğrulama: gerçek yüz fotoğraflarından üretilen girdilerle TFLite (ai-edge-litert 2.3.0) ve ONNX
+    çıktıları karşılaştırıldı (12 örnek). En büyük mutlak fark:
+      face_detector            regressors 4.3e-3 (değer ölçeği ~800), classificators 9.6e-3 (ölçek ~1700)
+      face_landmarks_detector  noktalar 2.0e-4 piksel (0..256), yüz skoru 1.3e-5
+      face_blendshapes         2.3e-6 (0..1)
+  - Kullanım: desktop/angora/yuz_izleyici.py (MediaPipe hattının numpy + onnxruntime + OpenCV ile yazımı).
+
+SHA-256
+  f34f539c64df789115513c746df67b825a95594739f9e1b81d651af2d3a54f38  face_detector.onnx
+  10057a2d34b4c3cc81c82dee1638153e02cfb57f7c94b4f1673fd279d4244300  face_landmarks_detector.onnx
+  fa998e717a9f4ae321865e0ac2b0994b5ccf51969eb2b931858ec45a33712b8c  face_blendshapes.onnx

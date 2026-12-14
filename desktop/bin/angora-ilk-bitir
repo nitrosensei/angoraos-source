@@ -1,0 +1,202 @@
+#!/usr/bin/python3
+"""Kurulum Yardımcısı'nı bitirir (kök yetkisiyle, yalnız geçici 'angora-ilk' hesabı sudo ile çağırabilir).
+Girdi (stdin, JSON): {"kullanici": "emre", "tamAd": "Emre", "parola": "...", "makine": "emre-pc",
+                      "saatDilimi": "Europe/Istanbul", "klavye": "tr", "dil": "tr_TR.UTF-8",
+                      "otomatikGiris": false, "koyu": true, "vurgu": "#0A84FF"}
+Gerçek hesabı oluşturur, sistemi ayarlar, sonra giriş ekranını yeniden başlatıp geçici hesabı siler."""
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+ILK = "angora-ilk"
+DILLER = {"tr_TR.UTF-8", "en_US.UTF-8", "en_GB.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8",
+          "it_IT.UTF-8", "ru_RU.UTF-8", "ar_SA.UTF-8", "az_AZ.UTF-8", "nl_NL.UTF-8", "pl_PL.UTF-8"}
+
+
+def yerel_ayar_gecerli(dil):
+    """dil glibc'nin desteklediği bir UTF-8 yerel ayarı mı (ör. "de_DE.UTF-8")?"""
+    if not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}\.UTF-8", dil or ""):
+        return False
+    try:
+        return any(l.split()[:1] == [dil] for l in open("/usr/share/i18n/SUPPORTED", encoding="utf-8"))
+    except OSError:
+        return False
+
+
+def klavye_coz(klavye):
+    """"tr(f)" → ("tr", "f"); "us" → ("us", "")."""
+    m = re.fullmatch(r"([a-z]{2,8})(?:\(([a-z0-9_]{1,20})\))?", (klavye or "").split(",")[0])
+    return (m.group(1), m.group(2) or "") if m else ("tr", "")
+
+
+def calis(*komut, girdi=None, denetle=True):
+    r = subprocess.run(komut, input=girdi, capture_output=True, text=True)
+    if denetle and r.returncode != 0:
+        raise RuntimeError(f"{komut[0]} başarısız: {(r.stderr or r.stdout).strip()[-300:]}")
+    return r.stdout
+
+
+def yaz(yol, metin, kip=0o644):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    with open(yol, "w", encoding="utf-8") as f:
+        f.write(metin)
+    os.chmod(yol, kip)
+
+
+def erisimi_tasi(kullanici, bilgi):
+    try:
+        sys.path.insert(0, "/usr/lib/python3/dist-packages")
+        from angora import erisim
+    except ImportError:
+        return {}
+    a = {}
+    for yol in ("/etc/angora/erisim.json", os.path.join(pwd.getpwnam(ILK).pw_dir, ".config/angora/ayarlar.json")):
+        try:
+            with open(yol, encoding="utf-8") as f:
+                v = json.load(f)
+            if isinstance(v, dict):
+                a.update(v)
+        except (OSError, ValueError, KeyError):
+            pass
+    secilen = erisim.sistem_icin(a)
+    if secilen:
+        yaz("/etc/angora/erisim.json", json.dumps(secilen, ensure_ascii=False, indent=2))
+    elif os.path.exists("/etc/angora/erisim.json"):
+        os.remove("/etc/angora/erisim.json")
+    # Giriş ekranı (SDDM) ev klasörünü okuyamaz: Sesli Anlatım / büyük metin işaretleri ortak klasöre
+    hedef = os.path.join(erisim.GIRIS_DIZINI, kullanici)
+    try:
+        os.makedirs(hedef, mode=0o755, exist_ok=True)
+        os.chown(hedef, bilgi.pw_uid, bilgi.pw_gid)
+        erisim.isaret_yaz(hedef, secilen)
+        for ad in os.listdir(hedef):
+            os.chown(os.path.join(hedef, ad), bilgi.pw_uid, bilgi.pw_gid)
+    except OSError:
+        pass
+    return secilen
+
+
+def main():
+    a = json.load(sys.stdin)
+    kullanici = a.get("kullanici", "")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", kullanici) or kullanici in ("root", ILK, "angora-ilk"):
+        raise RuntimeError("Hesap adı geçersiz.")
+    try:
+        pwd.getpwnam(kullanici)
+        raise RuntimeError("Bu hesap adı zaten kullanılıyor.")
+    except KeyError:
+        pass
+    parola = a.get("parola", "")
+    if not parola or "\n" in parola or ":" in kullanici:
+        raise RuntimeError("Parola geçersiz.")
+    tam_ad = re.sub(r"[:,\n]", " ", a.get("tamAd") or kullanici).strip()[:64]
+    makine = re.sub(r"[^a-zA-Z0-9-]", "", a.get("makine") or "")[:63].strip("-") or "angora"
+    dil = a.get("dil") if (a.get("dil") in DILLER or yerel_ayar_gecerli(a.get("dil"))) else "tr_TR.UTF-8"
+    klavye = re.sub(r"[^a-z0-9_,()-]", "", a.get("klavye") or "tr") or "tr"
+    dilim = a.get("saatDilimi") or "Europe/Istanbul"
+    if not os.path.exists("/usr/share/zoneinfo/" + dilim) or ".." in dilim:
+        dilim = "Europe/Istanbul"
+
+    # Hesap: yönetici (sudo grubunda), macOS'taki ilk hesap gibi
+    gruplar = [g for g in ("sudo", "video", "audio", "input", "render", "netdev", "plugdev", "lpadmin", "bluetooth")
+               if calis("getent", "group", g, denetle=False).strip()]
+    calis("useradd", "-m", "-s", "/bin/bash", "-c", tam_ad, "-G", ",".join(gruplar), kullanici)
+    calis("chpasswd", girdi=f"{kullanici}:{parola}\n")
+    bilgi = pwd.getpwnam(kullanici)
+    ev = bilgi.pw_dir
+
+    # Makine adı
+    yaz("/etc/hostname", makine + "\n")
+    yaz("/etc/hosts", f"127.0.0.1 localhost\n127.0.1.1 {makine}\n::1 localhost ip6-localhost ip6-loopback\n")
+    calis("hostnamectl", "set-hostname", makine, denetle=False)
+
+    # Saat dilimi + ağ saati
+    calis("timedatectl", "set-timezone", dilim, denetle=False)
+    calis("timedatectl", "set-ntp", "true", denetle=False)
+
+    # Dil (gerekirse yerel ayarı üret)
+    try:
+        lg = open("/etc/locale.gen", encoding="utf-8").read()
+        satir = f"{dil} UTF-8"
+        if re.search(rf"^{re.escape(satir)}", lg, re.M) is None:
+            lg = re.sub(rf"^#\s*{re.escape(satir)}", satir, lg, flags=re.M)
+            if satir not in lg:
+                lg += satir + "\n"
+            yaz("/etc/locale.gen", lg)
+            calis("locale-gen", denetle=False)
+    except OSError:
+        pass
+    yaz("/etc/default/locale", f"LANG={dil}\n")
+
+    # Klavye (konsol + Wayland)
+    duzen, cesit = klavye_coz(klavye)
+    yaz("/etc/default/keyboard", f'XKBMODEL="pc105"\nXKBLAYOUT="{duzen}"\nXKBVARIANT="{cesit}"\nXKBOPTIONS=""\nBACKSPACE="guess"\n')
+    calis("localectl", "set-x11-keymap", duzen, "pc105", cesit, denetle=False)
+
+    # Şifreli diskte parola açılışta (initramfs) sorulur: açılış ekranının dili ve
+    # klavye düzeni seçilenle eşleşsin diye imaj arka planda yeniden oluşturulur.
+    try:
+        sifreli = any(l.strip() and not l.lstrip().startswith("#") for l in open("/etc/crypttab"))
+    except OSError:
+        sifreli = False
+    if sifreli:
+        calis("systemd-run", "--unit=angora-initramfs", "--collect", "update-initramfs", "-u", "-k", "all", denetle=False)
+
+    # Kullanıcının Angora ayarları (görünüm, klavye)
+    ayar = {"koyu": bool(a.get("koyu", True))}
+    if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(a.get("vurgu", ""))):
+        ayar["vurgu"] = a["vurgu"]
+    # Erişilebilirlik: kurulumda ya da Yardımcı'da açılanlar (Sesli Anlatım, Büyüteç, metin boyutu…) yeni hesaba,
+    # giriş ekranına ve sonra açılacak hesaplara geçer (/etc/angora/erisim.json)
+    erisim_ayar = erisimi_tasi(kullanici, bilgi)
+    ayar.update(erisim_ayar)
+    yaz(f"{ev}/.config/angora/ayarlar.json", json.dumps(ayar, ensure_ascii=False, indent=2))
+    yaz(f"{ev}/.config/kxkbrc", f"[Layout]\nLayoutList={klavye}\nUse=true\n")
+    calis("chown", "-R", f"{bilgi.pw_uid}:{bilgi.pw_gid}", f"{ev}/.config")
+
+    # Parmak izi Yardımcı'da kaydedildiyse (angora-parmak, bu hesap adıyla) yönetici onayında da kullanılır
+    # (sudo, yönetici onayı pencereleri; şifre her zaman yedek). Kilit ekranı varsayılan olarak açıktır.
+    # Ayarlar → Parmak İzi ve Şifre'den kapatılabilir.
+    if a.get("parmakIzi"):
+        liste = "/etc/angora/parmak-izi-yonetici"
+        try:
+            mevcut = open(liste, encoding="utf-8").read().split()
+        except OSError:
+            mevcut = []
+        if kullanici not in mevcut:
+            yaz(liste, "\n".join(mevcut + [kullanici]) + "\n")
+
+    # Analiz ve İyileştirmeler: yalnız "Paylaş" seçildiyse açılır (izin + angora-tani hizmeti). Seçilmediyse
+    # hiçbir şey yapılmaz: izin dosyası yazılmaz, hizmet başlamaz, hiçbir rapor toplanmaz.
+    # (kök olarak çalıştığımız için yönetici parolası yeniden sorulmaz; açma girişi angora-gizlilik-ac)
+    if a.get("analiz") is True and os.access("/usr/lib/angora/angora-gizlilik-ac", os.X_OK):
+        calis("/usr/lib/angora/angora-gizlilik-ac", "tani", "ac", denetle=False)
+
+    # Giriş ekranı: Yardımcı'nın otomatik girişi kalkar; istenirse yeni hesaba otomatik giriş
+    for y in ("/etc/sddm.conf.d/20-ilk.conf", "/usr/share/wayland-sessions/angora-ilk.desktop"):
+        if os.path.exists(y):
+            os.remove(y)
+    if a.get("otomatikGiris"):
+        yaz("/etc/sddm.conf.d/20-otomatik.conf", f"[Autologin]\nUser={kullanici}\nSession=angora\nRelogin=false\n")
+
+    # Birkaç saniye sonra: giriş ekranını yeniden başlat (bu oturum kapanır), geçici hesabı sil
+    calis("systemd-run", "--on-active=3", "--unit=angora-ilk-temizle", "--collect", "/bin/sh", "-c",
+          f"systemctl restart sddm; sleep 3; pkill -KILL -u {ILK}; sleep 1; userdel -rf {ILK}; "
+          f"rm -f /etc/sudoers.d/angora-ilk", denetle=False)
+    print("BITTI", flush=True)
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0:
+        print("HATA Yönetici yetkisi gerekiyor.", flush=True)
+        sys.exit(1)
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001
+        print("HATA " + str(e).replace("\n", " "), flush=True)
+        sys.exit(1)

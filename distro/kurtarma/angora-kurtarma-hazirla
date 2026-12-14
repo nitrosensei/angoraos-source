@@ -1,0 +1,42 @@
+#!/bin/sh
+# İnternetten kurtarma ortamını hazırlar: /boot/kurtarma/{vmlinuz,initrd.img}
+# (açılış menüsünde "AngoraOS Kurtarma (İnternet)"). Kurucu kurulumun sonunda "--kur" ile çağırır; çekirdek
+# güncellenince /etc/kernel/postinst.d/zz-angora-kurtarma yeniden çağırır.
+# Kullanım: angora-kurtarma-hazirla [--kur] [çekirdek sürümü]
+set -e
+ZORLA=
+[ "$1" = "--kur" ] && { ZORLA=1; shift; }
+if [ -z "$ZORLA" ]; then
+	# Canlı sistemde ve paket derleme kabında (görüntü hazırlanırken) çalışmaz
+	[ -d /run/live ] && exit 0
+	systemd-detect-virt --quiet --container 2>/dev/null && exit 0
+fi
+grep -qs '[[:space:]]/boot[[:space:]]' /etc/fstab || [ -n "$ZORLA" ] || exit 0
+S="$1"
+[ -n "$S" ] || S=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's|^/boot/vmlinuz-||' | sort -V | tail -1)
+[ -n "$S" ] && [ -f "/boot/vmlinuz-$S" ] && [ -d "/lib/modules/$S" ] || exit 0
+C=/usr/share/angora/kurtarma/initramfs
+[ -f "$C/initramfs.conf" ] || exit 0
+mkdir -p /boot/kurtarma
+# Yedek sunucular: angora.org.tr/indir/aynalar.json → /etc/angora/kurtarma-aynalar (kurtarma ortamına girer).
+# İnternet yoksa eski liste kalır. Her satır bir kurtarma adresi (…/kurtarma/v1); imza yine ana anahtarla denetlenir.
+if command -v curl >/dev/null && command -v python3 >/dev/null; then
+	A=$(curl -fsS --max-time 15 https://angora.org.tr/indir/aynalar.json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    j = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for a in j.get("aynalar") or []:
+    u = a if isinstance(a, str) else (a.get("kurtarma") or a.get("http") or a.get("adres") or "")
+    u = str(u).rstrip("/")
+    if not u.startswith("https://"):
+        continue
+    print(u if u.endswith("/kurtarma/v1") or (isinstance(a, dict) and a.get("kurtarma")) else u + "/kurtarma/v1")
+' 2>/dev/null) && { mkdir -p /etc/angora; printf '%s\n' "$A" | sed '/^$/d' > /etc/angora/kurtarma-aynalar; }
+fi
+mkinitramfs -d "$C" -o /boot/kurtarma/initrd.img.yeni "$S"
+cp "/boot/vmlinuz-$S" /boot/kurtarma/vmlinuz.yeni
+mv -f /boot/kurtarma/initrd.img.yeni /boot/kurtarma/initrd.img
+mv -f /boot/kurtarma/vmlinuz.yeni /boot/kurtarma/vmlinuz
+echo "$S" > /boot/kurtarma/surum

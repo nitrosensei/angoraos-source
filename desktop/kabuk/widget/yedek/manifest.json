@@ -1,0 +1,11 @@
+{
+  "id": "yedek",
+  "ad": "Yedekleme",
+  "aciklama": "Süren yedeklemenin ilerlemesi ya da son yedeğin zamanı ve sonucu.",
+  "kategori": "Sistem",
+  "simge": "F006F",
+  "renk": "#30D158",
+  "sira": 350,
+  "boyutlar": ["k", "o"],
+  "ayarlar": []
+}

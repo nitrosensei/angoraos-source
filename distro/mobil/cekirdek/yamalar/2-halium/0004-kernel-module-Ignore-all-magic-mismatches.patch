@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Christopher N. Hesse" <raymanfx@gmail.com>
+Date: Thu, 20 Jul 2017 01:58:26 +0200
+Subject: [PATCH 04/12] kernel: module: Ignore all magic mismatches
+
+Change-Id: I3b9012574aa0069131cfd32aecdefa6b00b907bb
+---
+ kernel/module.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/kernel/module.c b/kernel/module.c
+index 42115f3d32..380f4044e3 100644
+--- a/kernel/module.c
++++ b/kernel/module.c
+@@ -3642,6 +3642,10 @@ static int load_module(struct load_info *info, const char __user *uargs,
+ 	if (err)
+ 		goto free_copy;
+ 
++	//FIXME
++	flags |= MODULE_INIT_IGNORE_MODVERSIONS;
++	flags |= MODULE_INIT_IGNORE_VERMAGIC;
++
+ 	err = elf_header_check(info);
+ 	if (err)
+ 		goto free_copy;

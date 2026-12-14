@@ -1,0 +1,15 @@
+# AngoraOS Mobile: kayıtlı USB kipini açılışta uygular (/etc/angora/usb-modu: sarj | tani).
+# Droidian'ın usb-tethering.service'i USB ağını (RNDIS) her açılışta kurar; kip "sarj" ise bu birim onu USB
+# denetleyicisinden ayırır (bilgisayar cihazı görmez, yalnız şarj olur). Kayıt yoksa ya da bir şey ters giderse
+# tanılama portu açık kalır: bağlantıyı kaybetmektense açık kalmak yeğlenir. Bkz. usb-modu, docs/mobil.md.
+[Unit]
+Description=AngoraOS USB kipi (şarj / tanılama portu)
+After=usb-tethering.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/angora/usb-modu uygula
+
+[Install]
+WantedBy=multi-user.target

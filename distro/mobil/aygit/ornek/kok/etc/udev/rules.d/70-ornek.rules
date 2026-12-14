@@ -1,0 +1,8 @@
+# Aygıt katmanı örneği (isteğe bağlı): bu dizin (aygit/<kod>/kok/) rootfs'in köküne olduğu gibi kopyalanır; içindeki
+# etc/systemd/system/*.service birimleri etkinleştirilir.
+#
+# Droidian uyarlama paketi (adaptation-*-configs) olan aygıtta udev izinleri o paketten gelir, burası boş kalır.
+# Uyarlama paketi yoksa Android'in ueventd.rc / ueventd.<platform>.rc dosyalarındaki izinler udev kuralına çevrilir:
+#   /dev/<ad>  <kip>  <sahip>  <grup>   →   ACTION=="add", KERNEL=="<ad>", OWNER="<sahip>", GROUP="<grup>", MODE="<kip>"
+# Örnek (aygit/x606f/kok/etc/udev/rules.d/70-x606f.rules tam bir çeviridir):
+# ACTION=="add", KERNEL=="binder", OWNER="root", GROUP="root", MODE="0666"

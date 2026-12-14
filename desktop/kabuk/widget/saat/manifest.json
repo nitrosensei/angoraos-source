@@ -1,0 +1,16 @@
+{
+  "id": "saat",
+  "ad": "Saat",
+  "aciklama": "Analog saat; isterseniz başka bir şehrin saatini gösterir.",
+  "kategori": "Saat",
+  "simge": "F0150",
+  "renk": "#FF9F0A",
+  "sira": 10,
+  "boyutlar": ["k", "o"],
+  "ayarlar": [
+    { "ad": "konum", "tur": "konum", "baslik": "Şehir", "bos": "Bu Bilgisayar", "varsayilan": null },
+    { "ad": "kadran", "tur": "secim", "baslik": "Kadran", "varsayilan": "oto",
+      "secenekler": [{ "deger": "oto", "yazi": "Otomatik" }, { "deger": "acik", "yazi": "Açık" }, { "deger": "koyu", "yazi": "Koyu" }] },
+    { "ad": "saniye", "tur": "anahtar", "baslik": "Saniye ibresi", "varsayilan": true }
+  ]
+}

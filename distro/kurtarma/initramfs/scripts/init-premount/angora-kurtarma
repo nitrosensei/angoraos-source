@@ -1,0 +1,1273 @@
+#!/bin/sh
+# AngoraOS Kurtarma (macOS Kurtarma gibi, daha fazlasıyla). Açılış menüsündeki "AngoraOS Kurtarma (İnternet)"
+# girdisi (angora.kurtarma=ag) bu küçük ortamı açar. İnternet yalnız yeniden yüklemede gerekir.
+#   · Önceki bir ana dön: sistemin anlık görüntülerinden birine (güncelleme öncesi, yeniden yükleme öncesi…) döner.
+#     İndirme gerektirmez, dosyalara dokunmaz; dönmeden önceki hâl de saklanır.
+#   · AngoraOS'u yeniden yükle: önce diskteki ya da takılı bellekteki AngoraOS'a bakar (internetsiz). Yoksa kablolu ağa
+#     ya da seçilen Wi-Fi'ye bağlanır, sürüm seçtirir (en son / bu bilgisayardaki / bir önceki), imzalı sürüm bilgisini
+#     ana sunucudan ya da yedek sunuculardan alır, görüntüyü kaldığı yerden sürerek indirir (hız, kalan süre) ve
+#     SHA-256 ile doğrular, sonra bir sonraki açılışı ona yönlendirir. Yer yoksa USB belleğe yazar.
+#   · Disk İlk Yardım, Parolayı sıfırla, Dosyaları kurtar (USB belleğe), Donanım testi, Komut satırı.
+# Görünürlük donanıma göredir: yapılamayan bir şey menüde görünmez.
+PREREQ="udev"
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+case " $(cat /proc/cmdline) " in *" angora.kurtarma=ag "*) ;; *) exit 0 ;; esac
+
+exec </dev/console >/dev/console 2>&1
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export OPENSSL_CONF=/etc/angora-openssl.cnf
+CA=/etc/ssl/certs/ca-certificates.crt
+ANA=$(head -1 /etc/angora-kurtarma-adres 2>/dev/null)
+[ -n "$ANA" ] || ANA="https://angora.org.tr/kurtarma/v1"
+BOOT_UUID=$(sed -n 's/.*angora\.boot=\([^ ]*\).*/\1/p' /proc/cmdline)
+case "$(sed -n 's/^LANG=//p' /etc/angora-dil 2>/dev/null | tr -d '"')" in tr*) TR=1 ;; *) TR= ;; esac
+K=/run/angora-kurtarma
+YER=/run/kurtarma-yer
+KOK=/run/kurtarma-kok           # kurulu AngoraOS'un btrfs kökü (@, @home, @anlik…)
+mkdir -p "$K" "$YER" "$KOK"
+ADRES="$ANA"
+# Ana sunucu, sonra yedek sunucular (kurulumda angora.org.tr/indir/aynalar.json'dan alınır). İmza her zaman ana
+# AngoraOS anahtarıyla denetlenir: yedek sunucu dosyayı değiştiremez.
+{ echo "$ANA"; cat /etc/angora-kurtarma-aynalar 2>/dev/null; } | awk 'NF && !g[$0]++' > "$K/sunucular"
+
+# ── Görsel ekran (Plymouth, angora-kurtarma teması) ──────────────
+# Ekran açılabildiyse macOS İnternet Kurtarma gibi: siyah zemin, dönen küre, durum, ilerleme ve kalan süre.
+# Açılamadıysa ya da kullanıcı "M" ile gelişmiş seçenekleri isterse yazı ekranındaki menü kullanılır.
+GORSEL=
+# Plymouth'un kendi init-premount betiği bundan sonra sıralanabilir: açılış ekranı burada başlatılır ("splash" varsa)
+if [ -x /usr/sbin/plymouthd ] && ! plymouth --ping 2>/dev/null; then
+	case " $(cat /proc/cmdline) " in *" splash "*)
+		mkdir -p -m 0755 /run/plymouth
+		/usr/sbin/plymouthd --mode=boot --attach-to-session --pid-file=/run/plymouth/pid 2>/dev/null
+		plymouth --show-splash 2>/dev/null ;;
+	esac
+fi
+command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null && GORSEL=1
+pl() { [ -n "$GORSEL" ] && plymouth display-message --text="$1" 2>/dev/null; return 0; }
+gorsel_bitir() { if [ -n "$GORSEL" ]; then plymouth quit 2>/dev/null; GORSEL=; sleep 1; fi; return 0; }
+
+# ── Görünüm ───────────────────────────────────────────────────────
+E=$(printf '\033')
+KALIN="$E[1m"; SON="$E[0m"; YESIL="$E[32m"; SARI="$E[33m"; KIRMIZI="$E[31m"; SOLUK="$E[90m"; MAVI="$E[36m"
+y() { if [ -n "$TR" ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
+cizgi() { printf '%s%s%s\n' "$SOLUK" "  ──────────────────────────────────────────────────────────────────" "$SON"; }
+baslik() {
+	clear 2>/dev/null || printf '\033[2J\033[H'
+	echo
+	printf '  %s%s%s\n' "$KALIN" "$(y "AngoraOS Kurtarma" "AngoraOS Recovery")" "$SON"
+	cizgi
+	[ -n "$1" ] && { echo "  $1"; echo; }
+}
+not() { printf '  %s%s%s\n' "$SOLUK" "$1" "$SON"; }
+iyi() { printf '  %s%s%s\n' "$YESIL" "$1" "$SON"; }
+uyari() { printf '  %s%s%s\n' "$SARI" "$1" "$SON"; }
+kotu() { printf '  %s%s%s\n' "$KIRMIZI" "$1" "$SON"; }
+sor() { printf '\n  %s ' "${1:->}"; read -r CEVAP; }
+bekle() { echo; not "$(y "Devam etmek için Enter'a basın." "Press Enter to continue.")"; read -r _; }
+gb() { awk -v b="$1" 'BEGIN { if (b >= 1e9) printf "%.1f GB", b / 1e9; else printf "%d MB", b / 1e6 }' | sed 's/\./,/' ; }
+sure() {   # saniye → "yaklaşık 3 dk"
+	s=$1
+	if [ "$s" -lt 60 ]; then y "1 dakikadan az" "under a minute"
+	elif [ "$s" -lt 3600 ]; then y "yaklaşık $(( (s + 59) / 60 )) dk" "about $(( (s + 59) / 60 )) min"
+	else y "yaklaşık $((s / 3600)) sa $(( (s % 3600) / 60 )) dk" "about $((s / 3600)) h $(( (s % 3600) / 60 )) min"; fi
+}
+# İlerleme çubuğu: cubuk YAPILAN TOPLAM HIZ(bayt/sn)
+cubuk() {
+	awk -v a="$1" -v t="$2" 'BEGIN { if (t < 1) t = 1; n = int(a * 40 / t); if (n > 40) n = 40
+		s = ""; for (i = 0; i < 40; i++) s = s (i < n ? "█" : "░"); printf "  %s %3d%%", s, a * 100 / t }'
+	if [ "${3:-0}" -gt 0 ]; then
+		kalan=$(( ($2 - $1) / $3 ))
+		printf '  %s/%s  ·  %s' "$(gb "$3")" "$(y sn s)" "$(y "kalan: " "left: ")$(sure "$kalan")"
+	fi
+	printf '\033[K'
+}
+
+# Hata ya da vazgeçme: yeniden dene / ana menü / komut satırı / yeniden başlat / kapat
+son_menu() {
+	while :; do
+		baslik
+		kotu "$1"
+		echo
+		y "  1) Yeniden dene" "  1) Try again"
+		y "  2) Ana menüye dön" "  2) Back to the main menu"
+		y "  3) Yeniden başlat" "  3) Restart"
+		y "  4) Kapat" "  4) Shut down"
+		sor
+		case "$CEVAP" in
+		1) return 0 ;;
+		2) return 1 ;;
+		3) sync; reboot -f ;;
+		4) sync; poweroff -f ;;
+		esac
+	done
+}
+
+# ── Ağ ────────────────────────────────────────────────────────────
+dns_yaz() {
+	: > /etc/resolv.conf
+	if [ -r "/run/net-$1.conf" ]; then
+		. "/run/net-$1.conf"
+		for d in "$IPV4DNS0" "$IPV4DNS1"; do
+			[ -n "$d" ] && [ "$d" != "0.0.0.0" ] && echo "nameserver $d" >> /etc/resolv.conf
+		done
+	fi
+	[ -s /etc/resolv.conf ] || echo "nameserver 1.1.1.1" > /etc/resolv.conf
+}
+kablosuz_mu() { [ -d "/sys/class/net/$1/wireless" ] || [ -d "/sys/class/net/$1/phy80211" ]; }
+
+kablolu_bagla() {
+	for d in /sys/class/net/*; do
+		n=${d##*/}
+		[ "$n" = lo ] && continue
+		kablosuz_mu "$n" && continue
+		ip link set "$n" up 2>/dev/null
+	done
+	i=0
+	while [ $i -lt 6 ]; do
+		for d in /sys/class/net/*; do
+			n=${d##*/}
+			[ "$n" = lo ] && continue
+			kablosuz_mu "$n" && continue
+			if [ "$(cat "$d/carrier" 2>/dev/null)" = 1 ]; then
+				if ipconfig -t 20 -c dhcp -d "$n" >/dev/null 2>&1; then
+					dns_yaz "$n"
+					AG_ADI=$(y "Kablolu ağ" "Wired network")
+					return 0
+				fi
+			fi
+		done
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+kablosuz_arayuz() {
+	for d in /sys/class/net/*; do
+		kablosuz_mu "${d##*/}" && { echo "${d##*/}"; return 0; }
+	done
+	return 1
+}
+
+# iw taraması → "sinyal|güvenli(1/0)|ağ adı" (en güçlüden zayıfa, aynı ad bir kez)
+tara() {
+	iw dev "$1" scan 2>/dev/null | awk '
+		function yaz() { if (ssid != "") print int(sig) "|" sec "|" ssid }
+		/^BSS / { yaz(); ssid=""; sig=-100; sec=0 }
+		/^\tsignal:/ { sig=$2 }
+		/^\tSSID: / { ssid=substr($0, index($0, "SSID: ") + 6) }
+		/^\t(RSN|WPA):/ { sec=1 }
+		END { yaz() }' | sort -t'|' -k1,1 -n -r | awk -F'|' '!g[$3]++' | head -15 > "$K/aglar"
+}
+sinyal() {   # dBm → çubuk
+	if [ "$1" -ge -55 ]; then echo "▂▄▆█"; elif [ "$1" -ge -67 ]; then echo "▂▄▆ "; elif [ "$1" -ge -75 ]; then echo "▂▄  "; else echo "▂   "; fi
+}
+onaltilik() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
+
+kablosuz_bagla() {
+	W=$(kablosuz_arayuz) || return 1
+	for f in /sys/class/rfkill/rfkill*/soft; do echo 0 > "$f" 2>/dev/null; done
+	ip link set "$W" up 2>/dev/null
+	while :; do
+		baslik "$(y "Wi-Fi ağları aranıyor…" "Looking for Wi-Fi networks…")"
+		tara "$W"
+		if [ ! -s "$K/aglar" ]; then sleep 2; tara "$W"; fi
+		baslik "$(y "Bir Wi-Fi ağı seçin:" "Choose a Wi-Fi network:")"
+		i=0
+		while IFS='|' read -r sig sec ad; do
+			i=$((i + 1))
+			kilit=""; [ "$sec" = 1 ] && kilit="$SOLUK$(y "  parolalı" "  password")$SON"
+			printf '  %2d) %s  %s%s\n' "$i" "$(sinyal "$sig")" "$ad" "$kilit"
+		done < "$K/aglar"
+		[ $i -eq 0 ] && uyari "$(y "Yakında bir Wi-Fi ağı bulunamadı." "No Wi-Fi networks found nearby.")"
+		echo
+		not "$(y "T) Yeniden ara   G) Gizli ağ   K) Kablo taktım   M) Ana menü" "R) Search again   H) Hidden network   C) I plugged in a cable   M) Main menu")"
+		sor
+		gizli=
+		case "$CEVAP" in
+		[TtRr]) continue ;;
+		[KkCc]) kablolu_bagla && return 0; continue ;;
+		[Mm]) return 2 ;;
+		[GgHh]) sor "$(y "Ağ adı:" "Network name:")"; ad="$CEVAP"; sec=1; gizli=1; [ -n "$ad" ] || continue ;;
+		''|*[!0-9]*) continue ;;
+		*)
+			satir=$(sed -n "${CEVAP}p" "$K/aglar")
+			[ -n "$satir" ] || continue
+			sec=$(echo "$satir" | cut -d'|' -f2)
+			ad=$(echo "$satir" | cut -d'|' -f3-)
+			;;
+		esac
+		parola=
+		if [ "$sec" = 1 ]; then
+			printf '  %s ' "$(y "\"$ad\" parolası:" "Password for \"$ad\":")"
+			stty -echo 2>/dev/null; read -r parola; stty echo 2>/dev/null; echo
+		fi
+		baslik "$(y "\"$ad\" ağına bağlanılıyor…" "Connecting to \"$ad\"…")"
+		wifi_dene "$W" "$ad" "$sec" "$gizli" "$parola"
+		case $? in
+		0) return 0 ;;
+		3) uyari "$(y "Parola 8 ile 63 karakter arasında olmalı." "The password must be 8 to 63 characters.")" ;;
+		*) kotu "$(y "Bağlanılamadı. Parolayı denetleyip yeniden deneyin." "Couldn't connect. Check the password and try again.")" ;;
+		esac
+		bekle
+	done
+}
+
+# wifi_dene ARAYÜZ AD GÜVENLİ(1/0) GİZLİ PAROLA → 0 bağlandı, 1 bağlanamadı, 3 parola uzunluğu yanlış
+wifi_dene() {
+	{
+		echo "ctrl_interface=/run/wpa_supplicant"
+		echo "network={"
+		echo "  ssid=$(onaltilik "$2")"
+		[ -n "$4" ] && echo "  scan_ssid=1"
+	} > "$K/wpa.conf"
+	if [ "$3" = 1 ]; then
+		psk=$(wpa_passphrase "$2" "$5" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+		[ -n "$psk" ] || return 3
+		sae=$(printf '%s' "$5" | sed 's/\/\\/g; s/"/\\"/g')
+		{
+			echo "  key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE"
+			echo "  psk=$psk"
+			echo "  sae_password=\"$sae\""
+			echo "  ieee80211w=1"
+		} >> "$K/wpa.conf"
+	else
+		echo "  key_mgmt=NONE" >> "$K/wpa.conf"
+	fi
+	echo "}" >> "$K/wpa.conf"
+	[ -r /run/wpa.pid ] && kill "$(cat /run/wpa.pid)" 2>/dev/null && sleep 1
+	wpa_supplicant -B -i "$1" -c "$K/wpa.conf" -P /run/wpa.pid >/dev/null 2>&1
+	i=0
+	while [ $i -lt 25 ]; do
+		iw dev "$1" link 2>/dev/null | grep -q '^Connected' && break
+		sleep 1; i=$((i + 1))
+	done
+	if [ $i -lt 25 ] && ipconfig -t 20 -c dhcp -d "$1" >/dev/null 2>&1; then
+		dns_yaz "$1"
+		AG_ADI="Wi-Fi: $2"
+		return 0
+	fi
+	return 1
+}
+
+# Görsel ekranda (Plymouth) Wi-Fi seçimi: liste ortada, numara ve parola ekranda sorulur.
+# 0 bağlandı, 2 kullanıcı gelişmiş menüyü istedi, 1 Wi-Fi kartı yok
+gorsel_wifi() {
+	W=$(kablosuz_arayuz) || return 1
+	for f in /sys/class/rfkill/rfkill*/soft; do echo 0 > "$f" 2>/dev/null; done
+	ip link set "$W" up 2>/dev/null
+	while :; do
+		pl "L:-"; pl "P:-"
+		pl "B:$(y "Bir Wi-Fi ağı seçin" "Choose a Wi-Fi network")"
+		pl "D:$(y "Wi-Fi ağları aranıyor…" "Looking for Wi-Fi networks…")"
+		tara "$W"
+		if [ ! -s "$K/aglar" ]; then sleep 2; tara "$W"; fi
+		pl "D:$(y "İnternet Kurtarma için bir ağa bağlanın. Kablo takarsanız kendiliğinden bağlanır." "Connect to a network for Internet Recovery. Plugging in a cable connects automatically.")"
+		i=0
+		while IFS='|' read -r sig sec ad && [ $i -lt 10 ]; do
+			i=$((i + 1))
+			kilit=""; [ "$sec" = 1 ] && kilit="   $(y "(parolalı)" "(secured)")"
+			pl "L:$i    $(sinyal "$sig")    $ad$kilit"
+		done < "$K/aglar"
+		[ $i -eq 0 ] && pl "L:$(y "Yakında bir Wi-Fi ağı bulunamadı." "No Wi-Fi networks found nearby.")"
+		CEVAP=$(plymouth ask-question --prompt="$(y "Ağ numarası — Enter: yeniden ara · G: gizli ağ · M: gelişmiş seçenekler" "Network number — Enter: search again · H: hidden · M: advanced options")" 2>/dev/null)
+		gizli=
+		case "$CEVAP" in
+		[Mm]) pl "L:-"; return 2 ;;
+		[GgHh]) ad=$(plymouth ask-question --prompt="$(y "Ağ adı:" "Network name:")" 2>/dev/null); sec=1; gizli=1; [ -n "$ad" ] || continue ;;
+		''|*[!0-9]*) kablolu_bagla && { pl "L:-"; return 0; }; continue ;;
+		*)
+			satir=$(sed -n "${CEVAP}p" "$K/aglar")
+			[ -n "$satir" ] || continue
+			sec=$(echo "$satir" | cut -d'|' -f2)
+			ad=$(echo "$satir" | cut -d'|' -f3-)
+			;;
+		esac
+		parola=
+		[ "$sec" = 1 ] && parola=$(plymouth ask-for-password --prompt="$(y "\"$ad\" parolası:" "Password for \"$ad\":")" 2>/dev/null)
+		pl "L:-"
+		pl "D:$(y "\"$ad\" ağına bağlanılıyor…" "Connecting to \"$ad\"…")"
+		wifi_dene "$W" "$ad" "$sec" "$gizli" "$parola"
+		case $? in
+		0) return 0 ;;
+		3) pl "L:$(y "Parola 8 ile 63 karakter arasında olmalı." "The password must be 8 to 63 characters.")" ;;
+		*) pl "L:$(y "Bağlanılamadı. Parolayı denetleyip yeniden deneyin." "Couldn't connect. Check the password and try again.")" ;;
+		esac
+		sleep 3
+	done
+}
+
+AG_VAR=
+ag_bagla() {
+	[ -n "$AG_VAR" ] && return 0
+	baslik "$(y "İnternete bağlanılıyor…" "Connecting to the internet…")"
+	not "$(y "Ağ kablosu takılıysa kendiliğinden bağlanır." "If a network cable is plugged in, this happens automatically.")"
+	if kablolu_bagla; then AG_VAR=1; return 0; fi
+	kablosuz_bagla
+	r=$?
+	[ $r -eq 0 ] && AG_VAR=1
+	return $r
+}
+
+# Saat çok gerideyse (pil bitmiş) güvenli bağlantı kurulamaz: saat sunucunun yanıtından alınır.
+# (Bu yanıta güvenilmese de olur: indirilen her şey ayrıca AngoraOS imzasıyla denetlenir.)
+saat_duzelt() {
+	[ "$(date +%Y)" -ge 2025 ] 2>/dev/null && return 0
+	t=$(curl -sIk --max-time 15 "$ANA/bilgi.txt" | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
+	t=${t% GMT}
+	[ -n "$t" ] && date -u -D '%a, %d %b %Y %H:%M:%S' -s "$t" >/dev/null 2>&1
+	return 0
+}
+
+# ── İmzalı sürüm bilgisi ──────────────────────────────────────────
+# bilgi.txt: ilk satırlar en son sürüm (surum, mark, dosya, boyut, sha256); eski sürümler
+# "surum.<no>=mark=… dosya=… boyut=… sha256=…" satırlarıyla (yeniden eskiye). Eski kurtarma ortamları yalnız ilk
+# satırları okur. Tümü tek imzayla korunur.
+imza_tamam() {   # imza_tamam DOSYA İMZA
+	openssl pkeyutl -verify -pubin -inkey /etc/angora-kurtarma.pem -rawin -in "$1" -sigfile "$2" 2>/dev/null \
+		| grep -qx "Signature Verified Successfully"
+}
+surumler_cikar() {   # bilgi.txt → $K/surumler: "surum|mark|dosya|boyut|sha256"
+	b="$1"
+	{
+		printf '%s|%s|%s|%s|%s\n' "$(sed -n 's/^surum=//p' "$b" | head -1)" "$(sed -n 's/^mark=//p' "$b" | head -1)" \
+			"$(sed -n 's/^dosya=//p' "$b" | head -1)" "$(sed -n 's/^boyut=//p' "$b" | head -1)" "$(sed -n 's/^sha256=//p' "$b" | head -1)"
+		sed -n 's/^surum\.\([0-9.]*\)=\(.*\)$/\1 \2/p' "$b" | while read -r no geri; do
+			m=$(echo "$geri" | sed -n 's/.*mark=\([^ ]*\).*/\1/p'); d=$(echo "$geri" | sed -n 's/.*dosya=\([^ ]*\).*/\1/p')
+			bo=$(echo "$geri" | sed -n 's/.*boyut=\([^ ]*\).*/\1/p'); s=$(echo "$geri" | sed -n 's/.*sha256=\([^ ]*\).*/\1/p')
+			printf '%s|%s|%s|%s|%s\n' "$no" "$m" "$d" "$bo" "$s"
+		done
+	} | awk -F'|' '$3 ~ /^[A-Za-z0-9._-]+\.iso$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9a-f]{64}$/' > "$K/surumler"
+	[ -s "$K/surumler" ]
+}
+bilgi_al() {
+	SUNUCU_NOTU=
+	ilk=1
+	while read -r s; do
+		rm -f "$K/bilgi.txt" "$K/bilgi.txt.sig"
+		if curl -fsS --cacert "$CA" --max-time 30 --retry 2 -o "$K/bilgi.txt" "$s/bilgi.txt" 2>/dev/null &&
+			curl -fsS --cacert "$CA" --max-time 30 --retry 2 -o "$K/bilgi.txt.sig" "$s/bilgi.txt.sig" 2>/dev/null; then
+			if imza_tamam "$K/bilgi.txt" "$K/bilgi.txt.sig" && surumler_cikar "$K/bilgi.txt"; then
+				ADRES="$s"
+				[ -z "$ilk" ] && SUNUCU_NOTU="$(y "Yedek sunucu kullanılıyor" "Using a backup server"): $(echo "$s" | sed 's|https\?://||; s|/.*||')"
+				return 0
+			fi
+			IMZA_BOZUK=1
+		fi
+		ilk=
+	done < "$K/sunucular"
+	[ -n "$IMZA_BOZUK" ] && return 2
+	return 1
+}
+
+# ── Kurulu AngoraOS ───────────────────────────────────────────────
+angora_bul() {   # KOK_AYGIT (btrfs) ya da LUKS_AYGIT (şifreli) bulunur
+	KOK_AYGIT=; LUKS_AYGIT=
+	for d in $(blkid -o device 2>/dev/null); do
+		t=$(blkid -s TYPE -o value "$d")
+		if [ "$t" = btrfs ] && [ "$(blkid -s LABEL -o value "$d")" = AngoraOS ]; then
+			case "$d" in /dev/mapper/*) ;; *) KOK_AYGIT=$d; return 0 ;; esac
+		fi
+		if [ "$t" = crypto_LUKS ] && [ "$(blkid -s PARTLABEL -o value "$d")" = AngoraOS ]; then LUKS_AYGIT=$d; fi
+	done
+	[ -n "$LUKS_AYGIT" ] && [ -e /dev/mapper/angora_kok ] && KOK_AYGIT=/dev/mapper/angora_kok
+	[ -n "$LUKS_AYGIT" ]
+}
+kok_ac() {   # şifreliyse parola sorar; KOK_AYGIT hazır olur
+	[ -n "$KOK_AYGIT" ] && return 0
+	[ -n "$LUKS_AYGIT" ] || return 1
+	modprobe dm_crypt 2>/dev/null
+	n=0
+	while [ $n -lt 3 ]; do
+		echo
+		not "$(y "Disk şifreli. Açılışta girdiğiniz disk parolasını ya da kurtarma anahtarını yazın." "The disk is encrypted. Type the disk password you enter at startup, or the recovery key.")"
+		printf '  %s ' "$(y "Disk parolası:" "Disk password:")"
+		stty -echo 2>/dev/null; read -r dp; stty echo 2>/dev/null; echo
+		if printf '%s' "$dp" | cryptsetup open --key-file - "$LUKS_AYGIT" angora_kok 2>/dev/null; then
+			KOK_AYGIT=/dev/mapper/angora_kok
+			return 0
+		fi
+		kotu "$(y "Parola yanlış." "Wrong password.")"
+		n=$((n + 1))
+	done
+	return 1
+}
+kok_bagla() {   # kok_bagla [ro|rw] → $KOK
+	mountpoint -q "$KOK" && umount "$KOK"
+	mount -t btrfs -o "${1:-ro}" "$KOK_AYGIT" "$KOK" 2>/dev/null
+}
+kok_coz() { mountpoint -q "$KOK" && umount "$KOK" 2>/dev/null; }
+kurulu_surum() {   # kurulu AngoraOS'un sürümü (açılabiliyorsa)
+	[ -n "$KOK_AYGIT" ] || return 1
+	kok_bagla ro || return 1
+	v=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$KOK/@/etc/os-release" "$KOK/@/usr/lib/os-release" 2>/dev/null | head -1)
+	[ -n "$v" ] || v=$(cat "$KOK/@/etc/angora_version" 2>/dev/null)
+	kok_coz
+	[ -n "$v" ] && echo "$v"
+}
+
+# ── Önceki bir ana dön (anlık görüntüler) ────────────────────────
+# @anlik/<YYYY-AA-GG_SS-DD-ss> (+ aynı adla .neden ve .boot), @onceki (yeniden yükleme öncesi), @donmeden-<tarih>
+anlik_tarih() { echo "$1" | sed 's/^\([0-9]\{4\}\)-\([0-9]\{2\}\)-\([0-9]\{2\}\)_\([0-9]\{2\}\)-\([0-9]\{2\}\).*/\3.\2.\1  \4:\5/'; }
+anliklar() {   # $KOK bağlıyken → $K/anliklar: "yol|tarih|açıklama" (yeniden eskiye)
+	: > "$K/anliklar.ham"
+	for a in "$KOK"/@anlik/*; do
+		[ -d "$a" ] || continue
+		case "$a" in *.boot) continue ;; esac
+		ad=${a##*/}
+		neden=$(cat "$a.neden" 2>/dev/null)
+		[ -n "$neden" ] || neden=$(y "Otomatik anlık görüntü" "Automatic snapshot")
+		echo "$ad|@anlik/$ad|$(anlik_tarih "$ad")|$neden" >> "$K/anliklar.ham"
+	done
+	for a in "$KOK"/@donmeden-*; do
+		[ -d "$a" ] || continue
+		ad=${a##*/@donmeden-}
+		echo "$ad|${a##*/}|$(anlik_tarih "$ad")|$(y "Geri dönmeden önceki hâli" "State before going back")" >> "$K/anliklar.ham"
+	done
+	if [ -d "$KOK/@onceki" ]; then
+		t=$(btrfs subvolume show "$KOK/@onceki" 2>/dev/null | sed -n 's/^[[:space:]]*Creation time:[[:space:]]*\([0-9-]*\) \([0-9]*\):\([0-9]*\).*/\1_\2-\3-00/p')
+		echo "${t:-0000}|@onceki|$( [ -n "$t" ] && anlik_tarih "$t" )|$(y "Yeniden yüklemeden önceki sistem" "System before the last reinstall")" >> "$K/anliklar.ham"
+	fi
+	sort -r "$K/anliklar.ham" | cut -d'|' -f2- > "$K/anliklar"
+	[ -s "$K/anliklar" ]
+}
+eski_tut() {   # en fazla 3 "@donmeden-*" saklanır
+	ls -d "$KOK"/@donmeden-* 2>/dev/null | sort -r | sed -n '4,$p' | while read -r d; do
+		btrfs subvolume delete "$d" >/dev/null 2>&1
+	done
+}
+geri_don() {   # geri_don YOL TARİH
+	T=$(date +%Y-%m-%d_%H-%M-%S)
+	baslik "$(y "Sistem $2 durumuna döndürülüyor…" "Going back to $2…")"
+	kok_bagla rw || { kotu "$(y "Disk açılamadı." "Couldn't open the disk.")"; bekle; return 1; }
+	mv "$KOK/@" "$KOK/@donmeden-$T" || { kok_coz; kotu "$(y "Sistem değiştirilemedi; hiçbir şey değişmedi." "Nothing was changed.")"; bekle; return 1; }
+	if ! btrfs subvolume snapshot "$KOK/$1" "$KOK/@" >/dev/null 2>&1; then
+		mv "$KOK/@donmeden-$T" "$KOK/@"
+		kok_coz; kotu "$(y "Geri dönülemedi; sistem olduğu gibi bırakıldı." "Couldn't go back; the system was left as it was.")"; bekle; return 1
+	fi
+	# Açılış dosyaları (/boot ayrı bölümdedir): geri dönülen sistemin çekirdeği açılış menüsüne yazılır
+	S="$KOK/@"
+	if [ -n "$BOOT_UUID" ] && mount "$(blkid -U "$BOOT_UUID")" "$S/boot" 2>/dev/null; then
+		ad=${1##*/}
+		[ -d "$KOK/@anlik/$ad.boot" ] && cp -n "$KOK/@anlik/$ad.boot/"* "$S/boot/" 2>/dev/null
+		for v in "$S"/boot/vmlinuz-*; do
+			s=${v##*/vmlinuz-}
+			[ -d "$S/lib/modules/$s" ] && continue
+			# Bu çekirdeğin sürücüleri geri dönülen sistemde yok: açılış menüsünden çıkarılır (dosyası saklanır)
+			mkdir -p "$S/boot/.angora-cikarilan"
+			mv "$S/boot/vmlinuz-$s" "$S/boot/initrd.img-$s" "$S/boot/config-$s" "$S/boot/System.map-$s" "$S/boot/.angora-cikarilan/" 2>/dev/null
+		done
+		for d in proc sys dev; do mount --bind "/$d" "$S/$d"; done
+		esp=$(blkid -t TYPE=vfat -o device 2>/dev/null | head -1)
+		chroot "$S" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1
+		for d in dev sys proc; do umount "$S/$d"; done
+		umount "$S/boot"
+	fi
+	eski_tut
+	sync
+	kok_coz
+	baslik
+	iyi "$(y "Sistem $2 durumuna döndü." "The system went back to $2.")"
+	echo
+	y "  Dosyalarınız etkilenmedi. Şimdiki hâli de saklandı: beğenmezseniz bu ekrandan ona" "  Your files weren't touched. The current state was kept too: you can go back to it"
+	y "  yeniden dönebilirsiniz (\"Geri dönmeden önceki hâli\")." "  from this screen (\"State before going back\")."
+	echo
+	y "  1) Yeniden başlat" "  1) Restart"
+	y "  2) Ana menü" "  2) Main menu"
+	sor
+	[ "$CEVAP" = 1 ] && { sync; reboot -f; }
+	return 0
+}
+onceki_an() {
+	angora_bul || { baslik; uyari "$(y "Bu bilgisayarda kurulu AngoraOS bulunamadı." "No installed AngoraOS was found.")"; bekle; return; }
+	baslik "$(y "Önceki bir ana dön" "Go back to an earlier point")"
+	kok_ac || return
+	kok_bagla ro || { kotu "$(y "Disk açılamadı." "Couldn't open the disk.")"; bekle; return; }
+	if ! anliklar; then
+		kok_coz
+		uyari "$(y "Bu sistemde dönülebilecek bir an yok." "There is no earlier point to go back to.")"
+		not "$(y "AngoraOS her güncellemeden önce otomatik olarak bir an kaydeder." "AngoraOS saves a point automatically before every update.")"
+		bekle; return
+	fi
+	kok_coz
+	while :; do
+		baslik "$(y "Hangi ana dönülsün? Dosyalarınız etkilenmez; yalnız sistem ve ayarları döner." "Which point? Your files aren't affected; only the system and its settings go back.")"
+		i=0
+		while IFS='|' read -r yol tarih aciklama; do
+			i=$((i + 1))
+			if [ $i -eq 1 ]; then
+				printf '  %2d) %s%-18s%s %s  %s%s%s\n' "$i" "$KALIN" "$tarih" "$SON" "$aciklama" "$YESIL" "$(y "(önerilen)" "(recommended)")" "$SON"
+			else
+				printf '  %2d) %-18s %s\n' "$i" "$tarih" "$aciklama"
+			fi
+		done < "$K/anliklar"
+		echo
+		not "$(y "M) Ana menü" "M) Main menu")"
+		sor
+		case "$CEVAP" in
+		[Mm]) return ;;
+		''|*[!0-9]*) continue ;;
+		esac
+		satir=$(sed -n "${CEVAP}p" "$K/anliklar"); [ -n "$satir" ] || continue
+		yol=$(echo "$satir" | cut -d'|' -f1); tarih=$(echo "$satir" | cut -d'|' -f2)
+		baslik "$(y "Sistem $tarih durumuna döndürülsün mü?" "Go back to $tarih?")"
+		y "  O tarihten sonraki güncellemeler ve sistem ayarı değişiklikleri geri alınır." "  Updates and system setting changes after that time are undone."
+		y "  Belgeleriniz, fotoğraflarınız ve ev klasörünüzdeki her şey olduğu gibi kalır." "  Your documents, photos and everything in your home folder stay as they are."
+		sor "$(y "Onaylıyor musunuz? (E/H)" "Confirm? (Y/N)")"
+		case "$CEVAP" in [EeYy]*) geri_don "$yol" "$tarih"; return ;; esac
+	done
+}
+
+# ── Disk İlk Yardım ───────────────────────────────────────────────
+diskler() {   # iç ve dış diskler: "ad|bayt|model"
+	for b in /sys/block/*; do
+		n=${b##*/}
+		case "$n" in loop*|ram*|zram*|sr*|dm-*|md*|fd*) continue ;; esac
+		bayt=$(($(cat "$b/size") * 512)); [ "$bayt" -gt 0 ] || continue
+		m=$(cat "$b/device/model" 2>/dev/null | tr -s ' ' | sed 's/ *$//')
+		echo "$n|$bayt|${m:-$n}"
+	done
+}
+smart_var() { command -v smartctl >/dev/null && smartctl -H "/dev/$1" 2>/dev/null | grep -qiE "overall-health|health status"; }
+smart_durum() {   # 0 sağlıklı, 1 sorunlu, 2 bilgi yok
+	smart_var "$1" || return 2
+	smartctl -H "/dev/$1" 2>/dev/null | grep -qiE "PASSED|: OK" && return 0
+	return 1
+}
+fs_adi() {   # bölümün sade adı
+	l=$(blkid -s LABEL -o value "$1" 2>/dev/null); t=$(blkid -s TYPE -o value "$1" 2>/dev/null)
+	case "$l:$t" in
+	AngoraOS:*) y "AngoraOS sistemi" "AngoraOS system" ;;
+	boot:ext4) y "AngoraOS açılış bölümü" "AngoraOS startup partition" ;;
+	*:vfat) y "Açılış (EFI) bölümü" "Startup (EFI) partition" ;;
+	*:ntfs) echo "Windows${l:+ ($l)}" ;;
+	*:crypto_LUKS) y "AngoraOS sistemi (şifreli)" "AngoraOS system (encrypted)" ;;
+	*) echo "${l:-${1##*/}}" ;;
+	esac
+}
+RAPOR="$K/rapor.txt"
+rapor() { printf '%s\n' "$1" >> "$RAPOR"; }
+ilk_yardim() {
+	: > "$RAPOR"
+	rapor "AngoraOS Disk İlk Yardım — $(date '+%d.%m.%Y %H:%M')"
+	baslik "$(y "Disk İlk Yardım: diskler denetleniyor…" "Disk First Aid: checking disks…")"
+	angora_bul >/dev/null 2>&1
+	[ -n "$LUKS_AYGIT" ] && [ -z "$KOK_AYGIT" ] && { not "$(y "AngoraOS sistemini de denetlemek için diskin şifresi açılmalı." "To check the AngoraOS system, the disk must be unlocked.")"; kok_ac; }
+	sorun=0
+	diskler > "$K/diskler"
+	while IFS='|' read -r n bayt model; do
+		echo
+		printf '  %s%s%s  %s\n' "$KALIN" "$model" "$SON" "$(gb "$bayt")"
+		rapor ""; rapor "$model ($(gb "$bayt"))"
+		smart_durum "$n" </dev/null; s=$?
+		case $s in
+		0) iyi "  $(y "Disk sağlığı: iyi" "Disk health: good")"; rapor "  Disk sağlığı: iyi" ;;
+		1) kotu "  $(y "Disk sağlığı: SORUN VAR — dosyalarınızı hemen yedekleyin, diski değiştirin." "Disk health: PROBLEM — back up your files now and replace the disk.")"; rapor "  Disk sağlığı: SORUN VAR"; sorun=1 ;;
+		esac
+		for p in /sys/block/"$n"/"$n"*; do
+			[ -d "$p" ] || continue
+			d=/dev/${p##*/}
+			t=$(blkid -s TYPE -o value "$d" 2>/dev/null)
+			[ "$t" = crypto_LUKS ] && [ "$d" = "$LUKS_AYGIT" ] && [ -n "$KOK_AYGIT" ] && { d=$KOK_AYGIT; t=btrfs; }
+			ad=$(fs_adi "$d")
+			case "$t" in btrfs|ext4|ext3|ext2|vfat) ;; *) continue ;; esac
+			grep -q "^$d " /proc/mounts && umount "$d" 2>/dev/null
+			printf '    %-40s ' "$ad"
+			case "$t" in
+			btrfs) btrfs check --readonly "$d" >/dev/null 2>&1; r=$? ;;
+			vfat) fsck.fat -n "$d" >/dev/null 2>&1; r=$? ;;
+			*) e2fsck -n -f "$d" >/dev/null 2>&1; r=$? ;;
+			esac
+			if [ $r -eq 0 ]; then
+				printf '%s%s%s\n' "$YESIL" "$(y "sorun yok" "no problems")" "$SON"; rapor "  $ad: sorun yok"
+				continue
+			fi
+			printf '%s%s%s\n' "$SARI" "$(y "hata bulundu" "errors found")" "$SON"
+			case "$t" in
+			ext*|vfat)
+				sor "    $(y "Onarılsın mı? (E/H)" "Repair? (Y/N)")"
+				case "$CEVAP" in
+				[EeYy]*)
+					if [ "$t" = vfat ]; then fsck.fat -a "$d" >/dev/null 2>&1; r=$?; [ $r -le 1 ] && r=0
+					else e2fsck -p -f "$d" >/dev/null 2>&1; r=$?; [ $r -lt 4 ] && r=0; fi
+					if [ $r -eq 0 ]; then iyi "    $(y "Onarıldı." "Repaired.")"; rapor "  $ad: hata bulundu, onarıldı"
+					else kotu "    $(y "Onarılamadı. Dosyalarınızı kurtarıp AngoraOS'u yeniden yükleyin." "Couldn't repair. Rescue your files and reinstall AngoraOS.")"; rapor "  $ad: onarılamadı"; sorun=1; fi ;;
+				*) rapor "  $ad: hata bulundu (onarılmadı)"; sorun=1 ;;
+				esac ;;
+			btrfs)
+				uyari "    $(y "Bu tür hatalar güvenle onarılamaz. Önce \"Dosyaları kurtar\" ile dosyalarınızı" "These errors can't be repaired safely. First copy your files with \"Rescue files\",")"
+				uyari "    $(y "kopyalayın, sonra AngoraOS'u yeniden yükleyin ya da önceki bir ana dönün." "then reinstall AngoraOS or go back to an earlier point.")"
+				rapor "  $ad: hata bulundu (dosyalar kurtarılmalı)"; sorun=1 ;;
+			esac
+		done
+	done < "$K/diskler"
+	echo
+	cizgi
+	if [ $sorun -eq 0 ]; then iyi "$(y "Disklerde sorun bulunmadı." "No problems were found.")"; rapor ""; rapor "Sonuç: sorun yok"
+	else uyari "$(y "Bazı sorunlar bulundu (yukarıda)." "Some problems were found (above).")"; rapor ""; rapor "Sonuç: sorun bulundu"; fi
+	rapor_kaydet
+	bekle
+}
+rapor_kaydet() {   # raporu AngoraOS'un açılış bölümüne de yazar: /boot/kurtarma/rapor-<tarih>.txt
+	[ -n "$BOOT_UUID" ] || return
+	mkdir -p /run/kurtarma-boot
+	if mount "$(blkid -U "$BOOT_UUID")" /run/kurtarma-boot 2>/dev/null; then
+		mkdir -p /run/kurtarma-boot/kurtarma
+		f="rapor-$(date +%Y-%m-%d_%H-%M).txt"
+		cp "$RAPOR" "/run/kurtarma-boot/kurtarma/$f" && not "$(y "Rapor kaydedildi: /boot/kurtarma/$f" "Report saved: /boot/kurtarma/$f")"
+		umount /run/kurtarma-boot
+	fi
+}
+
+# ── Parolayı sıfırla ──────────────────────────────────────────────
+parola_sifirla() {
+	angora_bul || { baslik; uyari "$(y "Bu bilgisayarda kurulu AngoraOS bulunamadı." "No installed AngoraOS was found.")"; bekle; return; }
+	baslik "$(y "Parolayı sıfırla" "Reset password")"
+	kok_ac || return
+	kok_bagla rw || { kotu "$(y "Disk açılamadı." "Couldn't open the disk.")"; bekle; return; }
+	S="$KOK/@"
+	awk -F: '$3 >= 1000 && $3 < 60000 { split($5, g, ","); print $1 "|" (g[1] != "" ? g[1] : $1) }' "$S/etc/passwd" > "$K/kullanicilar"
+	if [ ! -s "$K/kullanicilar" ]; then kok_coz; uyari "$(y "Bu sistemde kullanıcı hesabı yok." "There are no user accounts.")"; bekle; return; fi
+	while :; do
+		baslik "$(y "Parolası sıfırlanacak hesabı seçin:" "Choose the account:")"
+		i=0
+		while IFS='|' read -r k ad; do i=$((i + 1)); printf '  %d) %s  %s(%s)%s\n' "$i" "$ad" "$SOLUK" "$k" "$SON"; done < "$K/kullanicilar"
+		echo; not "$(y "M) Ana menü" "M) Main menu")"
+		sor
+		case "$CEVAP" in [Mm]) kok_coz; return ;; ''|*[!0-9]*) continue ;; esac
+		satir=$(sed -n "${CEVAP}p" "$K/kullanicilar"); [ -n "$satir" ] && break
+	done
+	k=${satir%%|*}; ad=${satir#*|}
+	while :; do
+		baslik "$(y "\"$ad\" için yeni parola" "New password for \"$ad\"")"
+		printf '  %s ' "$(y "Yeni parola:" "New password:")"; stty -echo 2>/dev/null; read -r p1; echo
+		printf '  %s ' "$(y "Yeniden yazın:" "Type it again:")"; read -r p2; stty echo 2>/dev/null; echo
+		[ -z "$p1" ] && { uyari "$(y "Parola boş olamaz." "The password can't be empty.")"; bekle; continue; }
+		[ "$p1" = "$p2" ] && break
+		uyari "$(y "İki parola aynı değil." "The passwords don't match.")"; bekle
+	done
+	ozet=$(printf '%s' "$p1" | openssl passwd -6 -stdin 2>/dev/null)
+	gun=$(( $(date +%s) / 86400 ))
+	if [ -n "$ozet" ] && awk -F: -v OFS=: -v k="$k" -v o="$ozet" -v g="$gun" '$1 == k { $2 = o; $3 = g } { print }' "$S/etc/shadow" > "$K/shadow" \
+		&& grep -q "^$k:\\\$6\\\$" "$K/shadow" && cat "$K/shadow" > "$S/etc/shadow"; then
+		sync; kok_coz; rm -f "$K/shadow"
+		baslik
+		iyi "$(y "\"$ad\" hesabının parolası değiştirildi." "The password for \"$ad\" was changed.")"
+		echo
+		y "  Bilmeniz gerekenler:" "  Good to know:"
+		y "  · Anahtar Zinciri'ndeki kayıtlı parolalar (Wi-Fi, web siteleri, hesaplar) eski" "  · Saved passwords in the Keychain (Wi-Fi, websites, accounts) stay locked with the"
+		y "    parolanızla kilitli kalır. Eski parolanızı hatırlarsanız ilk girişte açabilirsiniz;" "    old password. If you remember it, you can unlock them after signing in;"
+		y "    hatırlamazsanız yeni, boş bir Anahtar Zinciri oluşturulur." "    otherwise a new, empty Keychain is created."
+		[ -n "$LUKS_AYGIT" ] && y "  · Disk parolası değişmedi: açılışta yine aynı disk parolası sorulur." "  · The disk password didn't change: startup asks for the same disk password."
+		bekle
+	else
+		rm -f "$K/shadow"; kok_coz
+		kotu "$(y "Parola değiştirilemedi; hiçbir şey değişmedi." "Couldn't change the password; nothing was changed.")"; bekle
+	fi
+}
+
+# ── Dosyaları kurtar ──────────────────────────────────────────────
+cikarilabilir() {
+	b=$(basename "$(readlink -f "/sys/class/block/${1##*/}/..")")
+	[ -e "/sys/block/$b" ] || b=${1##*/}
+	[ "$(cat "/sys/block/$b/removable" 2>/dev/null)" = 1 ] && return 0
+	readlink -f "/sys/block/$b" | grep -q '/usb' && return 0
+	return 1
+}
+ust_disk() { b=$(basename "$(readlink -f "/sys/class/block/${1##*/}/..")"); [ -e "/sys/block/$b" ] && echo "$b" || echo "${1##*/}"; }
+hedefler() {   # AngoraOS'un diski dışındaki yazılabilir bölümler: "aygıt|tür|ad|boş bayt"
+	ad_disk=$(ust_disk "${LUKS_AYGIT:-$KOK_AYGIT}")
+	: > "$K/hedefler"
+	mkdir -p /run/kurtarma-hedef
+	for d in $(blkid -o device 2>/dev/null); do
+		case "$d" in /dev/mapper/*|/dev/loop*|/dev/sr*|/dev/zram*) continue ;; esac
+		[ "$(ust_disk "$d")" = "$ad_disk" ] && continue
+		t=$(blkid -s TYPE -o value "$d"); mt=$t
+		case "$t" in vfat|exfat|ext4|btrfs) ;; ntfs) mt=ntfs3 ;; *) continue ;; esac
+		mount -t "$mt" "$d" /run/kurtarma-hedef 2>/dev/null || continue
+		if touch /run/kurtarma-hedef/.angora-yazma 2>/dev/null; then
+			rm -f /run/kurtarma-hedef/.angora-yazma
+			bos=$(df -P -k /run/kurtarma-hedef | awk 'NR==2 {print $4 * 1024}')
+			b=$(ust_disk "$d"); m=$(cat "/sys/block/$b/device/model" 2>/dev/null | tr -s ' ' | sed 's/ *$//')
+			l=$(blkid -s LABEL -o value "$d")
+			echo "$d|$mt|${m:-$b}${l:+ — $l}|$bos" >> "$K/hedefler"
+		fi
+		umount /run/kurtarma-hedef
+	done
+	[ -s "$K/hedefler" ]
+}
+kopyala_izle() {   # kopyala_izle PID HEDEF_BAĞLAMA TOPLAM: kopyalama sürerken ilerleme, hız, kalan süre
+	bas=$(df -P -k "$2" | awk 'NR==2 {print $3 * 1024}'); once=0; t0=$(date +%s); hiz=0
+	while kill -0 "$1" 2>/dev/null; do
+		simdi=$(( $(df -P -k "$2" | awk 'NR==2 {print $3 * 1024}') - bas ))
+		[ $simdi -lt 0 ] && simdi=0
+		gecen=$(( $(date +%s) - t0 )); [ $gecen -gt 0 ] && hiz=$(( simdi / gecen ))
+		printf '\r'; cubuk "$simdi" "$3" "$hiz"
+		sleep 2
+	done
+	printf '\r'; cubuk "$3" "$3" 0; echo
+}
+dosya_kurtar() {
+	angora_bul || { baslik; uyari "$(y "Bu bilgisayarda kurulu AngoraOS bulunamadı." "No installed AngoraOS was found.")"; bekle; return; }
+	baslik "$(y "Dosyaları kurtar" "Rescue files")"
+	kok_ac || return
+	mkdir -p /run/kurtarma-ev
+	mount -t btrfs -o ro,subvol=@home "$KOK_AYGIT" /run/kurtarma-ev 2>/dev/null || { kotu "$(y "Ev klasörleri açılamadı." "Couldn't open the home folders.")"; bekle; return; }
+	ls /run/kurtarma-ev | grep -v '^lost+found$' > "$K/evler"
+	baslik "$(y "Kimin dosyaları kurtarılsın? (boyutlar hesaplanıyor…)" "Whose files? (calculating sizes…)")"
+	: > "$K/evler2"
+	while read -r e; do echo "$e|$(du -sk "/run/kurtarma-ev/$e" 2>/dev/null | awk '{print $1 * 1024}')" >> "$K/evler2"; done < "$K/evler"
+	while :; do
+		baslik "$(y "Kimin dosyaları kurtarılsın?" "Whose files?")"
+		i=0
+		while IFS='|' read -r e b; do i=$((i + 1)); printf '  %d) %-24s %s\n' "$i" "$e" "$(gb "$b")"; done < "$K/evler2"
+		echo; not "$(y "M) Ana menü" "M) Main menu")"
+		sor
+		case "$CEVAP" in [Mm]) umount /run/kurtarma-ev; return ;; ''|*[!0-9]*) continue ;; esac
+		satir=$(sed -n "${CEVAP}p" "$K/evler2"); [ -n "$satir" ] && break
+	done
+	kim=${satir%%|*}; toplam=${satir#*|}
+	while :; do
+		baslik "$(y "Dosyalar nereye kopyalansın?" "Where should the files go?")"
+		if ! hedefler; then
+			uyari "$(y "Bir USB bellek ya da harici disk takın." "Plug in a USB drive or external disk.")"
+			echo; not "$(y "T) Yeniden bak   M) Ana menü" "R) Look again   M) Main menu")"
+			sor; case "$CEVAP" in [Mm]) umount /run/kurtarma-ev; return ;; esac; continue
+		fi
+		i=0
+		while IFS='|' read -r d mt ad bos; do
+			i=$((i + 1)); printf '  %d) %-44s %s\n' "$i" "$ad" "$(y "boş" "free"): $(gb "$bos")"
+		done < "$K/hedefler"
+		echo; not "$(y "T) Yeniden bak   M) Ana menü" "R) Look again   M) Main menu")"
+		sor
+		case "$CEVAP" in [Mm]) umount /run/kurtarma-ev; return ;; ''|*[!0-9]*) continue ;; esac
+		satir=$(sed -n "${CEVAP}p" "$K/hedefler"); [ -n "$satir" ] || continue
+		d=$(echo "$satir" | cut -d'|' -f1); mt=$(echo "$satir" | cut -d'|' -f2); bos=$(echo "$satir" | cut -d'|' -f4)
+		if [ "$bos" -lt "$toplam" ]; then
+			uyari "$(y "Bu diskte yeterli boş yer yok ($(gb "$toplam") gerekiyor)." "Not enough free space ($(gb "$toplam") needed).")"; bekle; continue
+		fi
+		break
+	done
+	mount -t "$mt" "$d" /run/kurtarma-hedef || { kotu "$(y "Disk açılamadı." "Couldn't open the disk.")"; bekle; umount /run/kurtarma-ev; return; }
+	klasor="/run/kurtarma-hedef/AngoraOS Kurtarılan Dosyalar $(date +%Y-%m-%d_%H-%M)"
+	mkdir -p "$klasor"
+	baslik "$(y "\"$kim\" dosyaları kopyalanıyor ($(gb "$toplam"))…" "Copying \"$kim\" files ($(gb "$toplam"))…")"
+	not "$(y "Kopyalama bitene kadar belleği çıkarmayın." "Don't unplug the drive until copying finishes.")"
+	echo
+	case "$mt" in ext4|btrfs) cp -a "/run/kurtarma-ev/$kim" "$klasor/" 2> "$K/kopya-hata" & ;;
+	*) cp -r "/run/kurtarma-ev/$kim" "$klasor/" 2> "$K/kopya-hata" & ;; esac
+	kopyala_izle $! /run/kurtarma-hedef "$toplam"
+	wait
+	sync
+	hata=$(grep -c . "$K/kopya-hata" 2>/dev/null)
+	umount /run/kurtarma-hedef; umount /run/kurtarma-ev
+	echo
+	if [ "${hata:-0}" -eq 0 ]; then iyi "$(y "Tamamlandı. Belleği artık çıkarabilirsiniz." "Done. You can unplug the drive now.")"
+	else uyari "$(y "Tamamlandı; $hata dosya kopyalanamadı (çoğu zaman bozuk ya da erişilemeyen dosyalardır)." "Done; $hata files couldn't be copied.")"; fi
+	not "$(y "Klasör: AngoraOS Kurtarılan Dosyalar" "Folder: AngoraOS Kurtarılan Dosyalar")"
+	bekle
+}
+
+# ── Donanım testi ─────────────────────────────────────────────────
+bellek_testi_var() {
+	[ -n "$BOOT_UUID" ] || return 1
+	mkdir -p /run/kurtarma-boot
+	mount -o ro "$(blkid -U "$BOOT_UUID")" /run/kurtarma-boot 2>/dev/null || return 1
+	ls /run/kurtarma-boot/memtest86+* >/dev/null 2>&1; r=$?
+	umount /run/kurtarma-boot
+	return $r
+}
+disk_testi_var() {
+	command -v smartctl >/dev/null || return 1
+	diskler | while IFS='|' read -r n b m; do smartctl -c "/dev/$n" 2>/dev/null | grep -qiE "Short self-test|Self-test" && { echo "$n"; break; }; done | grep -q .
+}
+donanim_var() { bellek_testi_var || disk_testi_var; }
+disk_testi() {
+	: > "$RAPOR"; rapor "AngoraOS Donanım testi (disk) — $(date '+%d.%m.%Y %H:%M')"
+	diskler > "$K/diskler"
+	while IFS='|' read -r n bayt model; do
+		smartctl -c "/dev/$n" 2>/dev/null </dev/null | grep -qiE "Short self-test|Self-test" || continue
+		echo; printf '  %s%s%s  %s\n' "$KALIN" "$model" "$SON" "$(gb "$bayt")"
+		smartctl -t short "/dev/$n" </dev/null >/dev/null 2>&1
+		i=0
+		while [ $i -lt 90 ]; do   # kısa test çoğu diskte 1-2 dakika sürer
+			kalan=$(smartctl -c "/dev/$n" 2>/dev/null </dev/null | sed -n 's/.*(\([0-9]*\)% of test remaining).*/\1/p' | head -1)
+			[ -z "$kalan" ] && smartctl -c "/dev/$n" 2>/dev/null </dev/null | grep -q "in progress" && kalan=50
+			[ -z "$kalan" ] && break
+			printf '\r'; cubuk $((100 - kalan)) 100 0
+			sleep 3; i=$((i + 1))
+		done
+		printf '\r'; cubuk 100 100 0; echo
+		if smartctl -l selftest "/dev/$n" 2>/dev/null </dev/null | sed -n '/^# *1 /p' | grep -qi "without error"; then
+			iyi "  $(y "Disk testi: sorun yok" "Disk test: no problems")"; rapor "$model: kısa test sorunsuz"
+		else
+			kotu "  $(y "Disk testi: sorun bulundu — dosyalarınızı hemen yedekleyin." "Disk test: problem found — back up your files now.")"; rapor "$model: kısa test SORUNLU"
+		fi
+	done < "$K/diskler"
+	rapor_kaydet
+	bekle
+}
+donanim_testi() {
+	while :; do
+		baslik "$(y "Donanım testi" "Hardware test")"
+		: > "$K/dt"
+		bellek_testi_var && echo bellek >> "$K/dt"
+		disk_testi_var && echo disk >> "$K/dt"
+		i=0
+		while read -r s; do
+			i=$((i + 1))
+			case $s in
+			bellek) printf '  %d) %s\n     %s\n' $i "$(y "Bellek testi" "Memory test")" "$SOLUK$(y "Bilgisayar yeniden başlar ve belleği baştan sona sınar (birkaç dakika - bir saat)." "The computer restarts and tests all memory (minutes to an hour).")$SON" ;;
+			disk) printf '  %d) %s\n     %s\n' $i "$(y "Kısa disk testi" "Short disk test")" "$SOLUK$(y "Diskin kendi sınamasını çalıştırır (1-2 dakika)." "Runs the disk's own self-test (1-2 minutes).")$SON" ;;
+			esac
+		done < "$K/dt"
+		echo; not "$(y "M) Ana menü" "M) Main menu")"
+		sor
+		case "$CEVAP" in [Mm]) return ;; ''|*[!0-9]*) continue ;; esac
+		case "$(sed -n "${CEVAP}p" "$K/dt")" in
+		bellek) if acilisi_yonlendir angora-bellek-testi; then baslik "$(y "Bellek testi için yeniden başlatılıyor…" "Restarting for the memory test…")"; sleep 2; sync; reboot -f; fi
+			kotu "$(y "Bellek testi başlatılamadı." "Couldn't start the memory test.")"; bekle ;;
+		disk) baslik "$(y "Kısa disk testi sürüyor…" "Short disk test running…")"; disk_testi ;;
+		esac
+	done
+}
+
+# ── Yeniden yükleme: görüntünün yeri, indirme, açılış yönlendirme ─
+yer_bul() {
+	gerekli=$((BOYUT / 1024 + 262144))
+	for tur in angora ext4 exfat ntfs; do
+		for dev in $(blkid -o device 2>/dev/null); do
+			fs=$(blkid -s TYPE -o value "$dev"); et=$(blkid -s LABEL -o value "$dev")
+			case "$tur" in
+			angora) [ "$fs" = btrfs ] && [ "$et" = AngoraOS ] || continue; case "$dev" in /dev/mapper/*) continue ;; esac; mt=btrfs ;;
+			ext4) [ "$fs" = ext4 ] && [ "$et" != boot ] || continue; mt=ext4 ;;
+			exfat) [ "$fs" = exfat ] || continue; mt=exfat ;;
+			ntfs) [ "$fs" = ntfs ] || continue; mt=ntfs3 ;;
+			esac
+			cikarilabilir "$dev" && continue
+			mount -t "$mt" "$dev" "$YER" 2>/dev/null || continue
+			if touch "$YER/.angora-yazma" 2>/dev/null; then
+				rm -f "$YER/.angora-yazma"
+				bos=$(df -P -k "$YER" | awk 'NR==2 {print $4}')
+				var=0
+				for f in "$YER/kurtarma/angoraos.iso" "$YER/kurtarma/angoraos.iso.part"; do
+					[ -f "$f" ] && var=$((var + $(wc -c < "$f") / 1024))
+				done
+				if [ $((bos + var)) -ge "$gerekli" ]; then
+					YER_AYGIT=$dev
+					return 0
+				fi
+			fi
+			umount "$YER" 2>/dev/null
+		done
+	done
+	return 1
+}
+
+# İndirme: curl arka planda; ekranda ilerleme, hız ve kalan süre. Yarıda kalırsa kaldığı yerden; bir sunucu
+# olmazsa sıradaki sunucu (aynı imzalı özet).
+indir_izle() {   # indir_izle PID DOSYA TOPLAM
+	t0=$(date +%s); b0=$(wc -c < "$2" 2>/dev/null || echo 0); son=$b0; hiz=0
+	while kill -0 "$1" 2>/dev/null; do
+		sleep 1
+		simdi=$(wc -c < "$2" 2>/dev/null || echo 0)
+		an=$((simdi - son)); son=$simdi
+		[ $an -lt 0 ] && an=0
+		hiz=$(( (hiz * 4 + an) / 5 ))        # yumuşatılmış hız
+		[ $hiz -eq 0 ] && hiz=$an
+		printf '\r'; cubuk "$simdi" "$3" "$hiz"
+		if [ -n "$GORSEL" ]; then
+			pl "P:$((simdi * 100 / $3))"
+			if [ $hiz -gt 0 ]; then pl "K:$(gb "$simdi") / $(gb "$3")  ·  $(y "kalan süre: " "time left: ")$(sure $(( ($3 - simdi) / hiz )))"; else pl "K:$(gb "$simdi") / $(gb "$3")"; fi
+		fi
+	done
+	wait "$1"
+}
+indir() {
+	mkdir -p "$YER/kurtarma"
+	H="$YER/kurtarma/angoraos.iso"
+	if [ -f "$H" ] && cmp -s "$YER/kurtarma/secili.txt" "$K/secili"; then
+		pl "D:$(y "Önceden indirilmiş AngoraOS denetleniyor…" "Checking the previously downloaded AngoraOS…")"
+		baslik "$(y "Önceden indirilmiş AngoraOS denetleniyor…" "Checking the previously downloaded AngoraOS…")"
+		[ "$(sha256sum "$H" | cut -d' ' -f1)" = "$OZET" ] && return 0
+	fi
+	rm -f "$H"
+	P="$H.part"
+	cmp -s "$YER/kurtarma/secili.txt" "$K/secili" || rm -f "$P"     # başka bir sürümün yarım kalmışı
+	cp "$K/secili" "$YER/kurtarma/secili.txt"
+	cp "$K/bilgi.txt" "$YER/kurtarma/bilgi.txt"; cp "$K/bilgi.txt.sig" "$YER/kurtarma/bilgi.txt.sig"
+	[ -f "$P" ] && [ "$(wc -c < "$P")" -gt "$BOYUT" ] && rm -f "$P"
+	deneme=0
+	while :; do
+		baslik "$(y "AngoraOS $SURUM indiriliyor ($(gb "$BOYUT"))" "Downloading AngoraOS $SURUM ($(gb "$BOYUT"))")"
+		[ -n "$AG_ADI" ] && not "$AG_ADI"
+		[ -n "$SUNUCU_NOTU" ] && not "$SUNUCU_NOTU"
+		var=$(wc -c < "$P" 2>/dev/null || echo 0)
+		[ "$var" -gt 0 ] && not "$(y "Kaldığı yerden sürüyor." "Resuming where it left off.")"
+		not "$(y "Bağlantı koparsa kaldığı yerden sürer; bilgisayarı kapatsanız bile." "If the connection drops it resumes — even after turning the computer off.")"
+		echo
+		if [ -f "$P" ] && [ "$(wc -c < "$P")" -eq "$BOYUT" ]; then break; fi
+		curl -fsSL --cacert "$CA" --retry 5 --retry-delay 3 --speed-limit 1024 --speed-time 60 \
+			-C - -o "$P" "$ADRES/$DOSYA" 2>"$K/curl-hata" &
+		if indir_izle $! "$P" "$BOYUT"; then echo; break; fi
+		echo
+		sync
+		# Bu sunucu olmadı: sıradaki sunucu (imzalı bilgi aynı olmalı)
+		deneme=$((deneme + 1))
+		yeni=$(sed -n "$((deneme + 1))p" "$K/sunucular")
+		if [ -n "$yeni" ]; then
+			ADRES="$yeni"; SUNUCU_NOTU="$(y "Yedek sunucu kullanılıyor" "Using a backup server"): $(echo "$yeni" | sed 's|https\?://||; s|/.*||')"
+			continue
+		fi
+		deneme=0; ADRES="$ANA"; SUNUCU_NOTU=
+		[ -n "$GORSEL" ] && return 3
+		son_menu "$(y "İndirme yarıda kaldı. İnternet bağlantısını denetleyin; yeniden denediğinizde kaldığı yerden sürer." "The download stopped. Check the connection; it resumes when you try again.")" || return 1
+	done
+	pl "P:-"; pl "D:$(y "İndirilen AngoraOS doğrulanıyor…" "Verifying the downloaded AngoraOS…")"
+	baslik "$(y "İndirilen AngoraOS doğrulanıyor…" "Verifying the downloaded AngoraOS…")"
+	not "$(y "AngoraOS imzasıyla karşılaştırılıyor; bu bir iki dakika sürebilir." "Comparing with the AngoraOS signature; this can take a minute or two.")"
+	if [ "$(sha256sum "$P" | cut -d' ' -f1)" != "$OZET" ]; then
+		rm -f "$P"
+		return 2
+	fi
+	mv -f "$P" "$H"
+	sync
+	return 0
+}
+
+acilisi_yonlendir() {   # acilisi_yonlendir [GİRDİ] — bir sonraki açılış (varsayılan: indirilen AngoraOS)
+	[ -n "$BOOT_UUID" ] || return 1
+	mkdir -p /run/kurtarma-boot
+	dev=$(blkid -U "$BOOT_UUID" 2>/dev/null) || return 1
+	mount "$dev" /run/kurtarma-boot 2>/dev/null || return 1
+	ok=1
+	if [ -f /run/kurtarma-boot/grub/grub.cfg ] && grep -q -- "--id ${1:-angora-kurtarma-iso}" /run/kurtarma-boot/grub/grub.cfg &&
+		grub-editenv /run/kurtarma-boot/grub/grubenv set "next_entry=${1:-angora-kurtarma-iso}"; then
+		ok=0
+	fi
+	umount /run/kurtarma-boot
+	sync
+	return $ok
+}
+
+# Diskte yer yoksa: USB belleğe yaz
+usb_yaz() {
+	while :; do
+		baslik "$(y "Diskte AngoraOS'u indirecek kadar boş yer yok." "There isn't enough free space on the disk.")"
+		y "  Kurtarma bir USB belleğe yazılabilir (en az $((BOYUT / 1000000000 + 1)) GB)." "  Recovery can be written to a USB drive (at least $((BOYUT / 1000000000 + 1)) GB)."
+		echo
+		: > "$K/usb"
+		for b in /sys/block/*; do
+			n=${b##*/}
+			case "$n" in loop*|ram*|zram*|sr*|dm-*|md*) continue ;; esac
+			cikarilabilir "/dev/$n" || continue
+			bayt=$(($(cat "$b/size") * 512))
+			[ "$bayt" -ge "$BOYUT" ] || continue
+			ad="$(cat "$b/device/vendor" 2>/dev/null | tr -s ' ') $(cat "$b/device/model" 2>/dev/null | tr -s ' ')"
+			echo "$n|$bayt|$ad" >> "$K/usb"
+		done
+		i=0
+		while IFS='|' read -r n bayt ad; do
+			i=$((i + 1)); printf '  %d) %s — %s\n' "$i" "$ad" "$(gb "$bayt")"
+		done < "$K/usb"
+		[ $i -eq 0 ] && uyari "$(y "Bir USB bellek takın." "Plug in a USB drive.")"
+		echo
+		not "$(y "T) Yeniden bak   M) Ana menü" "R) Look again   M) Main menu")"
+		sor
+		case "$CEVAP" in
+		[Mm]) return 1 ;;
+		''|*[!0-9]*) continue ;;
+		esac
+		satir=$(sed -n "${CEVAP}p" "$K/usb"); [ -n "$satir" ] || continue
+		n=$(echo "$satir" | cut -d'|' -f1); ad=$(echo "$satir" | cut -d'|' -f3)
+		baslik
+		uyari "$(y "\"$ad\" üzerindeki her şey silinecek." "Everything on \"$ad\" will be erased.")"
+		sor "$(y "Onaylamak için EVET yazın:" "Type YES to confirm:")"
+		case "$CEVAP" in EVET|evet|Evet|YES|yes|Yes) ;; *) continue ;; esac
+		for m in $(grep "^/dev/$n" /proc/mounts | cut -d' ' -f1); do umount "$m" 2>/dev/null; done
+		baslik "$(y "AngoraOS USB belleğe yazılıyor ($(gb "$BOYUT"))" "Writing AngoraOS to the USB drive ($(gb "$BOYUT"))")"
+		not "$(y "Bitene kadar belleği çıkarmayın." "Don't unplug the drive until it finishes.")"
+		echo
+		( curl -fsSL --cacert "$CA" --retry 5 --retry-delay 3 "$ADRES/$DOSYA" | dd of="/dev/$n" bs=4M conv=fsync 2>/dev/null ) &
+		p=$!
+		t0=$(date +%s)
+		while kill -0 $p 2>/dev/null; do
+			yaz=$(awk '{print $7 * 512}' "/sys/block/$n/stat" 2>/dev/null)
+			[ -z "$y0" ] && y0=$yaz
+			gecen=$(( $(date +%s) - t0 )); hiz=0; [ $gecen -gt 0 ] && hiz=$(( (yaz - y0) / gecen ))
+			printf '\r'; cubuk $((yaz - y0)) "$BOYUT" "$hiz"
+			sleep 2
+		done
+		y0=
+		echo
+		baslik "$(y "USB bellek doğrulanıyor…" "Verifying the USB drive…")"
+		if [ "$(head -c "$BOYUT" "/dev/$n" | sha256sum | cut -d' ' -f1)" = "$OZET" ]; then
+			baslik
+			iyi "$(y "USB bellek hazır." "The USB drive is ready.")"
+			echo
+			y "  Bilgisayarı yeniden başlatın ve bu bellekten açın (açılırken F12, F9, F8 ya da Esc" "  Restart and start from this drive (press F12, F9, F8 or Esc while starting"
+			y "  tuşuyla açılış aygıtını seçin). Sonra \"AngoraOS'u Yeniden Yükle\"yi seçin." "  to choose the boot device). Then choose \"Reinstall AngoraOS\"."
+			bekle
+			return 0
+		fi
+		son_menu "$(y "USB belleğe yazılamadı. Başka bir bellek deneyin." "Couldn't write to the USB drive. Try another one.")" || return 1
+	done
+}
+
+# İnternetsiz: diskte daha önce indirilmiş (imzası tutan) AngoraOS ya da takılı AngoraOS belleği
+yerel_kaynaklar() {   # → $K/yerel: "disk|aygıt|sürüm" ve/veya "usb|aygıt|ad"
+	: > "$K/yerel"
+	for dev in $(blkid -o device 2>/dev/null); do
+		fs=$(blkid -s TYPE -o value "$dev"); mt=$fs
+		case "$fs" in btrfs|ext4|exfat) ;; ntfs) mt=ntfs3 ;; iso9660) ;; *) continue ;; esac
+		case "$dev" in /dev/mapper/*) continue ;; esac
+		mount -o ro -t "$mt" "$dev" "$YER" 2>/dev/null || continue
+		if [ "$fs" = iso9660 ] && [ -f "$YER/live/filesystem.squashfs" ] && [ -f "$YER/live/vmlinuz" ]; then
+			b=$(ust_disk "$dev"); m=$(cat "/sys/block/$b/device/model" 2>/dev/null | tr -s ' ' | sed 's/ *$//')
+			echo "usb|$dev|${m:-$b}" >> "$K/yerel"
+		elif [ -f "$YER/kurtarma/angoraos.iso" ] && [ -f "$YER/kurtarma/bilgi.txt.sig" ] &&
+			imza_tamam "$YER/kurtarma/bilgi.txt" "$YER/kurtarma/bilgi.txt.sig"; then
+			s=$(cut -d'|' -f1 "$YER/kurtarma/secili.txt" 2>/dev/null)
+			echo "disk|$dev|${s:-?}" >> "$K/yerel"
+		fi
+		umount "$YER"
+	done
+	[ -s "$K/yerel" ]
+}
+
+surum_sec() {   # $K/surumler → SURUM, DOSYA, BOYUT, OZET ($K/secili)
+	en_son=$(sed -n 1p "$K/surumler" | cut -d'|' -f1)
+	bu=$(kurulu_surum 2>/dev/null)
+	: > "$K/secenek-surum"
+	echo "$(sed -n 1p "$K/surumler")|$(y "En son AngoraOS" "Latest AngoraOS")" >> "$K/secenek-surum"
+	if [ -n "$bu" ] && [ "$bu" != "$en_son" ] && grep -q "^$bu|" "$K/surumler"; then
+		echo "$(grep "^$bu|" "$K/surumler" | head -1)|$(y "Bu bilgisayardaki sürüm" "The version on this computer")" >> "$K/secenek-surum"
+	fi
+	onceki=$(sed -n 2p "$K/surumler")
+	if [ -n "$onceki" ] && [ "${onceki%%|*}" != "$bu" ]; then
+		echo "$onceki|$(y "Bir önceki sürüm" "The previous version")" >> "$K/secenek-surum"
+	fi
+	if [ "$(grep -c . "$K/secenek-surum")" -gt 1 ]; then
+		while :; do
+			baslik "$(y "Hangi AngoraOS yüklensin?" "Which AngoraOS?")"
+			[ -n "$bu" ] && not "$(y "Bu bilgisayarda şu an AngoraOS $bu kurulu." "This computer has AngoraOS $bu.")" && echo
+			i=0
+			while IFS='|' read -r s m d b o ad; do
+				i=$((i + 1))
+				ek=""; [ $i -eq 1 ] && ek="  $YESIL$(y "(önerilen)" "(recommended)")$SON"
+				printf '  %d) %s — AngoraOS %s  %s%s%s%s\n' $i "$ad" "$s" "$SOLUK" "$(gb "$b")" "$SON" "$ek"
+			done < "$K/secenek-surum"
+			echo; not "$(y "M) Ana menü" "M) Main menu")"
+			sor
+			case "$CEVAP" in [Mm]) return 1 ;; ''|*[!0-9]*) continue ;; esac
+			secili=$(sed -n "${CEVAP}p" "$K/secenek-surum"); [ -n "$secili" ] && break
+		done
+	else
+		secili=$(sed -n 1p "$K/secenek-surum")
+	fi
+	SURUM=$(echo "$secili" | cut -d'|' -f1); DOSYA=$(echo "$secili" | cut -d'|' -f3)
+	BOYUT=$(echo "$secili" | cut -d'|' -f4); OZET=$(echo "$secili" | cut -d'|' -f5)
+	echo "$secili" | cut -d'|' -f1-5 > "$K/secili"
+	return 0
+}
+
+yeniden_yukle() {
+	# 1) İnternetsiz kaynak varsa önce o önerilir
+	baslik "$(y "AngoraOS aranıyor…" "Looking for AngoraOS…")"
+	if yerel_kaynaklar; then
+		while :; do
+			baslik "$(y "AngoraOS'u yeniden yükle — dosyalarınız korunur" "Reinstall AngoraOS — your files are kept")"
+			i=0
+			while IFS='|' read -r tur dev ad; do
+				i=$((i + 1))
+				case $tur in
+				disk) printf '  %d) %s  %s%s%s\n' $i "$(y "Diskteki AngoraOS $ad ile (indirme gerekmez)" "Use AngoraOS $ad on the disk (no download)")" "$YESIL" "$( [ $i -eq 1 ] && y "(önerilen)" "(recommended)")" "$SON" ;;
+				usb) printf '  %d) %s  %s%s%s\n' $i "$(y "Takılı AngoraOS belleğinden ($ad)" "From the plugged-in AngoraOS drive ($ad)")" "$YESIL" "$( [ $i -eq 1 ] && y "(önerilen)" "(recommended)")" "$SON" ;;
+				esac
+			done < "$K/yerel"
+			i=$((i + 1)); printf '  %d) %s\n' $i "$(y "İnternetten indir" "Download from the internet")"
+			echo; not "$(y "M) Ana menü" "M) Main menu")"
+			sor
+			case "$CEVAP" in [Mm]) return ;; ''|*[!0-9]*) continue ;; esac
+			[ "$CEVAP" -eq $i ] && break
+			satir=$(sed -n "${CEVAP}p" "$K/yerel"); [ -n "$satir" ] || continue
+			case "${satir%%|*}" in
+			disk) gir=angora-kurtarma-iso ;;
+			usb) gir=angora-kurtarma-usb ;;
+			esac
+			if acilisi_yonlendir "$gir"; then
+				baslik "$(y "AngoraOS Kurtarma açılıyor; bilgisayar yeniden başlatılıyor…" "Opening AngoraOS Recovery; restarting…")"
+				sleep 2; sync; reboot -f
+			fi
+			kotu "$(y "Açılış ayarlanamadı. Yeniden başlatıp açılış menüsünden \"AngoraOS Kurtarma\"yı seçin." "Couldn't set startup. Restart and choose \"AngoraOS Recovery\" in the startup menu.")"
+			bekle; return
+		done
+	fi
+	# 2) İnternetten
+	while :; do
+		ag_bagla; r=$?
+		[ $r -eq 2 ] && return
+		if [ $r -ne 0 ]; then
+			son_menu "$(y "İnternete bağlanılamadı. Ağ kablosu takın ya da Wi-Fi'yi deneyin." "Couldn't connect to the internet. Plug in a cable or try Wi-Fi.")" || return
+			continue
+		fi
+		saat_duzelt
+		baslik "$(y "AngoraOS sürüm bilgisi alınıyor…" "Getting AngoraOS version information…")"
+		[ -n "$AG_ADI" ] && not "$AG_ADI"
+		IMZA_BOZUK=
+		bilgi_al; r=$?
+		if [ $r -eq 2 ]; then
+			son_menu "$(y "Sunucudan gelen bilgi AngoraOS imzası taşımıyor; güvenliğiniz için kullanılmadı." "The server's information isn't signed by AngoraOS; it wasn't used, for your safety.")" || return
+			continue
+		elif [ $r -ne 0 ]; then
+			son_menu "$(y "AngoraOS sunucularına ulaşılamadı. Biraz sonra yeniden deneyin." "Couldn't reach the AngoraOS servers. Try again a little later.")" || return
+			continue
+		fi
+		break
+	done
+	baslik "$(y "AngoraOS sürüm bilgisi alındı." "Got the AngoraOS version information.")"
+	iyi "$(y "İmza doğrulandı: bilgiler AngoraOS'tan geliyor." "Signature verified: the information comes from AngoraOS.")"
+	[ -n "$SUNUCU_NOTU" ] && not "$SUNUCU_NOTU"
+	sleep 2
+	surum_sec || return
+	while :; do
+		baslik "$(y "İndirme yeri aranıyor…" "Looking for space…")"
+		if yer_bul; then
+			indir; r=$?
+			umount "$YER" 2>/dev/null
+			if [ $r -eq 0 ]; then
+				if acilisi_yonlendir; then
+					baslik
+					iyi "$(y "AngoraOS $SURUM indirildi ve doğrulandı." "AngoraOS $SURUM was downloaded and verified.")"
+					y "  Bilgisayar yeniden başlatılıyor; açılan ekranda \"AngoraOS'u Yeniden Yükle\"yi seçin." "  Restarting; then choose \"Reinstall AngoraOS\"."
+					sleep 4; sync; reboot -f
+				fi
+				son_menu "$(y "İndirme tamam ama açılış ayarlanamadı. Yeniden başlatıp açılış menüsünde \"AngoraOS Kurtarma\"yı seçin." "Download complete, but startup couldn't be set. Restart and choose \"AngoraOS Recovery\".")" || return
+				continue
+			elif [ $r -eq 2 ]; then
+				son_menu "$(y "İndirilen dosya doğrulanamadı ve silindi. Yeniden deneyin." "The downloaded file couldn't be verified and was deleted. Try again.")" || return
+				continue
+			fi
+			return
+		fi
+		usb_yaz; return
+	done
+}
+
+# ── Ana menü ──────────────────────────────────────────────────────
+ana_menu() {
+	while :; do
+		baslik "$(y "Taranıyor…" "Scanning…")"
+		angora_bul >/dev/null 2>&1; ANGORA=$?
+		ANLIK=
+		if [ $ANGORA -eq 0 ] && [ -n "$KOK_AYGIT" ] && kok_bagla ro; then anliklar && ANLIK=1; kok_coz; fi
+		[ $ANGORA -eq 0 ] && [ -z "$KOK_AYGIT" ] && ANLIK=sifreli     # şifreli: içine bakmak için parola gerekir
+		DONANIM=; donanim_var && DONANIM=1
+		: > "$K/menu"
+		[ -n "$ANLIK" ] && echo "an" >> "$K/menu"
+		echo "yukle" >> "$K/menu"
+		echo "ilkyardim" >> "$K/menu"
+		[ $ANGORA -eq 0 ] && echo "parola" >> "$K/menu"
+		[ $ANGORA -eq 0 ] && echo "dosya" >> "$K/menu"
+		[ -n "$DONANIM" ] && echo "donanim" >> "$K/menu"
+		echo "kabuk" >> "$K/menu"
+		baslik "$(y "Ne yapmak istiyorsunuz?" "What would you like to do?")"
+		i=0
+		while read -r s; do
+			i=$((i + 1))
+			case $s in
+			an) b=$(y "Önceki bir ana dön" "Go back to an earlier point"); a=$(y "En hızlı yol: indirme gerekmez, dosyalarınız etkilenmez." "Fastest: no download, your files aren't affected.") ;;
+			yukle) b=$(y "AngoraOS'u yeniden yükle" "Reinstall AngoraOS"); a=$(y "Sistemi yeniler; dosyalarınız, hesaplarınız ve uygulamalarınız korunur." "Renews the system; files, accounts and apps are kept.") ;;
+			ilkyardim) b=$(y "Disk İlk Yardım" "Disk First Aid"); a=$(y "Diskleri ve disk sağlığını denetler, hataları onarır." "Checks disks and disk health, repairs errors.") ;;
+			parola) b=$(y "Parolayı sıfırla" "Reset password"); a=$(y "Unuttuğunuz hesap parolasının yerine yenisini belirleyin." "Set a new password for an account.") ;;
+			dosya) b=$(y "Dosyaları kurtar" "Rescue files"); a=$(y "Ev klasörünüzü USB belleğe ya da harici diske kopyalar." "Copies your home folder to a USB drive or external disk.") ;;
+			donanim) b=$(y "Donanım testi" "Hardware test"); a=$(y "Belleği ve diski sınar, sonucu rapor olarak kaydeder." "Tests memory and disk, saves a report.") ;;
+			kabuk) b=$(y "Komut satırı" "Command line"); a=$(y "İleri düzey onarım için." "For advanced repairs.") ;;
+			esac
+			if [ $i -eq 1 ] && [ "$s" = an ]; then
+				printf '  %d) %s%s%s  %s%s%s\n     %s%s%s\n' $i "$KALIN" "$b" "$SON" "$YESIL" "$(y "(önerilen)" "(recommended)")" "$SON" "$SOLUK" "$a" "$SON"
+			else
+				printf '  %d) %s%s%s\n     %s%s%s\n' $i "$KALIN" "$b" "$SON" "$SOLUK" "$a" "$SON"
+			fi
+		done < "$K/menu"
+		echo
+		not "$(y "Y) Yeniden başlat   K) Kapat" "R) Restart   S) Shut down")"
+		sor
+		case "$CEVAP" in
+		[Yy]|[Rr]) sync; reboot -f ;;
+		[Kk]|[Ss]) sync; poweroff -f ;;
+		''|*[!0-9]*) continue ;;
+		esac
+		case "$(sed -n "${CEVAP}p" "$K/menu")" in
+		an) onceki_an ;;
+		yukle) yeniden_yukle ;;
+		ilkyardim) ilk_yardim ;;
+		parola) parola_sifirla ;;
+		dosya) dosya_kurtar ;;
+		donanim) donanim_testi ;;
+		kabuk) baslik; not "$(y "Çıkmak için: exit" "To leave: exit")"; setsid cttyhack sh 2>/dev/null || sh ;;
+		esac
+	done
+}
+# ── İnternet Kurtarma (macOS gibi, görsel ekranda) ────────────────
+# Dönen küre → ağ (kablo kendiliğinden; yoksa Wi-Fi seçimi ortada) → imzalı sürüm bilgisi → en son AngoraOS
+# Kurtarma'yı indir (ilerleme, kalan süre; kaldığı yerden sürer) → SHA-256 doğrula → onunla yeniden başlat.
+# Açılan AngoraOS Kurtarma'da dil, yönetici girişi ve Kurtarma Araçları penceresi gelir.
+# İlk saniyelerde "M" ya da bir hata: yazı ekranındaki gelişmiş menü (önceki bir ana dön, İlk Yardım…).
+HATA=
+internet_kurtarma() {
+	[ -n "$GORSEL" ] || return 1
+	pl "P:-"
+	pl "B:$(y "İnternet Kurtarma başlatılıyor" "Starting Internet Recovery")"
+	pl "D:$(y "İnternete bağlanılıyor…" "Connecting to the internet…")"
+	pl "I:$(y "Gelişmiş seçenekler için M tuşuna basın" "Press M for advanced options")"
+	rm -f "$K/gelismis"
+	( plymouth watch-keystroke --keys="mM" >/dev/null 2>&1 && : > "$K/gelismis" ) &
+	kablolu_bagla; r=$?
+	sleep 2
+	plymouth ignore-keystroke --keys="mM" 2>/dev/null
+	pl "I:"
+	[ -f "$K/gelismis" ] && return 1
+	if [ $r -ne 0 ]; then
+		gorsel_wifi; r=$?
+		[ $r -eq 2 ] && return 1
+		if [ $r -ne 0 ]; then HATA=$(y "İnternete bağlanılamadı: ağ kablosu takın ya da Wi-Fi kartı olan bir bilgisayar kullanın." "Couldn't connect: plug in a network cable."); return 1; fi
+	fi
+	AG_VAR=1
+	pl "B:$(y "İnternet Kurtarma başlatılıyor" "Starting Internet Recovery")"
+	pl "D:$(y "AngoraOS bilgileri alınıyor…" "Getting AngoraOS information…")"
+	saat_duzelt
+	IMZA_BOZUK=
+	bilgi_al; r=$?
+	if [ $r -eq 2 ]; then HATA=$(y "Sunucudan gelen bilgi AngoraOS imzası taşımıyor; güvenliğiniz için kullanılmadı." "The server's information isn't signed by AngoraOS; it wasn't used."); return 1; fi
+	if [ $r -ne 0 ]; then HATA=$(y "AngoraOS sunucularına ulaşılamadı. Biraz sonra yeniden deneyin." "Couldn't reach the AngoraOS servers."); return 1; fi
+	secili=$(sed -n 1p "$K/surumler")
+	SURUM=$(echo "$secili" | cut -d'|' -f1); DOSYA=$(echo "$secili" | cut -d'|' -f3)
+	BOYUT=$(echo "$secili" | cut -d'|' -f4); OZET=$(echo "$secili" | cut -d'|' -f5)
+	echo "$secili" > "$K/secili"
+	pl "D:$(y "İndirme yeri hazırlanıyor…" "Preparing space…")"
+	if ! yer_bul; then HATA=$(y "Diskte AngoraOS Kurtarma için yer yok. Gelişmiş menüden USB belleğe yazabilirsiniz." "No space on the disk. You can write to a USB drive from the menu."); return 1; fi
+	pl "D:$(y "AngoraOS Kurtarma indiriliyor" "Downloading AngoraOS Recovery") ($(gb "$BOYUT"))${SUNUCU_NOTU:+ · $SUNUCU_NOTU}"
+	pl "P:0"
+	indir; r=$?
+	umount "$YER" 2>/dev/null
+	case $r in
+	0) ;;
+	2) HATA=$(y "İndirilen dosya doğrulanamadı ve silindi. Yeniden deneyin." "The download couldn't be verified and was deleted."); return 1 ;;
+	*) HATA=$(y "İndirme yarıda kaldı. Yeniden denediğinizde kaldığı yerden sürer." "The download stopped; it resumes when you try again."); return 1 ;;
+	esac
+	if ! acilisi_yonlendir; then HATA=$(y "İndirme tamam ama açılış ayarlanamadı. Yeniden başlatıp açılış menüsünde \"AngoraOS Kurtarma\"yı seçin." "Download complete, but startup couldn't be set."); return 1; fi
+	pl "P:-"; pl "K:"
+	pl "D:$(y "AngoraOS Kurtarma açılıyor…" "Opening AngoraOS Recovery…")"
+	sleep 3; sync; reboot -f
+}
+
+# ── Akış ──────────────────────────────────────────────────────────
+if [ -n "$GORSEL" ]; then
+	internet_kurtarma
+	gorsel_bitir
+	if [ -n "$HATA" ] && son_menu "$HATA"; then yeniden_yukle; fi
+fi
+ana_menu

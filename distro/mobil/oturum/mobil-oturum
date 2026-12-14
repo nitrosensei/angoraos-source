@@ -1,0 +1,38 @@
+#!/bin/sh
+# AngoraOS Mobile: bileşik pencere yöneticisi (phoc) Android'in ekran sürücüsüyle (hwcomposer, libhybris) açılır,
+# içinde Angora Kabuk çalışır (mobil-ici). Ayarlar: /etc/angora/phoc.ini (çıkış ölçeği, döndürme).
+# Ortam değişkenleri Droidian'ın phosh-config-hwcomposer paketindekiyle aynıdır.
+export WLR_BACKENDS=hwcomposer,libinput
+export EGL_PLATFORM=hwcomposer
+export WLR_HWC_SKIP_VERSION_CHECK=1
+mkdir -p "$HOME/.cache"
+# Açılış perdesi (Plymouth'un son karesiyle aynı logo resmi, bkz. acilis-perde ve mobil-ici): yoksa ya da ekran
+# ayarı/logo değiştiyse phoc açılırken (4-5 sn sürüyor) arka planda üretilir; sonraki açılışlar hazır bulur.
+perde="$HOME/.cache/angora-acilis-perde.png"
+if ! [ "$perde" -nt /etc/angora/phoc.ini ] || ! [ "$perde" -nt /usr/share/plymouth/themes/angora-mobil/logo.png ]; then
+  /usr/lib/angora/acilis-perde "$perde" >/dev/null 2>&1 &
+fi
+AYAR=/etc/angora/phoc.ini
+# Ölçek "auto" (aygıt profili EKRAN_OLCEK=auto, ör. genel Halium profili): panelin kısa kenarı hedef mantıksal boya
+# bölünür (tablet 600, telefon 400 nokta; AYGIT_TUR), 0,25'e yuvarlanır, en az 1. Panel boyu okunamazsa 2.
+# Sonuç oturumun geçici dizinine yazılır; /etc'deki ayar değişmez. Sabit ölçekli aygıtta (X606F: 2) bu adım atlanır.
+if grep -q '^EKRAN_OLCEK=auto' /etc/angora/aygit 2>/dev/null; then
+  kisa=""
+  for m in /sys/class/graphics/fb0/modes /sys/class/drm/card*-*/modes; do
+    [ -r "$m" ] || continue
+    boy=$(head -1 "$m" | sed 's/^[A-Za-z]*://; s/[^0-9x].*$//')
+    g=${boy%x*}; y=${boy#*x}
+    case "$g$y" in ''|*[!0-9]*) continue ;; esac
+    [ "$g" -lt "$y" ] && kisa=$g || kisa=$y
+    break
+  done
+  hedef=600; grep -q '^AYGIT_TUR=telefon' /etc/angora/aygit && hedef=400
+  if [ -n "$kisa" ]; then
+    olcek=$(awk -v k="$kisa" -v h="$hedef" 'BEGIN { o = int(k / h * 4 + 0.5) / 4; if (o < 1) o = 1; printf "%g", o }')
+  else
+    olcek=2
+  fi
+  CALISMA="${XDG_RUNTIME_DIR:-/tmp}"
+  sed "s/^scale *=.*/scale = $olcek/" /etc/angora/phoc.ini > "$CALISMA/angora-phoc.ini" && AYAR="$CALISMA/angora-phoc.ini"
+fi
+exec phoc -C "$AYAR" -E /usr/lib/angora/mobil-ici >"$HOME/.cache/angora-phoc.log" 2>&1

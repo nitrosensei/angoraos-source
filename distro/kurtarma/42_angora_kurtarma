@@ -1,0 +1,96 @@
+#!/bin/sh
+# AngoraOS açılış menüsü: kurtarma girdileri ve "açılmadıysa menüyü göster".
+#  · "AngoraOS Kurtarma (İnternet)": /boot/kurtarma'daki küçük ortam ağa bağlanır, AngoraOS'u indirip doğrular.
+#  · "AngoraOS Kurtarma": indirilen görüntü (/kurtarma/angoraos.iso) diskte varsa ondan açılır.
+#  · Bir önceki açılış masaüstüne ulaşamadıysa menü gizli olsa da gösterilir (angora-acilis-tamam.service siler).
+set -e
+prefix="/usr"
+exec_prefix="/usr"
+datarootdir="/usr/share"
+. "${pkgdatadir:-/usr/share/grub}/grub-mkconfig_lib"
+
+DIL=$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")
+DUZEN=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBLAYOUT:-tr}")
+CESIT=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBVARIANT:-}")
+case "$DIL" in
+tr*) A_AG="AngoraOS Kurtarma (İnternet)"; A_ISO="AngoraOS Kurtarma" ;;
+*) A_AG="AngoraOS Recovery (Internet)"; A_ISO="AngoraOS Recovery" ;;
+esac
+KLAVYE="keyboard-layouts=$DUZEN"
+[ -n "$CESIT" ] && KLAVYE="$KLAVYE keyboard-variants=$CESIT"
+
+cat <<'EOF'
+# Bir önceki açılış tamamlanmadıysa menüyü göster
+if [ "${angora_acilis}" = "1" ]; then
+  set timeout_style=menu
+  if [ "${timeout}" -lt 10 ]; then set timeout=10; fi
+fi
+if [ "${have_grubenv}" = "true" ]; then
+  set angora_acilis=1
+  save_env angora_acilis
+fi
+EOF
+
+if [ -f /boot/kurtarma/vmlinuz ] && [ -f /boot/kurtarma/initrd.img ]; then
+	AYGIT=$(${grub_probe} --target=device /boot/kurtarma/vmlinuz)
+	UUID=$(${grub_probe} --target=fs_uuid /boot/kurtarma/vmlinuz)
+	YOL=$(make_system_path_relative_to_its_root /boot/kurtarma)
+	echo "Found $A_AG" >&2
+	echo "menuentry '$(echo "$A_AG" | grub_quote)' --class recovery --class os --id angora-kurtarma {"
+	echo "  load_video"
+	echo "  set gfxpayload=keep"
+	echo "  insmod gzio"
+	prepare_grub_to_access_device "$AYGIT" | sed 's/^/  /'
+	echo "  linux $YOL/vmlinuz angora.kurtarma=ag angora.boot=$UUID quiet splash loglevel=3 vt.global_cursor_default=0"
+	echo "  initrd $YOL/initrd.img"
+	echo "}"
+fi
+
+cat <<EOF
+insmod part_gpt
+insmod part_msdos
+insmod btrfs
+insmod ext2
+insmod ntfs
+insmod exfat
+insmod iso9660
+insmod loopback
+if search --no-floppy --file --set=angora_kiso /kurtarma/angoraos.iso; then
+  menuentry '$(echo "$A_ISO" | grub_quote)' --class recovery --class os --id angora-kurtarma-iso {
+    load_video
+    set gfxpayload=keep
+    loopback angora_loop (\$angora_kiso)/kurtarma/angoraos.iso
+    linux (angora_loop)/live/vmlinuz boot=live components findiso=/kurtarma/angoraos.iso angora.kurtarma=1 quiet splash loglevel=3 vt.global_cursor_default=0 locales=$DIL $KLAVYE
+    initrd (angora_loop)/live/initrd.img
+  }
+fi
+EOF
+
+# Takılı AngoraOS belleği (kurtarma ekranındaki "Takılı AngoraOS belleğinden" seçeneği buraya yönlendirir)
+cat <<EOF
+if search --no-floppy --label --set=angora_usb ANGORAOS; then
+  menuentry '$(echo "$A_ISO" | grub_quote) (USB)' --class recovery --class os --id angora-kurtarma-usb {
+    load_video
+    set gfxpayload=keep
+    linux (\$angora_usb)/live/vmlinuz boot=live components angora.kurtarma=1 quiet splash loglevel=3 vt.global_cursor_default=0 locales=$DIL $KLAVYE
+    initrd (\$angora_usb)/live/initrd.img
+  }
+fi
+EOF
+
+# Bellek testi (memtest86+): kurtarma ekranındaki "Donanım testi" buraya yönlendirir. Paketin kendi İngilizce
+# girdileri /etc/default/grub.d/angora-bellek-testi.cfg ile kapalıdır.
+case "$DIL" in tr*) A_BT="Bellek testi" ;; *) A_BT="Memory test" ;; esac
+for f in memtest86+x64.efi memtest86+x64.bin; do
+	[ -f "/boot/$f" ] || continue
+	AYGIT=$(${grub_probe} --target=device "/boot/$f")
+	YOL=$(make_system_path_relative_to_its_root "/boot/$f")
+	case "$f" in *.efi) KOS='[ "$grub_platform" = efi ]' ;; *) KOS='[ "$grub_platform" = pc ]' ;; esac
+	echo "Found $A_BT: /boot/$f" >&2
+	echo "if $KOS; then"
+	echo "  menuentry '$(echo "$A_BT" | grub_quote)' --class memtest --id angora-bellek-testi {"
+	prepare_grub_to_access_device "$AYGIT" | sed 's/^/    /'
+	echo "    linux $YOL"
+	echo "  }"
+	echo "fi"
+done

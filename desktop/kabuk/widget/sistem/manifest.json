@@ -1,0 +1,11 @@
+{
+  "id": "sistem",
+  "ad": "Sistem İzleyici",
+  "aciklama": "İşlemci, bellek, ekran kartı kullanımı ve işlemci sıcaklığı; son bir dakikanın grafiği.",
+  "kategori": "Sistem",
+  "simge": "F0EE0",
+  "renk": "#0A84FF",
+  "sira": 310,
+  "boyutlar": ["k", "o", "b"],
+  "ayarlar": []
+}

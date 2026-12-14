@@ -1,0 +1,37 @@
+#!/bin/bash
+# Analiz ve İyileştirmeler: Dock / Launchpad / Spotlight'tan açılan uygulamanın açılış hatalarını yakalar.
+# Yalnız kullanıcı "Paylaş" dediyse kabuk uygulamayı bunun üzerinden başlatır (servis.py → Sistem.baslat);
+# izin yoksa hiç çağrılmaz.
+# Kullanım: angora-tani-calistir <.desktop dosyası> <komut> [argümanlar…]
+# Uygulama olduğu gibi çalışır; yalnız hata çıktısında bilinen açılış sorunları (eksik kitaplık, sistem kitaplığı
+# sürümü uymuyor, işlemci desteklemiyor, Flatpak/Wine açılış hatası) aranır ve EN ÇOK 5 satır sistem günlüğüne
+# 'angora-uyum' adıyla yazılır. Başka hiçbir çıktı saklanmaz. angora-tani hizmeti okur, temizler, gönderir.
+yol="$1"; shift
+[ $# -gt 0 ] || exit 2
+ad=""; fp=""; ikili=""
+if [ -r "$yol" ]; then
+  giris=$(sed -n '/^\[Desktop Entry\]/,/^\[[^D]/p' "$yol")
+  ad=$(printf '%s\n' "$giris" | sed -n 's/^Name=//p' | head -n1)
+  fp=$(printf '%s\n' "$giris" | sed -n 's/^X-Flatpak=//p' | head -n1)
+  # Exec'in asıl ikilisi: "env A=B" ve tırnaklar atlanır
+  for t in $(printf '%s\n' "$giris" | sed -n 's/^Exec=//p' | head -n1 | tr -d "\"'"); do
+    case "$t" in env|*=*) continue ;; esac
+    ikili="$t"; break
+  done
+fi
+[ -n "$ad" ] || ad=$(basename "${yol%.desktop}")
+temiz() { printf '%s' "$1" | tr '|\t\n' '   ' | cut -c1-120; }
+on="uygulama=$(temiz "$ad")|flatpak=$(temiz "$fp")|calistirilan=$(temiz "$ikili")"
+
+exec "$@" 2> >(exec awk -v on="$on" '
+  BEGIN { n = 0; hedef = "systemd-cat -t angora-uyum -p warning 2>/dev/null || cat >/dev/null" }
+  n < 5 && (index($0, "error while loading shared libraries") || index($0, "cannot open shared object file") ||
+            index($0, "not found (required by") || index($0, "CPU ISA level") || index($0, "Illegal instruction") ||
+            index($0, "bwrap: ") || index($0, "wine: ") || index($0, "err:module:") ||
+            index($0, "Failed to execute child process") || index($0, "error: app/") || index($0, "error: runtime/") ||
+            index($0, "is not installed") || index($0, "matching runtime")) {
+    print on "\t" substr($0, 1, 400) | hedef
+    n++
+    if (n == 5) close(hedef)
+  }
+  END { if (n > 0 && n < 5) close(hedef) }' >/dev/null 2>&1)

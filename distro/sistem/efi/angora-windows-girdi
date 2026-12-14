@@ -1,0 +1,16 @@
+#!/bin/sh
+# Açılış menüsündeki "Windows" girdisi için ek satırlar (30_os-prober çağırır; grub-mkconfig sırasında).
+#   angora-windows-girdi AYGIT EFI_YOLU
+# Windows, AngoraOS'la aynı EFI bölümündeyse önce angora-windows.efi denenir: Windows'u bilgisayarın kendi
+# açılışından başlatır (BitLocker kurtarma anahtarı sormaz, Windows Hello etkilenmez). O olmazsa menü girdisi
+# eskisi gibi bootmgfw.efi'yi zincirleme açar. Çıktı yoksa hiçbir şey değişmez.
+AYGIT="$1"; YOL="$2"
+case "$YOL" in
+  */[Mm][Ii][Cc][Rr][Oo][Ss][Oo][Ff][Tt]/[Bb][Oo][Oo][Tt]/[Bb][Oo][Oo][Tt][Mm][Gg][Ff][Ww].[Ee][Ff][Ii]) ;;
+  *) exit 0 ;;
+esac
+EFI=/usr/lib/angora/efi/angora-windows.efi
+[ -f "$EFI" ] && [ -d /boot/efi/EFI ] || exit 0
+[ "$(grub-probe --target=device /boot/efi 2>/dev/null)" = "$AYGIT" ] || exit 0
+mkdir -p /boot/efi/EFI/AngoraOS 2>/dev/null && cp "$EFI" /boot/efi/EFI/AngoraOS/angora-windows.efi 2>/dev/null || exit 0
+printf '\tchainloader /EFI/AngoraOS/angora-windows.efi\n\tboot\n'

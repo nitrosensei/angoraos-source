@@ -1,0 +1,171 @@
+#!/usr/bin/python3
+"""Takvim uyarılarını ve anımsatıcıları bildirir: uygulamalar kapalıyken de (systemd kullanıcı zamanlayıcısı
+angora-hatirlat.timer her dakika çalıştırır), açıkken de (Takvim ve Hatırlatıcılar vakti gelen bir şey görünce çağırır).
+
+  • Yerel depodaki (CalDAV kopyası dahil) etkinlik uyarılarını (VEVENT VALARM) ve anımsatıcıların saatli bitiş
+    tarihini / uyarılarını (VTODO DUE, VALARM) son çalışmadan bu yana vakti gelenler için bildirir.
+  • Gösterilenler ~/.local/state/angora/hatirlat.json'a yazılır (uygulamalarla ortak): hiçbir uyarı iki kez gelmez.
+  • Bildirim düğmeleri: anımsatıcıda "Tamamlandı" ve "Ertele (10 dk)", etkinlikte "Ertele (10 dk)"; bildirime
+    tıklamak ilgili uygulamayı açar. Düğme için en çok 60 sn beklenir, bildirim kapanınca hemen çıkılır.
+  • Bildirim sesini Angora kabuğu çalar; başka bir bildirim sunucusu ses çalmıyorsa ses buradan çalınır.
+Kullanım: angora-hatirlat            (seçenek yok)"""
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+BEKLE = 60          # düğme için en uzun bekleme (sn)
+ERTELE = 10 * 60    # "Ertele" süresi (sn)
+UYGULAMA = {"takvim": ("Takvim", "angora-takvim", "takvim"),
+            "hatirlatici": ("Hatırlatıcılar", "angora-hatirlatici", "hatirlatici")}
+
+
+def vakti_gelenler(depo, takvim_arka, hatirlatici_arka):
+    """Ortak kayıttan bu çalıştırmanın gösterme hakkını aldığı öğeler."""
+    simdi = time.time()
+    son = depo.hatirlat_kayit(lambda k: k.get("son"))
+    once = float(son) if son else simdi - 60
+    if simdi - once > 3600:         # bilgisayar kapalı/uykudaydı: eski uyarıları yağdırma
+        once = simdi - 60
+    adaylar = []
+    for kaynak in (takvim_arka.uyarilar, hatirlatici_arka.uyarilar):
+        try:
+            adaylar += kaynak(once, simdi)
+        except Exception as e:  # noqa: BLE001 — bozuk bir dosya öbürlerini engellemesin
+            print("angora-hatirlat:", e, file=sys.stderr)
+
+    def ustlen(kayit):
+        kayit["son"] = max(float(kayit.get("son") or 0), simdi)
+        sonuc = []
+        for a in adaylar:
+            if a["anahtar"] not in kayit["gosterilen"]:
+                kayit["gosterilen"][a["anahtar"]] = simdi
+                sonuc.append(a)
+        for anahtar, e in list(kayit["ertelenen"].items()):
+            if float(e.get("an", 0)) <= simdi:
+                del kayit["ertelenen"][anahtar]
+                o = dict(e, anahtar=anahtar)
+                if o.get("tur") == "takvim" and "bas" in o:     # "10 dakika sonra" → ertelemeden sonra güncel metin
+                    o["govde"] = takvim_arka.uyari_govde(o["bas"], o["bit"], o["tumGun"], o.get("konum", ""), simdi)
+                sonuc.append(o)
+        return sonuc
+    return depo.hatirlat_kayit(ustlen)
+
+
+def uygulama_ac(tur):
+    ad = UYGULAMA[tur]
+    komut = [ad[1]] if shutil.which(ad[1]) else [sys.executable, "-m", "angora.calistir", ad[2]]
+    try:
+        subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        print("angora-hatirlat: uygulama açılamadı:", e, file=sys.stderr)
+
+
+def main():
+    from angora import caldav_depo as depo
+    from angora import takvim_arka, hatirlatici_arka
+
+    # Hatırlatıcılar simgesindeki rozet (bugün + geciken): uygulama kapalıyken de her dakika tazelenir
+    try:
+        from angora import rozet
+        rozet.yayinla("angora-hatirlatici", rozet.hatirlatici_sayisi(), kalici=True)
+    except Exception as e:  # noqa: BLE001
+        print("angora-hatirlat: rozet yayınlanamadı:", e, file=sys.stderr)
+
+    ogeler = vakti_gelenler(depo, takvim_arka, hatirlatici_arka)
+    if not ogeler:
+        return 0
+
+    import dbus
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+    DBusGMainLoop(set_as_default=True)
+    try:
+        bag = dbus.SessionBus()
+        n = dbus.Interface(bag.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"),
+                           "org.freedesktop.Notifications")
+        yetenek = [str(x) for x in n.GetCapabilities()]
+        sunucu = str(n.GetServerInformation()[0])
+    except dbus.DBusException as e:
+        # Gösterilemedi: hak geri bırakılır, bir sonraki çalıştırma (ya da açık uygulama) yeniden dener
+        anahtarlar = {o["anahtar"] for o in ogeler}
+        depo.hatirlat_kayit(lambda k: [k["gosterilen"].pop(a, None) for a in anahtarlar])
+        print("angora-hatirlat: bildirim servisine ulaşılamadı:", e, file=sys.stderr)
+        return 1
+
+    # Angora kabuğu her yeni bildirimde "bildirim" sesini kendisi çalar; "sound" yeteneği olan sunucu da öyle.
+    if sunucu != "Angora" and "sound" not in yetenek:
+        from angora import sesler
+        sesler.cal("bildirim")
+
+    eylemli = "actions" in yetenek
+    bekleyen = {}
+    for o in ogeler:
+        ad, simge, _ = UYGULAMA[o["tur"]]
+        eylemler = ["default", "Aç"]
+        if o["tur"] == "hatirlatici":
+            eylemler += ["tamam", "Tamamlandı"]
+        eylemler += ["ertele", "Ertele (10 dk)"]
+        try:
+            nid = int(n.Notify(ad, dbus.UInt32(0), simge, o["baslik"], o["govde"],
+                               dbus.Array(eylemler if eylemli else [], signature="s"),
+                               dbus.Dictionary({"desktop-entry": simge, "category": "x-angora.reminder" if o["tur"] == "hatirlatici"
+                                                else "x-angora.calendar", "urgency": dbus.Byte(1)}, signature="sv"),
+                               dbus.Int32(-1)))
+        except dbus.DBusException as e:
+            print("angora-hatirlat: bildirim gönderilemedi:", e, file=sys.stderr)
+            continue
+        if eylemli:
+            bekleyen[nid] = o
+    if not bekleyen:
+        return 0
+
+    dongu = GLib.MainLoop()
+    esitlenecek = set()
+
+    def bitti(nid):
+        bekleyen.pop(int(nid), None)
+        if not bekleyen:
+            dongu.quit()
+
+    def eylem(nid, anahtar):
+        o = bekleyen.get(int(nid))
+        if o is None:
+            return
+        anahtar = str(anahtar)
+        if anahtar == "default":
+            uygulama_ac(o["tur"])
+        elif anahtar == "tamam" and o["tur"] == "hatirlatici":
+            try:
+                if hatirlatici_arka.tamamla_nesne(o["liste"], o["dosya"], True) and (depo.takvim(o["liste"]) or {}).get("hesap"):
+                    esitlenecek.add(o["liste"])
+            except Exception as e:  # noqa: BLE001
+                print("angora-hatirlat: tamamlanamadı:", e, file=sys.stderr)
+        elif anahtar == "ertele":
+            ilk = o["anahtar"].split("|ertele|")[0]
+            yeni = {k: o[k] for k in ("tur", "baslik", "govde", "liste", "dosya", "bas", "bit", "tumGun", "konum") if k in o}
+            yeni["an"] = time.time() + ERTELE
+
+            def ekle(kayit):
+                kayit["ertelenen"][f"{ilk}|ertele|{int(yeni['an'])}"] = yeni
+            depo.hatirlat_kayit(ekle)
+        bitti(nid)
+
+    bag.add_signal_receiver(eylem, "ActionInvoked", "org.freedesktop.Notifications", path="/org/freedesktop/Notifications")
+    bag.add_signal_receiver(lambda nid, _neden: bitti(nid), "NotificationClosed", "org.freedesktop.Notifications",
+                            path="/org/freedesktop/Notifications")
+    GLib.timeout_add_seconds(BEKLE, dongu.quit)
+    dongu.run()
+
+    if esitlenecek:     # "Tamamlandı" hesaptaki listeye hemen yazılsın (uygulama açık olmasa da)
+        try:
+            depo.esitle()
+        except Exception as e:  # noqa: BLE001
+            print("angora-hatirlat: eşitlenemedi:", e, file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

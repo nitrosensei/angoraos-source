@@ -1,0 +1,36 @@
+From d383a53d84c8935c6ec2fae90f0b2c3d15393a3b Mon Sep 17 00:00:00 2001
+From: Arseniy Velikanov <me@adomerle.xyz>
+Date: Sun, 15 Nov 2026 08:52:21 +0000
+Subject: [PATCH 03/25] dt-bindings: mmc: mtk-sd: Add compatible string for
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kaynak: adomerle/linux-mt6765 mt6765-next (0003-dt-bindings-mmc-mtk-sd-Add-compatible-string-for-MT6.patch); Linux 7.3.4'e AngoraOS tarafından taşındı.
+---
+ Documentation/devicetree/bindings/mmc/mtk-sd.yaml | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+index a4d032224..2d78fedb3 100644
+--- a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
++++ b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+@@ -16,6 +16,7 @@ properties:
+       - enum:
+           - mediatek,mt2701-mmc
+           - mediatek,mt2712-mmc
++          - mediatek,mt6765-mmc
+           - mediatek,mt6779-mmc
+           - mediatek,mt6795-mmc
+           - mediatek,mt7620-mmc
+@@ -183,6 +184,7 @@ allOf:
+         compatible:
+           enum:
+             - mediatek,mt2701-mmc
++            - mediatek,mt6765-mmc
+             - mediatek,mt6779-mmc
+             - mediatek,mt6795-mmc
+             - mediatek,mt7620-mmc
+-- 
+2.47.3
+

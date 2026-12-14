@@ -1,0 +1,31 @@
+Rain Rig © Blender Foundation | cloud.blender.org
+
+AngoraOS Memoji karakteri Blender Studio'nun "Rain" karakterinden (Rain Rig v2,
+studio.blender.org) uyarlanmıştır.
+
+Lisans: Creative Commons Atıf 4.0 Uluslararası (CC BY 4.0)
+        https://creativecommons.org/licenses/by/4.0/
+Kaynak dosyadaki not (ReadMe.txt): "This character rig is provided under the CC-BY
+license by the Blender Studio."
+
+Rain'den alınan ve değiştirilerek kullanılan varlıklar
+------------------------------------------------------
+- Kafa ağı (kulaklar ve boyun dahil), kaşlar, kirpikler, göz küreleri ve korneası,
+  dişler/diş etleri, dil
+- Yüz rig'inin ifade pozları (ARKit adlı şekil anahtarlarına pişirildi: göz kırpma,
+  gülümseme, kaş, ağız, yanak, burun, çene, dil vb.)
+- Saç ağı (ana saç, at kuyruğu, tutam, saç bandı) → "At Kuyruğu" saç modeli
+- Atlet ve fular → "Atlet ve Fular" kıyafeti; omuz/kol derisi
+- Dokular (küçültülmüş ve yeniden paketlenmiş): ten rengi ve pürüzlülüğü (ten.png),
+  göz/iris (goz.png), saç ayrıntısı (sac.png), atlet ve fular kumaşı (kumas.png)
+- Gölgelendirme fikirleri (deri altı saçılma, saç parlaması)
+
+Yapılan değişiklikler
+---------------------
+Ölçek ve oranlar Memoji'ye uyarlandı (genç yetişkin oranı, büyük baş), rig pozları
+şekil anahtarına pişirildi, kişiselleştirme (yüz, burun, ağız, kulak, göz boyu, yaş)
+anahtarları eklendi, dokular küçültülüp yeniden kodlandı, ten rengi kullanıcı seçimiyle
+çarpılır. Diğer saç modelleri, sakallar, gözlükler, başlıklar ve diğer kıyafetler
+AngoraOS tarafından üretilmiştir (desktop/memoji3b/uret.py, rain_uret.py).
+
+Blender Foundation bu uyarlamayı onaylamış ya da desteklemiş değildir.

@@ -1,0 +1,207 @@
+#!/usr/bin/python3
+"""AngoraOS Performans yardımcısı (kök yetkisiyle; Performans uygulaması pkexec ile çağırır, polkit eylemi
+org.angoraos.performans etkin yerel oturumda parola sormaz; açılış ve adaptör tak/çıkar angora-performans.service).
+
+  angora-performans profil <otomatik|sessiz|dengeli|performans|turbo>   Güç modu (elle seçim otomatiğin önündedir)
+  angora-performans fan <otomatik|maks>                                 Fanlar (yalnız üretici sürücüsü izin verirse)
+  angora-performans sarj <80|100>                                       Pili korumak için şarjı %80'de durdur
+  angora-performans hizlandirici <otomatik|kapali|lavd|bpfland>         Oyun hızlandırıcı (sched_ext zamanlayıcı)
+  angora-performans oto                                                 Kayıtlı seçimleri ve otomatik kuralı uygula
+  angora-performans durum                                               Okunan her şey (JSON, tanılama için)
+
+Seçimler /var/lib/angora/performans.json'a yazılır (herkes okur). Otomatik kural (performans_donanim.politika):
+oyun bilgisayarında prizdeyken Performans + scx_lavd, pildeyken Dengeli + hızlandırıcı kapalı; diğer bilgisayarlarda
+güç moduna dokunulmaz, hızlandırıcı kapalıdır. Hata: çıkış kodu 1, açıklama stderr'de (uygulama kullanıcıya gösterir)."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+sys.path.insert(0, "/usr/lib/python3/dist-packages")
+from angora import performans_donanim as pd  # noqa: E402
+
+SCX_BIRIM = "angora-scx.service"
+
+
+class Hata(Exception):
+    """Kullanıcıya gösterilecek, sade dilli hata."""
+
+
+def hata(ileti):
+    raise Hata(ileti)
+
+
+def calis(komut, zaman=20):
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def yaz(yol, deger):
+    try:
+        with open(yol, "w", encoding="ascii") as f:
+            f.write(str(deger))
+        return True
+    except OSError:
+        return False
+
+
+def durum_yaz(d):
+    os.makedirs(os.path.dirname(pd.DURUM_YOLU), exist_ok=True)
+    fd, gecici = tempfile.mkstemp(dir=os.path.dirname(pd.DURUM_YOLU), prefix=".performans.")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.chmod(gecici, 0o644)
+    os.replace(gecici, pd.DURUM_YOLU)
+
+
+# ── power-profiles-daemon ──────────────────────────────────────
+def ppd_modlari():
+    k, c = calis(["powerprofilesctl", "list"], zaman=8)
+    if k != 0:
+        return []
+    return [m for m in ("power-saver", "balanced", "performance")
+            if any(s.strip().lstrip("*").strip().startswith(m + ":") for s in c.splitlines())]
+
+
+def kart_listesi(ppd=None):
+    return pd.kartlar(pd.profil_secenekleri(), ppd_modlari() if ppd is None else ppd)
+
+
+# ── Uygulayıcılar ──────────────────────────────────────────────
+def kart_uygula(kart, liste):
+    hedef = next((k for k in liste if k["k"] == kart), None)
+    if not hedef:
+        hata("Bu bilgisayarda bu mod yok.")
+    # Önce power-profiles-daemon (işlemcinin enerji tercihi de değişir), sonra platform profili tam istenen değere
+    # (ör. Acer'de "Performans" = balanced-performance; power-profiles-daemon yalnız performance'ı bilir)
+    if hedef["ppd"]:
+        calis(["powerprofilesctl", "set", hedef["ppd"]], zaman=15)
+    if hedef["profil"]:
+        yollar = pd.profil_yollari()
+        if pd.profil_simdi() != hedef["profil"]:
+            if not yollar or not all(yaz(y, hedef["profil"]) for y in yollar):
+                hata("Güç modu değiştirilemedi: bilgisayarın ürün yazılımı isteği reddetti.")
+
+
+def scx_uygula(hiz):
+    if hiz is None:
+        return
+    if hiz == "kapali":
+        calis(["systemctl", "stop", SCX_BIRIM], zaman=30)
+        return
+    if hiz not in pd.scx_zamanlayicilari() or not os.path.isdir("/sys/kernel/sched_ext"):
+        hata("Oyun hızlandırıcı bu bilgisayarda kullanılamıyor.")
+    # /etc/default/angora-scx: ZAMANLAYICI satırı güncellenir, diğer satırlar (SECENEKLER) korunur
+    satirlar = []
+    try:
+        with open(pd.SCX_AYAR, encoding="utf-8") as f:
+            satirlar = [s.rstrip("\n") for s in f if not s.startswith("ZAMANLAYICI=")]
+    except OSError:
+        satirlar = ["# AngoraOS oyun hızlandırıcı (angora-scx.service). Performans uygulaması ZAMANLAYICI'yı yazar.",
+                    "SECENEKLER="]
+    eski = pd.scx_durumu()["calisan"]
+    with open(pd.SCX_AYAR, "w", encoding="utf-8") as f:
+        f.write("\n".join(satirlar + [f"ZAMANLAYICI={hiz}"]) + "\n")
+    etkin = calis(["systemctl", "is-active", "--quiet", SCX_BIRIM])[0] == 0
+    if etkin and eski == hiz:
+        return
+    k, c = calis(["systemctl", "restart" if etkin else "start", SCX_BIRIM], zaman=40)
+    if k != 0:
+        hata("Oyun hızlandırıcı başlatılamadı.\n" + c.strip()[-300:])
+
+
+def fan_uygula(kip):
+    yollar = pd.fan_denetim_yollari()
+    if not yollar:
+        return False
+    deger = 0 if kip == "maks" else 2
+    return all(yaz(p, deger) for p in yollar)
+
+
+def sarj_uygula(sinir):
+    yollar = pd.sarj_siniri_yollari()
+    if not yollar:
+        return False
+    return all(yaz(y, sinir) for y in yollar)
+
+
+def oto(durum=None, yalniz=None):
+    """Kayıtlı seçimleri uygula. yalniz: {"profil", "hizlandirici"} gibi; None = hepsi (açılış, adaptör)."""
+    durum = durum or pd.durum_oku()
+    liste = kart_listesi()
+    oyun = pd.oyun_bilgisayari()["oyun"]
+    hedef = pd.politika(oyun, pd.prizde(), durum, liste, pd.scx_zamanlayicilari() if os.path.isdir("/sys/kernel/sched_ext") else [])
+    if yalniz is not None:           # uygulamadan tek seçim: hata kullanıcıya gider
+        if "profil" in yalniz and hedef["kart"]:
+            kart_uygula(hedef["kart"], liste)
+        if "hizlandirici" in yalniz:
+            scx_uygula(hedef["hizlandirici"])
+        return
+    # Açılış / adaptör: her adım ayrı denenir; biri olmazsa diğerleri yine uygulanır
+    adimlar = [lambda: hedef["kart"] and kart_uygula(hedef["kart"], liste), lambda: scx_uygula(hedef["hizlandirici"])]
+    # Elle seçilen fan ve şarj sınırı geri yüklenir (bazı sürücüler yeniden başlayınca sıfırlar)
+    if durum.get("fan") == "maks":
+        adimlar.append(lambda: fan_uygula("maks"))
+    if durum.get("sarj") in (80, 100):
+        adimlar.append(lambda: sarj_uygula(durum["sarj"]))
+    for adim in adimlar:
+        try:
+            adim()
+        except Hata as e:
+            print("angora-performans:", e, file=sys.stderr)
+
+
+def main():
+    if os.geteuid() != 0:
+        hata("kök yetkisi gerekiyor")
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+        sys.exit(2)
+    durum = pd.durum_oku()
+    if a[0] == "profil" and len(a) == 2 and a[1] in ("otomatik",) + pd.KARTLAR:
+        if a[1] != "otomatik" and a[1] not in [k["k"] for k in kart_listesi()]:
+            hata("Bu bilgisayarda bu mod yok.")
+        durum["profil"] = a[1]
+        durum_yaz(durum)
+        oto(durum, {"profil"})
+    elif a[0] == "hizlandirici" and len(a) == 2 and a[1] in ("otomatik", "kapali") + pd.HIZLANDIRICILAR:
+        durum["hizlandirici"] = a[1]
+        durum_yaz(durum)
+        oto(durum, {"hizlandirici"})
+    elif a[0] == "fan" and len(a) == 2 and a[1] in ("otomatik", "maks"):
+        if not fan_uygula(a[1]):
+            hata("Bu bilgisayarın fanları buradan ayarlanamıyor.")
+        durum["fan"] = a[1]
+        durum_yaz(durum)
+    elif a[0] == "sarj" and len(a) == 2 and a[1] in ("80", "100"):
+        if not sarj_uygula(int(a[1])):
+            hata("Bu bilgisayarın pili şarj sınırını desteklemiyor.")
+        durum["sarj"] = int(a[1])
+        durum_yaz(durum)
+    elif a == ["oto"]:
+        oto(durum)
+    elif a == ["durum"]:
+        liste = kart_listesi()
+        print(json.dumps({"kayit": durum, "bilgisayar": pd.oyun_bilgisayari(), "prizde": pd.prizde(),
+                          "secenekler": pd.profil_secenekleri(), "profil": pd.profil_simdi(), "kartlar": liste,
+                          "fan": pd.fan_kipi(), "fanlar": pd.fanlar(), "sarj": pd.sarj_siniri(),
+                          "hizlandirici": pd.scx_durumu(),
+                          "hedef": pd.politika(pd.oyun_bilgisayari()["oyun"], pd.prizde(), durum, liste, pd.scx_zamanlayicilari())},
+                         ensure_ascii=False, indent=1))
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Hata as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AngoraOS <derleme@angoraos.local>
+Date: Sun, 15 Nov 2026 08:43:53 +0000
+Subject: [PATCH 1/4] =?UTF-8?q?ANGORA:=20binder:=20LSM=20kancalar=C4=B1=20?=
+ =?UTF-8?q?i=C3=A7in=20g=C3=B6rev=20yerine=20cred=20kullan=20(4.9.302=20uy?=
+ =?UTF-8?q?umu)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+4.9.302'de security_binder_*() kancaları struct task_struct yerine
+const struct cred alır (upstream "binder: use cred instead of task for
+selinux checks", "binder: use euid from cred instead of using task",
+"binder: fix test regression due to sender_euid change"; CVE-2021-39686).
+Lenovo'nun Android ortak binder'ına aynı mantık taşındı:
+- binder_proc'a cred alanı; binder_open'da filp->f_cred alınır,
+  binder_free_proc'ta bırakılır
+- transaction/transfer_binder/transfer_file/set_context_mgr denetimleri
+  proc->cred ile yapılır
+- sender_euid, proc->cred->euid'den alınır
+---
+ drivers/android/binder.c | 17 ++++++++++-------
+ 1 file changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index 5511894fc8..eeabeca14a 100755
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -668,6 +668,7 @@ struct binder_proc {
+ 	struct list_head waiting_threads;
+ 	int pid;
+ 	struct task_struct *tsk;
++	const struct cred *cred;
+ 	struct files_struct *files;
+ 	struct mutex files_lock;
+ 	struct hlist_node deferred_work_node;
+@@ -3157,7 +3158,7 @@ static int binder_translate_binder(struct flat_binder_object *fp,
+ 		ret = -EINVAL;
+ 		goto done;
+ 	}
+-	if (security_binder_transfer_binder(proc->tsk, target_proc->tsk)) {
++	if (security_binder_transfer_binder(proc->cred, target_proc->cred)) {
+ 		ret = -EPERM;
+ 		goto done;
+ 	}
+@@ -3203,7 +3204,7 @@ static int binder_translate_handle(struct flat_binder_object *fp,
+ 				  proc->pid, thread->pid, fp->handle);
+ 		return -EINVAL;
+ 	}
+-	if (security_binder_transfer_binder(proc->tsk, target_proc->tsk)) {
++	if (security_binder_transfer_binder(proc->cred, target_proc->cred)) {
+ 		ret = -EPERM;
+ 		goto done;
+ 	}
+@@ -3287,7 +3288,7 @@ static int binder_translate_fd(int fd,
+ 		ret = -EBADF;
+ 		goto err_fget;
+ 	}
+-	ret = security_binder_transfer_file(proc->tsk, target_proc->tsk, file);
++	ret = security_binder_transfer_file(proc->cred, target_proc->cred, file);
+ 	if (ret < 0) {
+ 		ret = -EPERM;
+ 		goto err_security;
+@@ -3705,8 +3706,8 @@ static void binder_transaction(struct binder_proc *proc,
+ #ifdef BINDER_WATCHDOG
+ 		strncpy(e->service, target_node->name, MAX_SERVICE_NAME_LEN-1);
+ #endif
+-		if (security_binder_transaction(proc->tsk,
+-						target_proc->tsk) < 0) {
++		if (security_binder_transaction(proc->cred,
++						target_proc->cred) < 0) {
+ 			return_error = BR_FAILED_REPLY;
+ 			return_error_param = -EPERM;
+ 			return_error_line = __LINE__;
+@@ -3812,7 +3813,7 @@ static void binder_transaction(struct binder_proc *proc,
+ 		t->from = thread;
+ 	else
+ 		t->from = NULL;
+-	t->sender_euid = task_euid(proc->tsk);
++	t->sender_euid = proc->cred->euid;
+ 	t->to_proc = target_proc;
+ 	t->to_thread = target_thread;
+ 	t->code = tr->code;
+@@ -5238,6 +5239,7 @@ static void binder_free_proc(struct binder_proc *proc)
+ 	BUG_ON(!list_empty(&proc->delivered_death));
+ 	binder_alloc_deferred_release(&proc->alloc);
+ 	put_task_struct(proc->tsk);
++	put_cred(proc->cred);
+ 	binder_stats_deleted(BINDER_STAT_PROC);
+ 	kfree(proc);
+ }
+@@ -5442,7 +5444,7 @@ static int binder_ioctl_set_ctx_mgr(struct file *filp)
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
+-	ret = security_binder_set_context_mgr(proc->tsk);
++	ret = security_binder_set_context_mgr(proc->cred);
+ 	if (ret < 0)
+ 		goto out;
+ 	if (uid_valid(context->binder_context_mgr_uid)) {
+@@ -5695,6 +5697,7 @@ static int binder_open(struct inode *nodp, struct file *filp)
+ 	spin_lock_init(&proc->outer_lock);
+ 	get_task_struct(current->group_leader);
+ 	proc->tsk = current->group_leader;
++	proc->cred = get_cred(filp->f_cred);
+ 	mutex_init(&proc->files_lock);
+ 	INIT_LIST_HEAD(&proc->todo);
+ 	if (binder_supported_policy(current->policy)) {

@@ -1,0 +1,262 @@
+#!/usr/bin/python3
+"""AngoraOS gelen arama servisi (oturum servisi, systemd kullanıcı birimi angora-arama.service).
+
+NitroDrop telefon bağlantısıyla (Ayarlar → NitroDrop → Telefon; iPhone ya da Android, Bluetooth) bağlı telefon
+çalınca — Mesajlar kapalıyken de — zil çalar ve "<Kişi> arıyor" bildirimi Yanıtla / Reddet düğmeleriyle gösterilir;
+arama yanıtlanınca, bitince ya da cevapsız kalınca zil susar ve "arama bitti" sesi çalar; cevapsız aramada
+"Cevapsız arama" bildirimi kalır. Ad, Kişiler'den (kisi_veri.kisi_bul) gelir.
+
+angora-drop hizmeti (oturum veriyolu: org.angoraos.NitroDrop, /org/angoraos/NitroDrop) arayüzü
+org.angoraos.NitroDrop.Telefon1:
+    AramaDegisti(a{sv})      kimlik, numara, ad, yon (gelen|giden), durum (caliyor|araniyor|suruyor|beklemede|bitti),
+                             ses_bilgisayarda, sessiz, bitirilebilir, ses_tasinabilir
+    AramaKaydedildi(a{sv})   numara, ad, yon, sonuc (yanitlandi|cevapsiz|reddedildi|giden), zaman, sure
+    AramaYanitla(s) / AramaReddet(s) / SesBilgisayarda(s, b) → b
+Telefonun kendi arama bildirimini (iPhone ANCS) hizmet masaüstüne yansıtmaz; ekranda tek kart, bizimki.
+angora-drop çalışmıyorsa başlatılmaz; NameOwnerChanged ile gelmesi beklenir.
+Rahatsız Etme açıkken zil ve ses çalınmaz (bildirimi kabuk zaten göstermez, geçmişe yazar)."""
+import os
+import sys
+import time
+
+import dbus
+import dbus.bus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+_YEREL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if os.path.isdir(os.path.join(_YEREL, "angora")):       # kaynak ağacından çalıştırma
+    sys.path.insert(0, _YEREL)
+
+from angora import sesler                                # noqa: E402
+from angora.araclar import ayar_oku                      # noqa: E402
+
+try:
+    from angora.kisi_veri import kisi_bul
+except ImportError:         # Kişiler kurulu değil: ad, telefonun bildirdiği ya da numara
+    kisi_bul = None
+
+SERVIS = "org.angoraos.NitroDrop"
+YOL = "/org/angoraos/NitroDrop"
+TELEFON = "org.angoraos.NitroDrop.Telefon1"
+BILDIRIM = ("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications")
+EN_UZUN_CALMA = 75          # sn: telefondan bitiş haberi hiç gelmezse zil yine de susar
+KULLANICI_KAPATTI = 2
+
+
+def gunluk(*a):
+    print("angora-arama:", *a, file=sys.stderr, flush=True)
+
+
+def numara_yazi(n):
+    """+905321112233 → +90 532 111 22 33 (Türkiye cep/sabit); başka biçimler olduğu gibi."""
+    r = "".join(c for c in n or "" if c.isdigit())
+    if len(r) == 12 and r.startswith("90"):
+        r = r[2:]
+    elif len(r) == 11 and r.startswith("0"):
+        r = r[1:]
+    else:
+        return n or ""
+    return f"+90 {r[:3]} {r[3:6]} {r[6:8]} {r[8:]}" if len(r) == 10 else (n or "")
+
+
+def rahatsiz_etme():
+    try:
+        return bool(ayar_oku().get("rahatsiz_etme"))
+    except Exception:
+        return False
+
+
+class Arama:
+    """Telefondaki tek bir gelen arama."""
+    def __init__(self, kimlik, numara, ad, foto=""):
+        self.kimlik, self.numara, self.ad, self.foto = kimlik, numara, ad, foto
+        self.nid = 0                # bizim bildirimimiz
+        self.zaman = time.monotonic()
+        self.sure = 0               # GLib zamanlayıcısı
+        self.yanitlandi = False
+
+
+class Servis:
+    def __init__(self):
+        self.bus = dbus.SessionBus()
+        self.sahip = ""
+        self.telefon_adi = ""
+        self.aramalar = {}          # arama kimliği → Arama
+        self.bus.add_signal_receiver(self._sahip_degisti, "NameOwnerChanged", "org.freedesktop.DBus",
+                                     "org.freedesktop.DBus", "/org/freedesktop/DBus", arg0=SERVIS)
+        self.bus.add_signal_receiver(self._arama, "AramaDegisti", TELEFON, path=YOL)
+        self.bus.add_signal_receiver(self._kayit, "AramaKaydedildi", TELEFON, path=YOL)
+        self.bus.add_signal_receiver(self._durum_oku, "TelefonDurumu", TELEFON, path=YOL)
+        self.bus.add_signal_receiver(self._eylem, "ActionInvoked", BILDIRIM[2], path=BILDIRIM[1])
+        self.bus.add_signal_receiver(self._kapandi, "NotificationClosed", BILDIRIM[2], path=BILDIRIM[1])
+        # Şu anki sahibi sor (GetNameOwner hizmeti başlatmaz)
+        self.bus.call_async("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+                            "s", (SERVIS,), lambda s: self._sahip_degisti(SERVIS, "", s), lambda _e: None)
+
+    def _cagir(self, uye, imza="", arg=(), sonra=None):
+        if not self.sahip:
+            return
+        self.bus.call_async(SERVIS, YOL, TELEFON, uye, imza, arg, sonra or (lambda *_: None),
+                            lambda e: gunluk(uye, "olmadı:", e.get_dbus_message()))
+
+    # ── NitroDrop var mı ────────────────────────────────────────
+    def _sahip_degisti(self, _ad, _eski, yeni):
+        self.sahip = str(yeni)
+        if not yeni:            # hizmet kapandı: çalan zil kalmasın
+            for k in list(self.aramalar):
+                self._bitir(k, sessiz=True)
+            gunluk("NitroDrop kapalı; açılması bekleniyor")
+        else:
+            gunluk("NitroDrop hazır")
+            self._durum_oku()
+            self._cagir("Aramalar", sonra=lambda l: [self._arama(a) for a in l])
+
+    def _durum_oku(self):
+        def geldi(d):
+            self.telefon_adi = str(d.get("ad", "")) if d else ""
+        self._cagir("Durum", sonra=geldi)
+
+    # ── Sinyaller ───────────────────────────────────────────────
+    def _arama(self, c):
+        c = {str(k): v for k, v in c.items()}
+        kimlik, durum = str(c.get("kimlik", "")), str(c.get("durum", ""))
+        if not kimlik:
+            return
+        if str(c.get("yon")) != "gelen":
+            return              # giden aramayı kullanıcı kendisi başlattı; zil yok
+        if durum == "caliyor":
+            self._calmaya_basla(kimlik, str(c.get("numara", "")), str(c.get("ad", "")))
+        elif durum in ("suruyor", "beklemede"):
+            a = self.aramalar.get(kimlik)
+            if a and not a.yanitlandi:
+                a.yanitlandi = True
+                sesler.zil_cal(False)
+                if a.nid:
+                    self._kapat(a.nid)
+                    a.nid = 0
+                gunluk("yanıtlandı:", a.ad)
+        elif durum == "bitti":
+            self._bitir(kimlik)
+
+    def _kayit(self, r):
+        r = {str(k): v for k, v in r.items()}
+        if str(r.get("sonuc")) != "cevapsiz":
+            return
+        numara = str(r.get("numara", ""))
+        ad, foto = self._kisi(numara, str(r.get("ad", "")))
+        nyazi = numara_yazi(numara)
+        govde = (nyazi + " — " if numara and nyazi != ad else "") + (self.telefon_adi or "Telefon")
+        self._bildir("Cevapsız arama", govde, 0, [], kalici=True, kategori="x-kde.call.missed", simge=foto, baslik_on=ad)
+
+    def _kisi(self, numara, ad):
+        """(ad, fotoğraf yolu): önce Kişiler, sonra telefonun bildirdiği ad, yoksa okunaklı numara."""
+        if kisi_bul and numara:
+            try:
+                k = kisi_bul(numara)
+                if k and k.get("ad"):
+                    foto = k.get("foto") or ""
+                    return k["ad"], foto if foto and os.path.isfile(foto) else ""
+            except Exception:
+                pass
+        if ad and ad != numara:
+            return ad, ""
+        return numara_yazi(numara) if numara else "Bilinmeyen numara", ""
+
+    def _calmaya_basla(self, kimlik, numara, ad):
+        if kimlik in self.aramalar:            # aynı arama için yinelenen sinyal
+            return
+        a = Arama(kimlik, numara, *self._kisi(numara, ad))
+        self.aramalar[kimlik] = a
+        gunluk("çalıyor:", a.ad, "(" + (numara or "numara yok") + ")")
+        if not rahatsiz_etme():
+            sesler.zil_cal(True)
+        a.sure = GLib.timeout_add_seconds(EN_UZUN_CALMA, lambda: (self._bitir(kimlik, sessiz=True), False)[1])
+        nyazi = numara_yazi(a.numara)
+        govde = (nyazi + " · " if a.numara and nyazi != a.ad else "") + (self.telefon_adi or "Telefon") + " üzerinden arama"
+        a.nid = self._bildir(a.ad + " arıyor", govde, 0, ["reddet", "Reddet", "yanitla", "Yanıtla"], kalici=True,
+                             kategori="x-kde.call.incoming", simge=a.foto)
+
+    def _bitti_sesi(self):
+        if not rahatsiz_etme():
+            gunluk("ses: arama-bitti")
+            sesler.cal("arama-bitti")
+
+    def _bitir(self, kimlik, sessiz=False):
+        """Zili susturur, çalan bildirimi kaldırır. sessiz: 'arama bitti' sesi çalınmaz."""
+        a = self.aramalar.pop(kimlik, None)
+        if not a:
+            return
+        if a.sure:
+            GLib.source_remove(a.sure)
+        gunluk("arama bitti:", a.ad, "(sessiz)" if sessiz else "")
+        if not any(not x.yanitlandi for x in self.aramalar.values()):
+            sesler.zil_cal(False)
+        if not sessiz:
+            self._bitti_sesi()
+        if a.nid:
+            self._kapat(a.nid)
+
+    # ── Bildirimler ─────────────────────────────────────────────
+    def _bildir(self, baslik, govde, yerine, eylemler, kalici=False, kategori="", simge="", baslik_on=""):
+        ipucu = {"desktop-entry": "angora-mesajlar", "suppress-sound": dbus.Boolean(True),
+                 "urgency": dbus.Byte(2 if kalici else 1)}
+        if kategori:
+            ipucu["category"] = kategori
+        if baslik_on:
+            govde = baslik_on + " · " + govde
+        try:
+            o = self.bus.get_object(*BILDIRIM[:2], introspect=False)
+            gunluk("bildirim:", baslik, "|", govde)
+            return int(o.Notify("Telefon", dbus.UInt32(yerine or 0), simge or "call-start", baslik, govde,
+                                dbus.Array(["default", "Göster"] + eylemler, signature="s"),
+                                dbus.Dictionary(ipucu, signature="sv"), dbus.Int32(0 if kalici else -1),
+                                dbus_interface=BILDIRIM[2], timeout=5))
+        except dbus.DBusException as e:
+            gunluk("bildirim gösterilemedi:", e.get_dbus_message())
+            return 0
+
+    def _kapat(self, nid):
+        try:
+            self.bus.get_object(*BILDIRIM[:2], introspect=False).CloseNotification(
+                dbus.UInt32(nid), dbus_interface=BILDIRIM[2], reply_handler=lambda: None, error_handler=lambda _e: None)
+        except dbus.DBusException:
+            pass
+
+    def _eylem(self, nid, anahtar):
+        nid, anahtar = int(nid), str(anahtar)
+        a = next((x for x in self.aramalar.values() if nid and x.nid == nid), None)
+        if not a:
+            return
+        sesler.zil_cal(False)
+        if anahtar == "yanitla":
+            gunluk("yanıtla:", a.ad)
+            self._cagir("AramaYanitla", "s", (a.kimlik,))
+        elif anahtar == "reddet":
+            gunluk("reddet:", a.ad)
+            self._cagir("AramaReddet", "s", (a.kimlik,))
+
+    def _kapandi(self, nid, neden):
+        a = next((x for x in self.aramalar.values() if x.nid == int(nid)), None)
+        if a and int(neden) == KULLANICI_KAPATTI:
+            a.nid = 0
+            sesler.zil_cal(False)           # kullanıcı kartı kapattı: zil sussun (arama telefonda sürer)
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    try:
+        bus = dbus.SessionBus()
+        if bus.request_name("org.angoraos.Arama", dbus.bus.NAME_FLAG_DO_NOT_QUEUE) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+            gunluk("zaten çalışıyor")
+            return 0
+    except dbus.DBusException as e:
+        gunluk("oturum veriyolu yok:", e.get_dbus_message())
+        return 1
+    _servis = Servis()      # noqa: F841
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

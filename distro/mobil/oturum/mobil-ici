@@ -1,0 +1,68 @@
+#!/bin/sh
+# phoc açıldıktan sonra: ekran klavyesi ve Angora Kabuk. Kabuk çökerse yeniden başlatılır (masaüstündeki gibi).
+# Açılış perdesi: phoc ekranı devralınca kabuğun ilk karesine dek (~4-5 sn) ekran siyah kalıyordu. Plymouth'un son
+# karesiyle aynı logo resmi (mobil-oturum → acilis-perde) her şeyden önce arka plana konur; kabuk kilit ekranını bu
+# logodan açar (KilitEkrani.qml) ve ilk karesinden sonra swaybg'yi kapatır (MobilArka.acilisPerdesiniKaldir).
+perde="$HOME/.cache/angora-acilis-perde.png"
+if command -v swaybg >/dev/null; then
+  i=0; while [ ! -s "$perde" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -s "$perde" ] && swaybg -i "$perde" -m fill -c 000000 >/dev/null 2>&1 &
+fi
+# İstemciler (Qt, GTK) Wayland üstünden çizer; EGL libhybris'in Wayland ucuyla Android GPU sürücüsünü kullanır.
+export EGL_PLATFORM=wayland
+export QT_QPA_PLATFORM=wayland
+export QT_IM_MODULE=textinputv3
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+export QT_QUICK_CONTROLS_STYLE=Basic
+export GDK_GL=gles GST_GL_API=gles2 MOZ_ENABLE_WAYLAND=1
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+# Kabuk ve uygulamalar dokunmatik/tablet düzenini bu değişkenden anlar (docs/mobil.md, "Tablet kipi")
+export ANGORA_MOBIL=1
+# PowerVR (libhybris): yazı önbelleğinin glTexSubImage güncellemesi yazıları bloklara çeviriyor; Qt'nın bilinen
+# geçici çözümü (Qt Android de PowerVR için aynısını açar)
+export QT_ENABLE_GLYPH_CACHE_WORKAROUND=1
+# Aynı sürücüde pencere yüzeyinin derinlik tamponu bozuk: Qt Quick opak öğeleri derinlik testiyle çizince
+# zemin kaybolur, şekiller çizgiye ve sarı/yeşil/kırmızı/siyah desene döner. Derinlik tamponsuz çizim doğru.
+export QSG_NO_DEPTH_BUFFER=1
+# Asıl bozulma kaynağı: Qt'nın gölgelendirici/boru hattı disk önbelleği bu sürücüde bozuk geri yükleniyor
+# (önbellek dolunca derinlik tamponsuz da aynı desen dönüyordu). Önbellek kapalı: her açılışta derlenir.
+export QT_DISABLE_SHADER_DISK_CACHE=1
+export QSG_RHI_DISABLE_DISK_CACHE=1
+# GTK 4 (libadwaita uygulamaları): GSK'nın GPU çizicisinin gölgelendiricileri bu sürücüde derlenmiyor ("Failed to load
+# shader program … gskgpuconvert"), pencere boş/siyah kalıyordu. Yazılım çizici (cairo) sorunsuz.
+export GSK_RENDERER=cairo
+# Aygıta özgü ortam (isteğe bağlı; aygıt profilindeki distro/mobil/aygit/<kod>/ortam). Yukarıdaki GPU geçici çözümleri
+# X606F'nin PowerVR sürücüsü için; başka GPU'da gerekmiyorsa orada kaldırılabilir (ör. unset QSG_NO_DEPTH_BUFFER).
+[ -r /etc/angora/aygit-ortam ] && . /etc/angora/aygit-ortam
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+  QT_QPA_PLATFORM QT_IM_MODULE EGL_PLATFORM ANGORA_MOBIL GSK_RENDERER 2>/dev/null
+xdg-user-dirs-update 2>/dev/null
+# Ekran klavyesi: yazı alanına dokununca kendiliğinden açılır (gsettings screen-keyboard-enabled, bkz. rootfs.sh)
+squeekboard >>"$HOME/.cache/angora-klavye.log" 2>&1 &
+/usr/lib/angora/angora-erisim hizmet >>"$HOME/.cache/angora-erisim.log" 2>&1 &
+# Kabuğun çıkış kodu sıradaki kabuğu seçer (calistir.py KabukCikis, Masaüstü Modu):
+#   3 → masaüstü kabuğu   4 → tablet kabuğu, kilit açık   5 → tablet kabuğu, kilitli   başka → çöktü: kilitli tablet
+# Oturum açılışında da her zaman kilitli tablet kabuğu gelir.
+sayi=0
+gecis=""
+acilis=1          # yalnız oturumun ilk kabuğu açılış girişini (logodan kilit ekranına) oynatır
+while true; do
+  # Bir önceki kabuktan (ör. hizmet yeniden başlatılınca sahipsiz kalan, ya da çıkarken takılan masaüstü kabuğu)
+  # kalan süreç varsa kapatılır: aynı anda iki kabuk menü çubuğu/Dock/kilit ekranı çizmesin
+  if pkill -u "$(id -u)" -f '^/usr/bin/python3 -m angora\.calistir kabuk' 2>/dev/null; then
+    sleep 0.5; pkill -KILL -u "$(id -u)" -f '^/usr/bin/python3 -m angora\.calistir kabuk' 2>/dev/null
+  fi
+  ANGORA_ACILIS="$acilis" ANGORA_KABUK_GECIS="$gecis" /usr/bin/angora-kabuk >>"$HOME/.cache/angora-kabuk.log" 2>&1
+  kod=$?
+  acilis=""
+  case $kod in
+    0) break ;;
+    3) gecis=masaustu; sayi=0; continue ;;
+    4) gecis=tablet-acik; sayi=0; continue ;;
+    5) gecis=tablet; sayi=0; continue ;;
+  esac
+  gecis=""
+  sayi=$((sayi + 1))
+  # Art arda çöküyorsa işlemciyi yormamak için bekleme uzar
+  if [ $sayi -ge 3 ]; then sleep 5; else sleep 1; fi
+done
