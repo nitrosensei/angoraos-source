@@ -64,10 +64,26 @@ Notes:
 - The photographic wallpapers contributed by Turkish photographers are not included here (they are distributed with
   the release images under their own permissions); the procedurally generated wallpapers are (`branding/wallpapers/generate.py`).
 
+### Debug access on the tablet/mobile image
+
+The tablet/mobile image intentionally ships with two debug paths, to make recovery and troubleshooting easy. Both
+work **only over the USB cable**; they are not reachable over Wi-Fi or the internet.
+
+- **Diagnostics port (SSH):** plugging in the cable exposes a USB network adapter on the computer;
+  `ssh angora@10.15.19.82`, initial password **`1234`**. If you do not need it, switch to *Charge only* in
+  Settings → About and change the password. "Reset to factory settings" in Recovery sets the password back to `1234`.
+- **Recovery telnet:** in recovery mode (and on the boot-failure screen) `telnet 10.15.19.82` gives a
+  **password-less root shell**; it is open only in recovery mode while the cable is plugged in. The diagnostic
+  initramfs (`distro/mobil/cekirdek-ana`) serves telnet/http on `172.16.42.1`.
+
+Anyone with physical access to the device can use these paths: if others can reach your device, turn the port off
+and change your password.
+
 ### Licence
 
 The AngoraOS-specific source code is licensed under the **GNU General Public License version 3**, see
-[LICENSE](LICENSE). Copyright (C) 2026 NitroByte. Third-party components (Linux, Debian packages, KWin, Qt, Papirus,
+[LICENSE](LICENSE). Copyright (C) 2026 NitroByte. The licence covers **every AngoraOS release, past and future**
+(including all earlier releases from 0.1 onwards). Third-party components (Linux, Debian packages, KWin, Qt, Papirus,
 AI models, fonts and others) keep their own licences; some folders carry separate licence files
 (`desktop/yuz/LISANS`, `desktop/memoji3b/LISANS-RAIN.txt`, `distro/modeller/lisans/`).
 
@@ -103,10 +119,24 @@ Güvenli Önyükleme imzası NitroByte'ın gizli anahtarıyla yapılır ve bu de
 bilgilerini depoya girmeyen `distro/build/yerel.conf` dosyasından okur ve yalnız resmî sürümler için gerekir.
 Türkiye fotoğrafçılarının verdiği fotoğraf duvar kâğıtları bu depoda yer almaz.
 
+### Tablet/mobil görüntüde tanılama erişimi
+
+Tablet/mobil görüntü, kurtarma ve hata ayıklama kolay olsun diye **bilerek açık** gelen iki erişimle yayımlanır.
+İkisi de yalnız **USB kablosu** üzerinden çalışır; Wi-Fi ya da internetten erişilemez.
+
+- **Tanılama portu (SSH):** `ssh angora@10.15.19.82`, ilk parola **`1234`**. Kullanmıyorsanız Ayarlar → Hakkında'dan
+  *Yalnızca şarj*'a alın ve parolayı değiştirin. Kurtarma'daki fabrika ayarlarına dönüş parolayı yine `1234` yapar.
+- **Kurtarma modu telnet:** kurtarma (ve açılış hatası) ekranında `telnet 10.15.19.82` **parolasız kök kabuk** verir;
+  yalnız kurtarma modunda ve kablo takılıyken açıktır.
+
+Cihaza fiziksel erişimi olan herkes bu yollarla girebilir: cihazınızı başkasına bırakıyorsanız portu kapatın ve
+parolanızı değiştirin.
+
 ### Lisans
 
 AngoraOS'a özgü kaynak kod **GNU Genel Kamu Lisansı sürüm 3** ile lisanslanmıştır: [LICENSE](LICENSE).
-Telif Hakkı (C) 2026 NitroByte. Üçüncü taraf bileşenler kendi lisanslarıyla gelir.
+Telif Hakkı (C) 2026 NitroByte. Lisans AngoraOS'un **geçmiş ve gelecek tüm sürümlerini** (0.1'den bu yana yayımlanan
+her sürüm dahil) kapsar. Üçüncü taraf bileşenler kendi lisanslarıyla gelir.
 
 "AngoraOS", "Angora", "Vaşak" adları ve logolar NitroByte'ın markasıdır, GPL kapsamında değildir. Değiştirilmemiş
 sürümleri yeniden dağıtmak serbesttir; değiştirilmiş sürümler bu adlar ve logolarla dağıtılamaz:

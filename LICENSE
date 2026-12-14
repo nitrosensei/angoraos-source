@@ -3,9 +3,10 @@ Copyright (C) 2026 NitroByte
 
 AngoraOS is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
-Foundation, version 3 of the License. Third-party components keep their own
-licences. The AngoraOS, Angora and Vasak names and logos are not covered by
-this licence; see TRADEMARKS.md.
+Foundation, version 3 of the License. This applies to every AngoraOS release,
+past and future (including all earlier releases from 0.1 onwards). Third-party
+components keep their own licences. The AngoraOS, Angora and Vasak names and
+logos are not covered by this licence; see TRADEMARKS.md.
 
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
