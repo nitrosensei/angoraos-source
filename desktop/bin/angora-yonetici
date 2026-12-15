@@ -122,6 +122,13 @@ except ValueError:
     case "$ad" in angora|angora-*|linux-image-*|base-files|systemd|libc6|dpkg|apt)
       echo "korumali: bu paket sistemin parçası, yalnız Yazılım Güncelleme ile değişir" >&2; exit 3 ;; esac
     apt-get -y -q -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$g/paket.deb" ;;
+  flatpak-kur)
+    # Mağaza, ebeveyn denetimli hesap için: Flathub uygulamasını yönetici (ebeveyn) onayıyla bütün sisteme kurar.
+    # pkexec bu yardımcı için yönetici parolası ister; çocuk hesabın kendi parolası yetmez.
+    id="${2:-}"
+    [[ "$id" =~ ^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$ ]] || { echo "geçersiz uygulama kimliği" >&2; exit 2; }
+    flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    flatpak install --system -y --noninteractive flathub "$id" ;;
   paket-kaldir)
     # Mağaza: sistem paketini kaldırır. Sistemin kendisini bozacak kaldırmalar reddedilir: zorunlu paketler ve
     # kaldırınca AngoraOS paketlerini de götürecek olanlar.
@@ -136,6 +143,6 @@ except ValueError:
     fi
     apt-get -y -q -o DPkg::Lock::Timeout=120 remove "$ad" ;;
   *)
-    echo "kullanım: angora-yonetici paket-kur DOSYA.deb|paket-kaldir PAKET|guncelle-denetle|guncelle-yukle|kullanici-ekle AD TAMAD 0/1|kullanici-sil AD|parmak-yonetici AD 0/1|guvenlik-duvari 0/1|otomatik-giris AD 0/1|sarj-siniri 80/100|guc-dugmesi EYLEM|kapak EYLEM" >&2
+    echo "kullanım: angora-yonetici paket-kur DOSYA.deb|paket-kaldir PAKET|flatpak-kur UYGULAMA_KIMLIGI|guncelle-denetle|guncelle-yukle|kullanici-ekle AD TAMAD 0/1|kullanici-sil AD|parmak-yonetici AD 0/1|guvenlik-duvari 0/1|otomatik-giris AD 0/1|sarj-siniri 80/100|guc-dugmesi EYLEM|kapak EYLEM" >&2
     exit 2 ;;
 esac

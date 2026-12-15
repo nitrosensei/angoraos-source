@@ -225,7 +225,7 @@ Window {
         w.secili = (function () { var s = {}; s[yol] = true; return s })()
         var ad = yol.split("/").pop()
         w.requestActivate()
-        iletisim.soru("Yeniden adlandır", "", "Adlandır", function (yeni) { Dosya.yenidenAdlandir(yol, yeni) }, { alan: true, varsayilan: ad })
+        iletisim.soru("Yeniden adlandır", "", "Adlandır", function (yeni) { Dosya.yenidenAdlandir(yol, yeni) }, { alan: true, varsayilan: ad, adSec: !Dosya.klasorMu(yol) })
     }
 
     // Dosya simgeleri: sağ üstten başlayıp sütun sütun dizilir (macOS gibi)

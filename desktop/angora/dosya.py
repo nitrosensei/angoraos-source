@@ -424,6 +424,10 @@ class Dosya(QObject):
     def varMi(self, yol):
         return os.path.exists(yol_al(yol))
 
+    @Slot(str, result=bool)
+    def klasorMu(self, yol):
+        return os.path.isdir(yol_al(yol))
+
     @Slot(str, result="QVariant")
     def jsonOku(self, yol):
         try:
@@ -542,6 +546,10 @@ class Dosya(QObject):
     def yenidenAdlandir(self, yol, yeni):
         yol = yol_al(yol)
         yeni = yeni.strip().replace("/", "-")
+        # Uzantı yazılmadıysa eskisi korunur ("Rapor" → "Rapor.docx"); uzantısız ofis belgesi zip arşivi sanılır
+        eski_uz = os.path.splitext(os.path.basename(yol))[1]
+        if yeni and eski_uz and not os.path.isdir(yol) and not os.path.splitext(yeni)[1]:
+            yeni += eski_uz
         if not yeni or yeni == os.path.basename(yol):
             return yol
         hedef = os.path.join(os.path.dirname(yol), yeni)

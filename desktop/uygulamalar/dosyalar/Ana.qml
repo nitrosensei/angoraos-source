@@ -185,7 +185,7 @@ Pencere {
         if (!yol) return
         tek(yol)
         var ad = yol.split("/").pop()
-        iletisim.soru("Yeniden adlandır", "", "Adlandır", function (yeni) { var y = Dosya.yenidenAdlandir(yol, yeni); Qt.callLater(function () { p.yenile(); p.tek(y) }) }, { alan: true, varsayilan: ad })
+        iletisim.soru("Yeniden adlandır", "", "Adlandır", function (yeni) { var y = Dosya.yenidenAdlandir(yol, yeni); Qt.callLater(function () { p.yenile(); p.tek(y) }) }, { alan: true, varsayilan: ad, adSec: !Dosya.klasorMu(yol) })
     }
     function cope(yollar) {
         if (!yollar.length) return

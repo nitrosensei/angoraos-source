@@ -5,6 +5,9 @@
   parçası olmayanlar buradan kaldırılabilir.
 - Harici .deb: Dosyalar'da çift tıklanan ya da pencereye sürüklenen paket, bağımlılıklarıyla kurulur.
 Kök yetkisi gereken iki iş (paket-kur, paket-kaldir) angora-yonetici üzerinden, parola sorularak yapılır.
+- Ebeveyn denetimi (malcontent): hesabın uygulama süzgeci kullanıcı kurulumuna izin vermiyorsa Flathub uygulaması
+  `flatpak --user` ile KURULMAZ; `pkexec angora-yonetici flatpak-kur` ile yönetici (ebeveyn) parolası sorularak sisteme
+  kurulur. Terminalden `flatpak install --user` denemesini flatpak'in kendisi aynı süzgeçle reddeder.
 """
 import json
 import os
@@ -54,6 +57,44 @@ def sistem_uygulamalari():
         l.append({"id": u["id"], "ad": u["ad"], "ozet": u["aciklama"], "paket": paket,
                   "surum": surumler.get(paket, ""), "korumali": not paket or bool(_KORUMALI.match(paket))})
     return l
+
+
+# Flatpak uygulama kimliği (ör. org.mozilla.firefox): komuta girmeden önce denetlenir
+_FLATPAK_KIMLIK = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$")
+_MCT_ARAYUZ = "com.endlessm.ParentalControls.AppFilter"
+
+
+def ebeveyn_denetimi(uid=None):
+    """Hesabın malcontent uygulama süzgeci (AccountsService üzerinden): {"kullanici_kurulum", "sistem_kurulum"}.
+
+    malcontent kurulu değilse ya da hesap için süzgeç tanımsızsa None (denetim yok). Okunamayan durumda da None döner;
+    asıl engel flatpak'in kendisindedir (süzgeç kullanıcı kurulumunu kapatmışsa `flatpak install --user` reddedilir).
+    """
+    uid = os.getuid() if uid is None else uid
+    try:
+        import dbus
+        bus = dbus.SystemBus()
+        hesaplar = dbus.Interface(bus.get_object("org.freedesktop.Accounts", "/org/freedesktop/Accounts"),
+                                  "org.freedesktop.Accounts")
+        yol = hesaplar.FindUserById(dbus.Int64(uid))
+        ozellik = dbus.Interface(bus.get_object("org.freedesktop.Accounts", yol), "org.freedesktop.DBus.Properties")
+        o = ozellik.GetAll(_MCT_ARAYUZ)
+    except Exception:
+        return None
+    if not o:
+        return None
+    return {"kullanici_kurulum": bool(o.get("AllowUserInstallation", True)),
+            "sistem_kurulum": bool(o.get("AllowSystemInstallation", False))}
+
+
+def kurulum_komutu(kimlik, denetim):
+    """Flathub'dan kurulum komutu. Ebeveyn denetimi kullanıcı kurulumunu kapatmışsa yönetici onaylı sistem kurulumu."""
+    if not _FLATPAK_KIMLIK.fullmatch(kimlik or ""):
+        raise ValueError("geçersiz uygulama kimliği: %r" % kimlik)
+    if denetim is not None and not denetim.get("kullanici_kurulum", True):
+        return ["pkexec", YONETICI, "flatpak-kur", kimlik]
+    return ["sh", "-c", "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && "
+            'exec flatpak install --user -y --noninteractive flathub "$1"', "sh", kimlik]
 
 
 def deb_bilgi(yol):
@@ -149,6 +190,8 @@ def _hata_yazi(metin, islem):
         if "could not resolve" in m or "failed to fetch" in m or "temporary failure" in m:
             return "Gerekli paketler indirilemedi. İnternet bağlantınızı denetleyip yeniden deneyin."
         return "Paket kurulamadı." if islem == "deb-kur" else "Uygulama kaldırılamadı."
+    if "policy set by your administrator" in m or "parental" in m:
+        return "Ebeveyn denetimi bu uygulamaya izin vermiyor."
     if "not allowed" in m or "authoriz" in m or "permission" in m:
         return "Bu işlem için yönetici izni verilmedi."
     return {"yukle": "Uygulama yüklenemedi.", "kaldir": "Uygulama kaldırılamadı."}.get(islem, "Güncellemeler yüklenemedi.")
@@ -351,8 +394,15 @@ class MagazaArka(QObject):
         kimlik, islem = self._kuyruk.pop(0)
         yer = "--system" if self._yuklu.get(kimlik, {}).get("yer") == "system" else "--user"
         if islem == "yukle":
-            komut = ["sh", "-c", "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && "
-                     f"exec flatpak install --user -y --noninteractive flathub {kimlik}"]
+            try:
+                # Her kurulumda yeniden okunur: ebeveyn süzgeci uygulama açıkken değişmiş olabilir
+                komut = kurulum_komutu(kimlik, ebeveyn_denetimi())
+            except ValueError as e:
+                self.bitti.emit(kimlik, islem, False, "Uygulama kimliği geçersiz.")
+                print("magaza:", e)
+                self._surec = None
+                self._sonraki()
+                return
         elif islem == "kaldir":
             komut = ["flatpak", "uninstall", yer, "-y", "--noninteractive", kimlik]
         elif islem == "deb-kur":
@@ -394,7 +444,10 @@ class MagazaArka(QObject):
         s.readyRead.connect(oku)
         s.finished.connect(son)
         self._surec = s
-        self.ilerleme.emit(kimlik, 1, "Parolanız bekleniyor…" if komut[0] == "pkexec" else "Hazırlanıyor…")
+        bekleme = "Hazırlanıyor…"
+        if komut[0] == "pkexec":
+            bekleme = "Yönetici onayı bekleniyor…" if "flatpak-kur" in komut else "Parolanız bekleniyor…"
+        self.ilerleme.emit(kimlik, 1, bekleme)
         s.start(komut[0], komut[1:])
 
     @Slot()

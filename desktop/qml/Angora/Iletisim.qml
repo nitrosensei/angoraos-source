@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic as C
 
 // Pencere içi iletişim kutusu (macOS "sheet" gibi üstten iner).
-// soru(baslik, metin, onayYazisi, onayFn, {alan: true, varsayilan: "", parola: false, tehlike: false})
+// soru(baslik, metin, onayYazisi, onayFn, {alan: true, varsayilan: "", adSec: false, parola: false, tehlike: false})
 C.Popup {
     id: d
     property string baslik
@@ -29,7 +29,12 @@ C.Popup {
         alanVar = !!sec.alan; parola = !!sec.parola; tehlike = !!sec.tehlike; tekDugme = !!sec.tek
         alan.text = sec.varsayilan || ""
         open()
-        if (alanVar) { alan.forceActiveFocus(); alan.selectAll() }
+        if (alanVar) {
+            alan.forceActiveFocus()
+            // sec.adSec: dosya adlandırmada yalnız ad seçilir, uzantı yerinde kalır; klasör ve ".gizli" dosyada hepsi
+            var n = sec.adSec ? alan.text.lastIndexOf(".") : -1
+            if (n > 0) alan.select(0, n); else alan.selectAll()
+        }
         // Klavye / Sesli Anlatım: odak düğmede (Enter basar, Esc vazgeçer); silme gibi tehlikeli işlemde "Vazgeç"te
         else (d.tehlike && !d.tekDugme ? iptalDugme : onayDugme).forceActiveFocus(Qt.TabFocusReason)
     }
