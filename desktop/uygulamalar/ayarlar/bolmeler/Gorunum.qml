@@ -36,13 +36,15 @@ Kaydirma {
             }
         }
         Grup {
-            Satir { baslik: "Vurgu rengi"; cizgi: false
+            Satir { baslik: "Vurgu rengi"
                     Repeater { model: renkler
                         Rectangle { required property var modelData
                             width: 20; height: 20; radius: 10; color: modelData; anchors.verticalCenter: parent.verticalCenter
                             border.width: Tema.vurgu == modelData ? 2 : 0; border.color: Tema.metin
                             Rectangle { anchors.centerIn: parent; width: 6; height: 6; radius: 3; color: "white"; visible: Tema.vurgu == modelData }
                             MouseArea { anchors.fill: parent; onClicked: Sistem.ayarla("vurgu", modelData) } } } }
+            Satir { baslik: "Simge görünümü"; aciklama: "Otomatik: simgeler açık ve koyu görünümü izler"; cizgi: false
+                    Secici { width: 160; secenekler: ["Otomatik", "Açık", "Koyu"]; currentIndex: a.simge_gorunumu || 0; onActivated: (i) => Sistem.ayarla("simge_gorunumu", i) } }
         }
         Grup {
             baslik: "Pencereler"

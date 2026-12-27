@@ -119,6 +119,8 @@ def _kwinrc_oku(bolum, anahtar, varsayilan=""):
 
 class AyarArka(QObject):
     depolamaHazir = Signal("QVariantMap")
+    kalintiHazir = Signal("QVariantMap")       # {paketler, cekirdekler, paketBoyut, onbellek, ayarKalan, toplam}
+    temizlikBitti = Signal(bool, str)          # (başarılı, iletisi)
     guncellemeDurumu = Signal(str, "QVariantList")    # durum: denetleniyor/hazir/guncel/yukleniyor/bitti/hata
     guncellemeBilgisi = Signal("QVariantMap")          # guncellemeBilgi() ile aynı yapı; işlem bitince gelir
     kullanicilarHazir = Signal("QVariantList")
@@ -215,6 +217,30 @@ class AyarArka(QObject):
             cop = int(c.split()[0]) if k == 0 and c.strip() else 0
             return {"toplam": t.total, "kullanilan": t.used, "bos": t.free, "bolumler": bolumler, "cop": cop}
         arka(is_, lambda d: self.depolamaHazir.emit(d or {}))
+
+    # ── Depolama → Sistem kalıntıları (forum #48) ──────────────
+    @Slot()
+    def kalintiHesapla(self):
+        """Kök yetkisi gerekmeden ölçülür: apt -s autoremove (benzetim), indirilmiş paket önbelleği ve kaldırılıp
+        ayar dosyası kalmış paketler. Silme işi kalintiTemizle'de, parola sorularak angora-yonetici temizle ile."""
+        arka(kalinti_olc, lambda d: self.kalintiHazir.emit(d or {}))
+
+    @Slot()
+    def kalintiTemizle(self):
+        def is_():
+            k, c = calistir(yetkili([YONETICI, "temizle"]), zaman=1800)
+            return k, c
+        def bitti(r):
+            k, c = r if r else (1, "")
+            if k == 0:
+                self.temizlikBitti.emit(True, "Sistem kalıntıları temizlendi.")
+            elif k in (126, 127):
+                self.temizlikBitti.emit(False, "")          # parola penceresi kapatıldı
+            else:
+                son = [x for x in (c or "").splitlines() if x.strip()]
+                self.temizlikBitti.emit(False, son[-1] if son else "Temizlik tamamlanamadı.")
+            self.kalintiHesapla()
+        arka(is_, bitti)
 
     # ── Hakkında: donanım listesi (angora-donanim rapor) ───────
     donanimHazir = Signal("QVariantList")
@@ -371,6 +397,25 @@ class AyarArka(QObject):
     def kapakAyarla(self, eylem):
         arka(lambda: calistir(yetkili([YONETICI, "kapak", eylem]), zaman=60),
              lambda r: self.sonuc.emit("kapak", r[0] == 0, "" if r[0] == 0 else (r[1].strip() or "Yönetici izni verilmedi.")))
+
+    # ── Hafif kip (angora/hafif.py): kullanıcı parçası Sistem.ayarla("hafif_kip"), sistem parçası burada ──
+    @Slot(result="QVariantMap")
+    def hafifBilgi(self):
+        """ram: MiB, onerilir: ≤ 4 GB, sistem: zram/hizmet parçası açık mı (/etc/angora/hafif-kip)."""
+        from . import hafif
+        mb = hafif.ram_mb()
+        return {"ram": mb, "onerilir": hafif.onerilir(mb), "sistem": hafif.sistem_acik_mi()}
+
+    @Slot(bool)
+    def hafifKipAyarla(self, ac):
+        """zram boyutu, Flatpak güncelleme sıklığı, cups-browsed; yönetici izni ister. Sonuç sonuc("hafif", …)."""
+        from . import hafif
+        if hafif.sistem_acik_mi() == bool(ac):
+            self.sonuc.emit("hafif", True, "")
+            return
+        arka(lambda: calistir(yetkili([YONETICI, "hafif-kip", "1" if ac else "0"]), zaman=120),
+             lambda r: self.sonuc.emit("hafif", bool(r) and r[0] == 0,
+                                       "" if r and r[0] == 0 else ((r[1].strip() if r else "") or "Yönetici izni verilmedi.")))
 
     # ── Wake-on-LAN (kablolu ağ kartı destekliyorsa) ───────────
     @Slot(result="QVariantList")
@@ -807,3 +852,34 @@ class AyarArka(QObject):
     def gorunumuSifirla(self):
         a = dict(araclar.VARSAYILAN)
         araclar.ayar_yaz(a)
+
+
+def _dpkg_boyutlari(paketler):
+    """Kurulu paketlerin Installed-Size toplamı (bayt)."""
+    if not paketler:
+        return 0
+    k, c = calistir(["dpkg-query", "-W", "-f", "${Installed-Size}\\n", *paketler], zaman=30)
+    return sum(int(x) for x in c.split() if x.isdigit()) * 1024
+
+
+def kalinti_ayristir(benzetim):
+    """`apt-get -s autoremove [--purge]` çıktısındaki "Remv/Purg paket [sürüm]" satırlarından paket adları (tekrarsız)."""
+    return list(dict.fromkeys(m.group(1) for m in re.finditer(r"^(?:Remv|Purg) (\S+)", benzetim or "", re.M)))
+
+
+def kalinti_olc():
+    k, c = calistir(["apt-get", "-s", "-o", "Debug::NoLocking=1", "autoremove", "--purge"], zaman=120)
+    paketler = kalinti_ayristir(c) if k == 0 else []
+    cekirdekler = [p for p in paketler if re.match(r"linux-(image|headers|modules)-\d", p)]
+    paketBoyut = _dpkg_boyutlari(paketler)
+    onbellek = 0
+    # Yalnız indirilmiş .deb'ler: /var/cache/apt/*.bin apt'nin her çağrıda yeniden kurduğu dizin, silinse de geri gelir
+    for yol in glob.glob("/var/cache/apt/archives/*.deb") + glob.glob("/var/cache/apt/archives/partial/*"):
+        try:
+            onbellek += os.path.getsize(yol)
+        except OSError:
+            pass
+    k, c = calistir(["dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package}\\n"], zaman=30)
+    ayarKalan = [x.split()[1] for x in c.splitlines() if x.startswith("rc ") and len(x.split()) > 1]
+    return {"paketler": paketler, "cekirdekler": cekirdekler, "paketBoyut": paketBoyut,
+            "onbellek": onbellek, "ayarKalan": len(ayarKalan), "toplam": paketBoyut + onbellek}

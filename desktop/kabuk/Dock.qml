@@ -18,7 +18,23 @@ Window {
     readonly property int cubukY: 8
     readonly property var tabanMerkez: { var l = [], x = 0; for (var i = 0; i < ogeler.length; i++) { var g = ogeler[i].ayrac ? 9 : boyut; l.push(x + g / 2); x += g + 4 } return l }
     readonly property real tabanGenislik: { var x = 0; for (var i = 0; i < ogeler.length; i++) x += (ogeler[i].ayrac ? 9 : boyut) + 4; return x - 4 + 12 }
-    width: tabanGenislik + Math.round(boyut * (buyutmeOrani - 1)) * 2 + 40
+    readonly property int istenenGenislik: Math.ceil(tabanGenislik) + Math.round(boyut * (buyutmeOrani - 1)) * 2 + 40
+    width: istenenGenislik
+    // Simgeler peş peşe gelirken KWin'in önceki boyut için gönderdiği bildirim yenisinden sonra işlenip pencereyi eski
+    // genişliğine döndürebiliyor: Dock iki yanından kırpık kalıyordu. Fark kapanana kadar istenen genişlik yeniden yazılır.
+    property int genislikDeneme: 0
+    onIstenenGenislikChanged: { genislikDeneme = 0; genislikBekci.restart() }
+    Timer {
+        id: genislikBekci
+        interval: 250
+        onTriggered: {
+            if (w.width === w.istenenGenislik || w.genislikDeneme >= 8) return
+            w.genislikDeneme++
+            console.warn("Dock genişliği", w.width, "istenen", w.istenenGenislik)
+            w.width = Qt.binding(function () { return w.istenenGenislik })
+            restart()
+        }
+    }
     height: boyut + 18 + ustBosluk
     LS.Window.layer: LS.Window.LayerTop
     LS.Window.anchors: LS.Window.AnchorBottom
@@ -39,10 +55,32 @@ Window {
         width: 1; height: 1
         LS.Window.layer: LS.Window.LayerBottom
         LS.Window.anchors: LS.Window.AnchorBottom | LS.Window.AnchorLeft | LS.Window.AnchorRight
-        LS.Window.exclusionZone: kabuk.dockGizle ? 0 : w.boyut + 18 + w.cubukY
+        LS.Window.exclusionZone: kabuk.dockGizle ? 0 : w.boyut + 10 + w.cubukY   // tam çubuğun üst kenarı: arada boşluk kalmaz
         LS.Window.keyboardInteractivity: LS.Window.KeyboardInteractivityNone
         LS.Window.scope: "angora-dock-alan"
     }
+
+    // Küçültme efekti (cin lambası / sıkıştır) pencereyi Dock'taki yerine çeksin: her pencerenin hedefi KWin'e bildirilir.
+    // Açık pencerenin hedefi, küçültülünce açılacak yuvadır (ayırıcının sağı); "uygulama simgesine küçült" açıkken simgesi.
+    readonly property var pencereYerleri: {
+        var r = {}, o = ogeler, m = tabanMerkez, b = boyut, p = Sistem.pencereler
+        if (m.length !== o.length || !o.length) return r
+        var sol = (width - tabanGenislik + 12) / 2, y = height - cubukY - 5 - b, ekle = o.length - 1, uyg = {}
+        function kutu(x) { return Qt.rect(Math.max(0, Math.round(sol + x - b / 2)), Math.max(0, y), b, b) }
+        for (var i = 0; i < o.length; i++) {
+            if (o[i].kucukPencere) r[o[i].pencere.id] = kutu(m[i])
+            else if (o[i].id === "indirilenler" || o[i].id === "cop") ekle = Math.min(ekle, i)
+            else uyg[o[i].id] = i
+        }
+        var simgeye = kabuk.a.kucult_simgeye === true
+        for (var j = 0; j < p.length; j++) {
+            if (r[p[j].id]) continue
+            var u = uyg[Sistem.pencereUygulamasi(p[j])]
+            r[p[j].id] = simgeye && u !== undefined ? kutu(m[u]) : kutu(m[ekle] - (b + 4) / 2)
+        }
+        return r
+    }
+    PencereYeri { pencere: w; yerler: w.pencereYerleri }
 
     // Gizlenme: otomatik gizlemede fare alt kenara gelince açılır; dokunmatikte (fare yok) alt kenardaki ince şeride
     // dokununca açılır, 4 sn dokunulmazsa yeniden gizlenir
@@ -50,7 +88,7 @@ Window {
     property bool dokunAcik: false
     Timer { id: dokunSure; interval: 4000; onTriggered: w.dokunAcik = false }
     function dokunuldu() { if (kabuk.dockGizle) { w.dokunAcik = true; dokunSure.restart() } }
-    readonly property bool acik: !kabuk.dockGizle || uzerinde || dokunAcik || kabuk.panel === "menu" && kabuk.menuDock
+    readonly property bool acik: !kabuk.dockGizle || uzerinde || dokunAcik || suruk >= 0 || onizleme.acik || kabuk.panel === "menu" && kabuk.menuDock
     property real kayma: acik ? 0 : boyut + 30
     Behavior on kayma { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
 
@@ -61,13 +99,68 @@ Window {
     }
     onUzerindeChanged: maskeGuncelle()
     onAcikChanged: maskeGuncelle()
-    onWidthChanged: maskeGuncelle()
+    onWidthChanged: { maskeGuncelle(); genislikBekci.restart() }
     onHeightChanged: maskeGuncelle()
     Component.onCompleted: Qt.callLater(maskeGuncelle)
 
-    readonly property var ogeler: {
+    // Liste her pencere olayında (odak, başlık…) yeniden hesaplanır; ama simgeler yalnız içerik gerçekten değişince
+    // yeniden kurulur: aynı listeyle kurmak bile Dock'u 60-120 ms donduruyordu
+    property var ogeler: []
+    property string ogelerIzi: ""
+    function ogeleriYaz() {
+        if (suruk >= 0 && !surukBitti) return      // sürüklenirken simgeler yeniden kurulmaz
+        var iz = JSON.stringify(hesaplanan, function (k, v) { return k === "pencere" ? [v.id, v.resim || ""] : v })
+        if (iz === ogelerIzi) return
+        ogelerIzi = iz
+        surukSifirla()
+        ogeler = hesaplanan
+    }
+
+    // Sabitlenen simgeleri sürükleyip sıralama: tutulan simge fareyi izler, aradakiler yana kayıp yer açar.
+    // Bırakınca yeni sıra ayara yazılır; simgeler yeni sırayla kurulana kadar bu görünüm korunur.
+    property int suruk: -1
+    property int surukHedef: -1
+    property real surukX: 0
+    property bool surukBitti: false
+    readonly property real simgeSol: (width - tabanGenislik + 12) / 2
+    function sabitMi(i) { return !!ogeler[i] && kabuk.dockListe.indexOf(ogeler[i].id) >= 0 }
+    function surukle(i, x) {
+        if (suruk < 0) { suruk = i; surukBitti = false; onizleme.kapat() }
+        surukX = x
+        var h = suruk, uzak = 1e9
+        for (var j = 0; j < ogeler.length; j++) {
+            var u = Math.abs(simgeSol + tabanMerkez[j] - x)
+            if (sabitMi(j) && u < uzak) { uzak = u; h = j }
+        }
+        surukHedef = h
+    }
+    function surukBirak() {
+        if (suruk < 0 || surukBitti) return
+        if (surukHedef === suruk) { surukSifirla(); ogeleriYaz(); return }
+        var sabit = kabuk.dockListe.slice(), id = ogeler[suruk].id, komsu = ogeler[surukHedef].id
+        sabit.splice(sabit.indexOf(id), 1)
+        sabit.splice(sabit.indexOf(komsu) + (surukHedef > suruk ? 1 : 0), 0, id)
+        surukBitti = true
+        surukSure.restart()
+        Sistem.ayarla(kabuk.dockAnahtar, sabit)
+    }
+    function surukSifirla() { surukSure.stop(); suruk = -1; surukHedef = -1; surukBitti = false }
+    Timer { id: surukSure; interval: 1500; onTriggered: { w.surukSifirla(); w.ogeleriYaz() } }
+
+    // Birden çok penceresi olan uygulamanın üstünde beklenince pencerelerinin görüntüleri
+    property Window onizleme: DockOnizleme { transientParent: null; screen: w.screen; dock: w }
+    onHesaplananChanged: ogeleriYaz()
+    // Küçültülmüş pencerenin adı (şarkı, sekme…) simgeler kurulmadan da güncel kalır
+    function ogeAdi(o) {
+        if (o.kucukPencere) {
+            var p = Sistem.pencereler
+            for (var i = 0; i < p.length; i++) if (p[i].id === o.pencere.id) return p[i].ad || o.ad || ""
+        }
+        return o.ad || o.id || ""
+    }
+    readonly property var hesaplanan: {
         var _uygulamalar = Sistem.uygulamalar      // uygulama listesi geç yüklenirse (tablet) Dock yeniden kurulur
-        var l = [{ id: "launchpad", ad: "Launchpad", simge: "angora-launchpad" }]
+        var l = [{ id: "launchpad", ad: "Uygulamalar", simge: "angora-launchpad" }]
         var sabit = kabuk.dockListe
         var var_ = {}
         for (var i = 0; i < sabit.length; i++) {
@@ -98,7 +191,7 @@ Window {
             for (var k2 = 0; k2 < p.length; k2++) {
                 if (!p[k2].kucuk) continue
                 var su = Sistem.uygulama(Sistem.pencereUygulamasi(p[k2]))
-                l.push({ id: "pencere:" + p[k2].id, kucukPencere: true, pencere: p[k2], ad: p[k2].ad || (su && su.ad) || "",
+                l.push({ id: "pencere:" + p[k2].id, kucukPencere: true, pencere: p[k2], ad: (su && su.ad) || "",
                          simge: su && su.simge ? su.simge : (p[k2].sinif ? p[k2].sinif.toLowerCase() : "application-x-executable") })
             }
         }
@@ -114,7 +207,13 @@ Window {
     Timer { interval: 3000; running: true; repeat: true; onTriggered: w.copBos = Dosya.copBosMu() }
 
     property real fareX: -1000
-    HoverHandler { id: hov; onPointChanged: w.fareX = point.position.x; onHoveredChanged: if (!hovered) w.fareX = -1000 }
+    // Büyütme girişte ve çıkışta yumuşak açılır/kapanır; çıkarken son fare yeri korunur, simgeler oradan söner
+    property real buyume: hov.hovered && suruk < 0 ? 1 : 0
+    Behavior on buyume { NumberAnimation { duration: Tema.sure(140); easing.type: Easing.OutCubic } }
+    // Büyütme eğrisinin (kosinüs) integrali. Her simge, kapladığı aralığın ortalaması kadar büyür: böylece simgelerin
+    // toplam genişliği fare gezerken sabit kalır (tek noktadan ölçünce toplam birkaç piksel oynuyor, şerit titriyordu)
+    function egriAlani(t) { var r = boyut * 2.6; return r * 2 / Math.PI * Math.sin(Math.max(-1, Math.min(1, t / r)) * Math.PI / 2) }
+    HoverHandler { id: hov; onPointChanged: if (hovered) w.fareX = point.position.x }
     // Gizli Dock'u dokunarak açma (fare zaten üzerine gelince açar)
     MouseArea {
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -129,7 +228,7 @@ Window {
 
         Rectangle {
             id: cubuk
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.alignWhenCentered: false
             anchors.bottom: parent.bottom; anchors.bottomMargin: w.cubukY
             width: satir.width + 12; height: w.boyut + 10
             radius: 18
@@ -148,7 +247,7 @@ Window {
 
         Row {
             id: satir
-            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.alignWhenCentered: false
             anchors.bottom: parent.bottom; anchors.bottomMargin: w.cubukY + 5
             spacing: 4
             Repeater {
@@ -174,19 +273,30 @@ Window {
                     Timer { running: oge.aciliyor; interval: 8000; onTriggered: oge.aciliyor = false }
                     readonly property var rozet: oge.ozel ? null : w.rozetler[modelData.id] || null
                     readonly property real olcek: {
-                        if (ayrac || w.buyutmeOrani <= 1 || w.fareX < -500) return 1
-                        var dx = Math.abs(w.fareX - ((w.width - w.tabanGenislik + 12) / 2 + w.tabanMerkez[index]))
-                        var r = w.boyut * 2.6
-                        return dx > r ? 1 : 1 + (w.buyutmeOrani - 1) * Math.cos(dx / r * Math.PI / 2)
+                        if (ayrac || w.buyutmeOrani <= 1 || w.buyume <= 0) return 1
+                        var dx = (w.width - w.tabanGenislik + 12) / 2 + w.tabanMerkez[index] - w.fareX, y = w.boyut / 2 + 2
+                        return 1 + (w.buyutmeOrani - 1) * w.buyume * (w.egriAlani(dx + y) - w.egriAlani(dx - y)) / (2 * y)
                     }
                     property real ziplama: 0
+                    readonly property bool surukleniyor: w.suruk === index
+                    z: surukleniyor ? 2 : 0
+                    transform: Translate {
+                        x: oge.surukleniyor ? (w.surukBitti ? w.tabanMerkez[w.surukHedef] - w.tabanMerkez[oge.index]
+                                                            : w.surukX - w.simgeSol - w.tabanMerkez[oge.index])
+                                            : oge.yerAc
+                    }
+                    property real yerAc: {
+                        var i = index, s = w.suruk, h = w.surukHedef
+                        if (s < 0 || i === s) return 0
+                        return i > s && i <= h ? -(w.boyut + 4) : i < s && i >= h ? w.boyut + 4 : 0
+                    }
+                    Behavior on yerAc { enabled: w.suruk >= 0; NumberAnimation { duration: Tema.sure(160); easing.type: Easing.OutCubic } }
                     // Sesli Anlatım: uygulama adı, açık mı, okunmamış sayısı
                     Accessible.role: ayrac ? Accessible.Separator : Accessible.Button
-                    Accessible.name: ayrac ? "" : (modelData.ad || modelData.id || "")
+                    Accessible.name: ayrac ? "" : w.ogeAdi(modelData)
                     Accessible.description: (calisiyor ? "açık" : "") + (rozet && rozet.sayi ? (calisiyor ? ", " : "") + rozet.sayi + " yeni" : "")
                     width: ayrac ? 9 : w.boyut * olcek
                     height: w.boyut
-                    Behavior on width { enabled: w.fareX < -500; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
 
                     Rectangle { visible: oge.ayrac; width: 1; height: w.boyut - 12; anchors.centerIn: parent; color: Tema.koyu ? "#40FFFFFF" : "#30000000" }
 
@@ -196,7 +306,7 @@ Window {
                         kaynakBoyut: Math.round(w.boyut * w.buyutmeOrani * 2)
                         visible: !oge.ayrac && !(oge.kucukPencere && kucukResim.status === Image.Ready)
                         boyut: w.boyut * oge.olcek
-                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.horizontalCenter: parent.horizontalCenter; anchors.alignWhenCentered: false
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: oge.ziplama
                         ad: oge.modelData.simge || ""
@@ -239,7 +349,8 @@ Window {
                     // "…" ile kısalır (uygulama adı sondan, pencere başlığı ortadan); kenardaki simgelerde içeri kayar
                     Rectangle {
                         id: balon
-                        visible: fa.containsMouse && !oge.ayrac && kabuk.panel !== "menu"
+                        visible: fa.containsMouse && !oge.ayrac && kabuk.panel !== "menu" && w.suruk < 0
+                                 && w.onizleme.kimlik !== oge.modelData.id
                         readonly property real ogeX: satir.x + oge.x
                         x: Math.max(8 - ogeX, Math.min(w.width - width - 8 - ogeX, (oge.width - width) / 2))
                         y: parent.height - simge.height - height - 12
@@ -248,7 +359,7 @@ Window {
                         color: Tema.koyu ? "#E62C2C2E" : "#F2F6F6F8"; border.color: Tema.koyu ? "#40FFFFFF" : "#22000000"
                         Text { id: ipucu; anchors.centerIn: parent; width: Math.min(implicitWidth, balon.width - 24)
                                elide: oge.kucukPencere ? Text.ElideMiddle : Text.ElideRight
-                               text: oge.modelData.ad || ""; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: Tema.yz(12) }
+                               text: w.ogeAdi(oge.modelData); color: Tema.metin; font.family: Tema.yazi; font.pixelSize: Tema.yz(12) }
                     }
                     // Rozet (okunmamış sayısı) — macOS kırmızı yuvarlak, sağ üstte
                     Rectangle {
@@ -302,9 +413,30 @@ Window {
                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                         // Dokunmatik: basılı tutunca sağ tık menüsü (Aç, pencereler, Dock'ta Tut / Kaldır, Çık…)
                         pressAndHoldInterval: 450
-                        onPressed: w.dokunuldu()
-                        onPressAndHold: (m) => { if (m.button === Qt.LeftButton) w.menu(oge, false) }
+                        preventStealing: true
+                        property real basX: 0
+                        property bool suruklendi: false
+                        onPressed: (m) => { w.dokunuldu(); basX = mapToItem(null, m.x, 0).x; suruklendi = false }
+                        onPositionChanged: (m) => {
+                            if (!(m.buttons & Qt.LeftButton)) return
+                            var x = mapToItem(null, m.x, 0).x
+                            if (!suruklendi) {
+                                if (Math.abs(x - basX) < 12 || w.suruk >= 0 || kabuk.panel === "menu" || !w.sabitMi(oge.index)) return
+                                suruklendi = true
+                            }
+                            w.surukle(oge.index, x)
+                        }
+                        onReleased: if (suruklendi) w.surukBirak()
+                        onCanceled: if (suruklendi) { w.surukSifirla(); w.ogeleriYaz() }
+                        onContainsMouseChanged: {
+                            if (containsMouse && w.suruk < 0 && oge.pencereler.length > 0 && kabuk.panel === "")
+                                w.onizleme.bekle(oge.modelData.id, (Screen.width - w.width) / 2 + w.simgeSol + w.tabanMerkez[oge.index])
+                            else w.onizleme.birak()
+                        }
+                        onPressAndHold: (m) => { if (m.button === Qt.LeftButton && !suruklendi) w.menu(oge, false) }
                         onClicked: (m) => {
+                            if (suruklendi) return
+                            w.onizleme.kapat()
                             var id = oge.modelData.id
                             if (m.button === Qt.RightButton) { w.menu(oge, (m.modifiers & Qt.AltModifier) !== 0); return }
                             kabuk.kapat()
@@ -356,7 +488,7 @@ Window {
                  { ayrac: true },
                  { yazi: "Çöp Sepetini Boşalt", tehlike: true, devre: w.copBos, eylem: function () { Dosya.copuBosalt() } }]
         } else if (u.id === "launchpad") {
-            l = [{ yazi: "Launchpad'i Aç", eylem: function () { kabuk.ac("launchpad", undefined, w.ekranAd) } },
+            l = [{ yazi: "Uygulamalar'ı Aç", eylem: function () { kabuk.ac("launchpad", undefined, w.ekranAd) } },
                  { yazi: "Dock Ayarları…", eylem: function () { Sistem.ayarlariAc("dock") } }]
         } else if (oge.kucukPencere) {
             // Küçültülmüş pencere: geri aç ya da kapat

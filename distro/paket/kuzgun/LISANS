@@ -1,0 +1,17 @@
+Kuzgun Ücretsiz Kullanım Lisansı
+Telif Hakkı (C) 2026 NitroByte. Tüm hakları saklıdır.
+
+Kuzgun, NitroByte'ın yapay zekâ yazılım ajanıdır. AngoraOS ile birlikte dağıtılan bu sürüm ÜCRETSİZDİR.
+Kuzgun, AngoraOS'un GNU GPL v3 kapsamındaki kaynak kodunun parçası değildir; kendi lisansıyla gelir.
+
+1. Bu yazılımı kişisel, eğitim ve ticari amaçla ücretsiz kurabilir ve kullanabilirsiniz.
+2. Değiştirilmemiş hâliyle, AngoraOS ile ya da bu lisans metniyle birlikte, ücret almadan yeniden
+   dağıtabilirsiniz. Değiştirilmiş sürümler "Kuzgun" adı ve NitroByte markalarıyla dağıtılamaz.
+3. Kuzgun, NitroByte'ın Kuzgun hizmetine (kuzgun.nitrobyte.com.tr) ya da sizin belirlediğiniz bir model
+   sunucusuna bağlanır. Hizmetin kullanımı hizmetin kendi koşullarına tabidir.
+4. Yazılım "OLDUĞU GİBİ" sunulur; yasaların izin verdiği ölçüde hiçbir garanti verilmez ve NitroByte
+   kullanımdan doğan zararlardan sorumlu tutulamaz.
+
+Kuzgun'un kullandığı açık kaynak kitaplıklar (httpx, rich, prompt-toolkit, mcp, starlette, uvicorn,
+websockets, html2text ve bağımlılıkları) kendi lisanslarıyla gelir; lisans metinleri
+/opt/kuzgun/lib/python3*/site-packages/*.dist-info altındadır.

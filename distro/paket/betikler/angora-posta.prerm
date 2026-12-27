@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || exit 0
+systemctl --global disable angora-posta-bekci.service >/dev/null 2>&1 || true
+rm -rf /usr/share/angora-ekler/posta/posta/__pycache__

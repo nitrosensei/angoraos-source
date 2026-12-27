@@ -1,0 +1,202 @@
+#!/usr/bin/python3 -I
+"""Giriş ekranında (SDDM) parmak izi: parolayla aynı anda beklenir, hangisi önce gelirse oturumu o açar.
+
+  angora-giris-parmak izle   (kök hizmet; giriş ekranı açılınca PAM başlatır, giriş ekranı kapanınca biter)
+  angora-giris-parmak onay   (sddm PAM yığını, pam_exec) Bu kullanıcının parmağı az önce tanındıysa 0
+
+SDDM'nin PAM konuşması tek sıralıdır: pam_fprintd doğrudan eklenirse parola alanı parmak beklerken kilitlenir. Bunun
+yerine okuyucuyu bu hizmet dinler. Tanıyınca yalnız kökün okuyabildiği, birkaç saniye geçerli, tek kullanımlık bir
+onay bırakır; tema bunu durum dosyasından öğrenip boş parolayla giriş ister, PAM onayı bulup tüketir. Temanın yazacağı
+hiçbir şey onay yerine geçmez. Onay yoksa parola her zamanki gibi sorulur.
+"""
+import configparser
+import glob
+import json
+import os
+import pwd
+import select
+import subprocess
+import sys
+import time
+
+DIZIN = "/run/angora-giris"
+DURUM = DIZIN + "/durum.json"          # herkes okur (tema)
+ONAY = DIZIN + "/onay"                 # yalnız kök
+GECERLI_SN = 10
+EN_COK_YANLIS = 5
+KAYITLAR = "/var/lib/fprint"
+YARDIMCI = "/usr/lib/angora/angora-parmak"
+
+
+def yaz(yol, metin, kip):
+    gecici = yol + ".yeni"
+    try:
+        os.unlink(gecici)
+    except FileNotFoundError:
+        pass
+    fd = os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, kip)
+    with os.fdopen(fd, "w") as f:
+        os.fchmod(f.fileno(), kip)
+        f.write(metin)
+    os.replace(gecici, yol)
+
+
+def sil(yol):
+    try:
+        os.unlink(yol)
+    except FileNotFoundError:
+        pass
+
+
+def istiyor(k):
+    """Ayarlar → Parmak İzi ve Şifre'deki anahtar kapatılmışsa giriş ekranında da sorulmaz."""
+    try:
+        fd = os.open(os.path.join(k.pw_dir, ".config/angora/ayarlar.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            a = json.loads(f.read(4 << 20))
+        return not (isinstance(a, dict) and a.get("parmakKilit") is False)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def kullanici():
+    """Kayıtlı parmağı olan hesap; birden çoksa en son giren."""
+    adaylar = []
+    for d in sorted(glob.glob(KAYITLAR + "/*/")):
+        ad = os.path.basename(d.rstrip("/"))
+        try:
+            k = pwd.getpwnam(ad)
+        except KeyError:
+            continue
+        if k.pw_uid >= 1000 and glob.glob(glob.escape(d) + "*/*/*") and istiyor(k):
+            adaylar.append(ad)
+    if len(adaylar) > 1:
+        c = configparser.ConfigParser(interpolation=None)
+        try:
+            c.read("/var/lib/sddm/state.conf")
+            son = c.get("Last", "User", fallback="").strip()
+        except configparser.Error:
+            son = ""
+        return son if son in adaylar else None
+    return adaylar[0] if adaylar else None
+
+
+def giris_ekrani():
+    for y in glob.glob("/run/systemd/sessions/*"):
+        if not os.path.isfile(y):   # "4.ref" bir boru (FIFO): açmak sonsuza dek bekletir
+            continue
+        try:
+            with open(y) as f:
+                s = dict(x.rstrip("\n").split("=", 1) for x in f if "=" in x)
+        except OSError:
+            continue
+        if s.get("CLASS") == "greeter" and s.get("ACTIVE") == "1":
+            return True
+    return False
+
+
+def izle():
+    os.makedirs(DIZIN, mode=0o755, exist_ok=True)
+    sil(ONAY)
+    ad = kullanici()
+    if not ad:
+        sil(DURUM)
+        return 0
+    son = time.monotonic() + 20
+    while not giris_ekrani():
+        if time.monotonic() > son:
+            return 0
+        time.sleep(0.3)
+    sira, yanlis, hata = 0, 0, 0
+
+    def durum(d):
+        nonlocal sira
+        sira += 1
+        yaz(DURUM, json.dumps({"kullanici": ad, "durum": d, "sira": sira}), 0o644)
+
+    surec = None
+    try:
+        while giris_ekrani() and yanlis < EN_COK_YANLIS and hata < 5:
+            surec = subprocess.Popen([YARDIMCI, "dogrula", "--kullanici", ad], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(surec.stdout.fileno(), False)
+            tampon, tanindi, acik = b"", False, True
+            durum("bekliyor")
+            while acik and yanlis < EN_COK_YANLIS and not tanindi:
+                hazir = select.select([surec.stdout], [], [], 1)[0]
+                if not giris_ekrani():
+                    return 0
+                if not hazir:
+                    continue
+                parca = os.read(surec.stdout.fileno(), 65536)
+                acik = bool(parca)
+                tampon += parca
+                while b"\n" in tampon:
+                    satir, tampon = tampon.split(b"\n", 1)
+                    try:
+                        sonuc = json.loads(satir).get("sonuc")
+                    except (ValueError, AttributeError):
+                        continue
+                    if sonuc == "verify-match":
+                        tanindi = True
+                    elif sonuc == "verify-no-match":
+                        yanlis += 1
+                        durum("tanimadi")
+            kapat(surec)
+            surec = None
+            if tanindi:
+                yaz(ONAY, "%s %f" % (ad, time.monotonic()), 0o600)
+                durum("tanindi")
+                for _ in range(GECERLI_SN * 5):         # oturum açılınca giriş ekranı etkinliğini yitirir
+                    time.sleep(0.2)
+                    if not giris_ekrani():
+                        return 0
+                sil(ONAY)
+                hata += 1
+            elif yanlis < EN_COK_YANLIS:
+                hata += 1
+                time.sleep(1)
+        durum("dur")
+        while giris_ekrani():
+            time.sleep(1)
+        return 0
+    finally:
+        if surec:
+            kapat(surec)
+        sil(ONAY)
+        sil(DURUM)
+
+
+def kapat(surec):
+    """Standart girdi kapanınca yardımcı okuyucuyu bırakıp çıkar."""
+    try:
+        surec.stdin.close()
+        surec.wait(3)
+    except (OSError, subprocess.TimeoutExpired):
+        surec.kill()
+        surec.wait()
+    surec.stdout.close()
+
+
+def onay():
+    if os.geteuid() != 0 or os.environ.get("PAM_SERVICE") != "sddm" or os.environ.get("PAM_TYPE") != "auth":
+        return 1
+    try:
+        fd = os.open(ONAY, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            sahip = os.fstat(f.fileno()).st_uid
+            ad, zaman = f.read(300).rsplit(" ", 1)
+        os.unlink(ONAY)                                 # tek kullanımlık: iki denemeden yalnız biri silebilir
+        yas = time.monotonic() - float(zaman)
+    except (OSError, ValueError):
+        return 1
+    return 0 if sahip == 0 and ad == os.environ.get("PAM_USER") and 0 <= yas <= GECERLI_SN else 1
+
+
+if __name__ == "__main__":
+    is_ = {"izle": izle, "onay": onay}.get(sys.argv[1] if len(sys.argv) == 2 else "")
+    if not is_:
+        sys.exit(__doc__)
+    sys.exit(is_())

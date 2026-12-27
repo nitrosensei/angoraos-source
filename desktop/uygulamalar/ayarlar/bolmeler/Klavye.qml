@@ -34,10 +34,10 @@ Kaydirma {
             visible: Sistem.durum.mobil !== true || Sistem.ayarlar.masaustu_kipi === true
             baslik: "Klavye kısayolları"
             Repeater {
-                model: [["Meta", "Launchpad"], ["Meta+Space", "Spotlight"], ["Meta+D", "Dikte"], ["Ctrl+Q", "Uygulamadan çık"], ["Meta+M", "Pencereyi küçült"],
+                model: [["Meta", "Uygulamalar"], ["Meta+Space", "Spotlight"], ["Meta+K", "Kuzgun Asistan"], ["Meta+D", "Dikte"], ["Ctrl+Q", "Uygulamadan çık"], ["Meta+M", "Pencereyi küçült"],
                         ["Meta+↑", "Pencereyi büyüt"], ["Meta+← / →", "Pencereyi yarım ekrana yerleştir"], ["Alt+Tab", "Pencereler arasında geçiş"],
-                        ["Meta+L", "Ekranı kilitle"], ["Print", "Ekran görüntüsü"]].filter(function (s) { return s[1] !== "Dikte" || (Sistem.durum.mikrofonVar === true && Sistem.durum.dikteVar === true) })
-                Satir { required property var modelData; required property int index; baslik: modelData[1]; cizgi: index < 8 + (Sistem.durum.mikrofonVar === true && Sistem.durum.dikteVar === true ? 1 : 0)
+                        ["Meta+L", "Ekranı kilitle"], ["Print", "Ekran görüntüsü"], ["Meta+Shift+P", "Angora Kalem (ekrana çiz)"]].filter(function (s) { return s[1] !== "Dikte" || (Sistem.durum.mikrofonVar === true && Sistem.durum.dikteVar === true) })
+                Satir { required property var modelData; required property int index; baslik: modelData[1]; cizgi: index < 9 + (Sistem.durum.mikrofonVar === true && Sistem.durum.dikteVar === true ? 1 : 0)
                         Rectangle { width: kt.implicitWidth + 14; height: 22; radius: 5; color: Tema.yuzey2; border.color: Tema.cizgi
                                     Text { id: kt; anchors.centerIn: parent; text: modelData[0]; color: Tema.metin; font.family: Tema.mono; font.pixelSize: 11 } } }
             }

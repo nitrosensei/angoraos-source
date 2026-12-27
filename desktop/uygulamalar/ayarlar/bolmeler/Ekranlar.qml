@@ -345,7 +345,8 @@ Kaydirma {
         Grup {
             visible: Sistem.durum.parlaklik >= 0
             Satir { baslik: "Parlaklık"; cizgi: false
-                    Kaydirici { width: 260; solSimge: Tema.i.parlak; deger: Sistem.durum.parlaklik / 100; onSurukleniyor: (d) => Sistem.parlaklikAyarla(Math.round(d * 100)) } }
+                    Kaydirici { width: 260; solSimge: Tema.i.parlak; id: ekParlak; onSurukleniyor: (d) => Sistem.parlaklikAyarla(Math.round(d * 100))
+                                Binding on deger { when: !ekParlak.basili; value: Sistem.durum.parlaklik / 100 } } }
         }
         Grup {
             baslik: "Gece Işığı"

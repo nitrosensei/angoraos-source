@@ -35,6 +35,9 @@ Window {
         Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Tema.koyu ? "#20FFFFFF" : "#14000000" }
     }
 
+    // Menü açıkken çubuğun boş yerine tıklamak menüyü kapatır (o sırada katman çubuğu örtmez)
+    MouseArea { anchors.fill: parent; onPressed: if (kabuk.panel !== "") kabuk.kapat() }
+
     component Oge: Rectangle {
         id: o
         property string panelAdi
@@ -54,8 +57,7 @@ Window {
             onClicked: { var p = o.mapToItem(null, 0, 0); kabuk.ekranSec(w.ekranAd); if (o.panelAdi) kabuk.ac(o.panelAdi, p.x, w.ekranAd); o.tik() }
             onContainsMouseChanged: {
                 // Bir menü açıkken diğer menü başlığına gelince o açılır (macOS davranışı)
-                var menuMu = function (a) { return ["logo", "uygulama", "pencere"].indexOf(a) >= 0 || String(a).indexOf("amenu:") === 0 }
-                if (containsMouse && o.panelAdi && menuMu(o.panelAdi) && menuMu(kabuk.panel) && kabuk.panel !== o.panelAdi && kabuk.panelEkrani === w.ekranAd)
+                if (containsMouse && kabuk.cubukMenusuMu(o.panelAdi) && kabuk.cubukMenusuMu(kabuk.panel) && kabuk.panel !== o.panelAdi && kabuk.panelEkrani === w.ekranAd)
                     kabuk.ac(o.panelAdi, o.mapToItem(null, 0, 0).x, w.ekranAd)
             }
         }
@@ -98,6 +100,23 @@ Window {
         Oge { visible: Sistem.durum.dikteVar === true && Sistem.durum.mikrofonVar === true; onTik: Sistem.dikte(); ad: Sistem.durum.dikteAcik ? "Dikteyi durdur" : "Dikte"
             Simge { anchors.verticalCenter: parent.verticalCenter; kod: Tema.i.mikrofon; boyut: 16
                     color: Sistem.durum.dikteAcik ? Tema.kirmizi : w.yaziRenk } }
+        // Takılı USB bellekler: tıklayınca her biri için Dosyalar'da Aç / Güvenle Çıkar
+        Oge { id: usbOge
+            readonly property var l: typeof Usb !== "undefined" ? Usb.aygitlar : []
+            visible: l.length > 0 && kabuk.a.menu_usb !== false
+            ad: l.length === 1 ? "USB bellek: " + l[0].ad : l.length + " USB bellek takılı"
+            onTik: {
+                var m = []
+                for (var i = 0; i < usbOge.l.length; i++) (function (d) {
+                    if (m.length) m.push({ ayrac: true })
+                    m.push({ yazi: d.ad + (d.boyut ? "  ·  " + d.boyut : ""), devre: true })
+                    m.push({ yazi: "Dosyalar'da Aç", devre: d.cikariliyor, eylem: function () { Usb.ac(d.aygit) } })
+                    m.push({ yazi: d.cikariliyor ? "Çıkarılıyor…" : "Güvenle Çıkar", devre: d.cikariliyor, eylem: function () { Usb.cikar(d.aygit) } })
+                })(usbOge.l[i])
+                var p = usbOge.mapToItem(null, 0, 0)
+                kabuk.menuGoster(p.x, kabuk.ustYukseklik + 2, m, w.ekranAd)
+            }
+            Simge { anchors.verticalCenter: parent.verticalCenter; kod: Tema.i.usb; boyut: 16; color: w.yaziRenk } }
         Oge { visible: Sistem.durum.pil >= 0; panelAdi: "pil"; ad: "Pil, yüzde " + Sistem.durum.pil + (Sistem.durum.sarj ? ", şarj oluyor" : "")
             Row { spacing: 4; anchors.verticalCenter: parent.verticalCenter
                 Text { visible: kabuk.a.pil_yuzde !== false; text: "%" + Sistem.durum.pil; color: w.yaziRenk; font.family: Tema.yazi; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
@@ -144,6 +163,11 @@ Window {
                 Text { text: "Tablet"; color: w.yaziRenk; font.family: Tema.yazi; font.pixelSize: 12; font.weight: Font.DemiBold
                        anchors.verticalCenter: parent.verticalCenter } }
             }
+        // Kuzgun Asistan (desktop/asistan): hizmet kapalıysa D-Bus başlatır; Meta+K ile aynı
+        Oge { visible: (kabuk.a.asistan || {}).menu_simgesi !== false; ad: "Kuzgun Asistan"
+              onTik: Sistem.calistir(["dbus-send", "--session", "--type=method_call", "--dest=org.angoraos.Asistan",
+                                      "/Asistan", "org.angoraos.Asistan.Degistir"])
+            Simge { anchors.verticalCenter: parent.verticalCenter; kod: 0xF0674; boyut: 16; color: w.yaziRenk } }   // mdi-creation (ışıltı)
         Oge { panelAdi: "spotlight"; ad: "Ara (Spotlight)"
             Simge { anchors.verticalCenter: parent.verticalCenter; kod: Tema.i.ara; boyut: 16; color: w.yaziRenk } }
         Oge { panelAdi: "denetim"; ad: "Denetim Merkezi"

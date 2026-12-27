@@ -1,0 +1,29 @@
+#!/usr/bin/python3 -I
+"""AMD hız/voltaj ayarını açar ya da kapatır (amdgpu.ppfeaturemask, PP_OVERDRIVE). Yönetici parolası ister; yeniden
+başlatınca geçerli olur.   grafik-hizasirtma ac|kapat"""
+import os
+import subprocess
+import sys
+
+DOSYA = "/etc/modprobe.d/angora-grafik.conf"
+
+
+def main(a):
+    if a == ["ac"]:
+        with open("/sys/module/amdgpu/parameters/ppfeaturemask", encoding="ascii") as f:
+            m = int(f.read(), 0) & 0xFFFFFFFF | 0x4000
+        with open(DOSYA, "w", encoding="utf-8") as f:
+            f.write("# Ekran Kartı uygulaması: AMD hız ve voltaj ayarı (kapatmak için uygulamadan ya da bu dosyayı silerek)\n"
+                    "options amdgpu ppfeaturemask=0x%08x\n" % m)
+        os.chmod(DOSYA, 0o644)
+    elif a == ["kapat"]:
+        if os.path.exists(DOSYA):
+            os.unlink(DOSYA)
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return subprocess.run(["/usr/sbin/update-initramfs", "-u"], check=False, stdout=subprocess.DEVNULL).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

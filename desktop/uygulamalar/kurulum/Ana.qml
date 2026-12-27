@@ -330,7 +330,7 @@ Window {
         l.push({ id: "dene", s: Sistem.kaynakYolu("angora-simge.svg"), b: t("Kurmadan Dene"), a: t("Hiçbir şeyi değiştirmeden AngoraOS'u bu bellekten çalıştırın.") })
         l.push({ id: "izlence", s: Sistem.kaynakYolu("aygit/disk.svg"), b: t("Disk İzlencesi"), a: t("Diskleri inceleyin, onarın ya da bölümleyin.") })
         if (Kurulum.kurtarma || angoraDiskler.length > 0)
-            l.push({ id: "terminal", s: "org.gnome.Console", b: t("Terminal"), a: t("Komutlarla ileri düzey onarım yapın.") })
+            l.push({ id: "terminal", s: "angora-terminal", b: t("Terminal"), a: t("Komutlarla ileri düzey onarım yapın.") })
         return l
     }
     function yedekAc() {

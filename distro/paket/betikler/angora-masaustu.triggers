@@ -1,2 +1,4 @@
 # Angora kaynak ağacına (hangi Angora paketinden gelirse gelsin) dosya eklenince/değişince masaüstü yeniden uygulanır
 interest-noawait /usr/share/angora/kaynak
+# alsa-ucm-conf güncellenince mikrofon düzeltmesi yeniden uygulanır (angora-ses-duzelt)
+interest-noawait /usr/share/alsa/ucm2/HDA

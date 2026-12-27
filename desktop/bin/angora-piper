@@ -174,7 +174,7 @@ def soyle(metin, hiz, ses):
         espeak(metin, hiz)
         return
     oran, f = a
-    oynat = subprocess.Popen(["pw-play", "--rate", str(oran), "--channels", "1", "--format", "s16", "-"],
+    oynat = subprocess.Popen(["pw-play", "--raw", "--rate", str(oran), "--channels", "1", "--format", "s16", "-"],
                              stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         while True:

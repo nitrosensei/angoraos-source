@@ -212,7 +212,7 @@ Pencere {
             anchors.horizontalCenter: parent.horizontalCenter
             y: p.kompakt ? p.ustSerit + Math.max(0, (sahne.height - p.ustSerit - p.altSerit - height) / 2) : 6
             ayar: p.m
-            canli: !p.yuzGoruluyor
+            canli: !p.yuzGoruluyor && !Tema.hafif      // Hafif kip: boşta nefes alma/göz kırpma çizimi yok
             // Tablet (PowerVR GE8320): boşta 30 kare/sn; canlı taklitte kamera + yüz izleme işlemciyi, çizim GPU'yu
             // paylaşır → kenar yumuşatma kapanır, sahne yalnız yeni yüz verisi geldikçe (~15 kare/sn) çizilir
             kareAraligi: p.tabletKipi ? 33 : 0

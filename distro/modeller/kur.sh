@@ -19,6 +19,8 @@ find "$D" -maxdepth 1 \( -name 'lib*.so*' -o -name 'whisper-*' \) -delete
 cp -a "$M"/dikte-ikili/. "$D/"
 install -m644 "$M/whisper/ggml-silero-v6.2.0.bin" "$D/"
 rm -f "$D/model.bin"     # eski tek model düzeni
+# Uyandırma sözcüğü doğrulaması (angora/dikte.py: KUCUK)
+install -m644 "$M/whisper/ggml-small-q5_1.bin" "$D/"
 
 # ── Piper (piper1-gpl) + Türkçe ses ───────────────────────────────
 P="$R/usr/lib/angora/piper"
@@ -81,6 +83,21 @@ AddVoice "tr" "MALE1" "tr_TR-dfki-medium"
 DefaultVoice "tr_TR-dfki-medium"
 EOF
 install -Dm644 "$M/dikte-ikili/LICENSE-whisper.cpp" "$R/usr/share/doc/angora/LISANS-whisper.cpp.txt"
+
+# ── Vosk: Kuzgun Asistan'ın uyandırma sözcüğü (angora_asistan/vosk_kitaplik.py ctypes ile çağırır) ──
+GECICI="$(mktemp -d)"; trap 'rm -rf "$GECICI"' EXIT
+python3 -I -m zipfile -e "$M"/vosk/vosk-*.whl "$GECICI/kitaplik"
+python3 -I -m zipfile -e "$M"/vosk/vosk-model-small-tr-0.3.zip "$GECICI/model"
+install -Dm755 "$GECICI/kitaplik/vosk/libvosk.so" "$R/usr/lib/angora/vosk/libvosk.so"
+V="$R/usr/share/angora/asistan/vosk-tr"
+rm -rf "$V"; mkdir -p "$(dirname "$V")"
+cp -r "$GECICI/model/vosk-model-small-tr-0.3" "$V"
+chmod -R u=rwX,go=rX "$V"
+cat > "$R/usr/share/doc/angora/LISANS-vosk.txt" <<'EOF'
+Vosk 0.3.45 (libvosk.so), Alpha Cephei Inc., https://github.com/alphacep/vosk-api
+vosk-model-small-tr-0.3 (Türkçe model), Alpha Cephei Inc., https://alphacephei.com/vosk/models
+İkisi de Apache Lisansı 2.0 ile, değiştirilmeden dağıtılır. Lisansın tam metni: /usr/share/common-licenses/Apache-2.0
+EOF
 
 [ "$PAKET" = 1 ] && exit 0
 # ── speech-dispatcher: Piper varsayılan, espeak-ng yedek (desktop/kur.sh ile aynı kural) ──

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+systemctl --global enable angora-posta-bekci.service >/dev/null 2>&1 || true
+command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true

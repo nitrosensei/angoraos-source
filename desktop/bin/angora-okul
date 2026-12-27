@@ -1,0 +1,212 @@
+#!/usr/bin/python3
+"""AngoraOS Okul ve Eğitim yardımcısı (kök yetkisiyle; Ayarlar → Okul ve Eğitim pkexec ile çağırır, polkit eylemi
+org.angoraos.okul yönetici parolası ister; "oturum" alt komutunu giriş ekranının PAM'i pam_exec ile çağırır).
+
+  angora-okul sertifika <1|0>   MEB kök sertifikasını (fatihca) sisteme ve Firefox politikasına kur / kaldır
+  angora-okul sinif <1|0>       Sınıf kipi: her girişte sıfırlanan "Öğrenci" hesabı (yalnız o hesaba dokunur)
+  angora-okul oturum            (PAM) Öğrenci oturumu açılırken ev dizinini temiz kopyadan kurar
+  angora-okul durum             Durum (JSON)
+
+Kullanıcıların kendi NSS veritabanları (Chromium, Firefox profilleri) kullanıcı yetkisiyle eşitlenir:
+python3 -m angora.okul esitle (oturum açılışında ve Ayarlar'dan). Hata: çıkış kodu 1, açıklama stderr'de."""
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+sys.path.insert(0, "/usr/lib/python3/dist-packages")
+from angora import okul  # noqa: E402
+
+GRUPLAR = ["audio", "video", "input", "render", "plugdev", "netdev", "bluetooth", "lpadmin", "nopasswdlogin"]
+
+
+class Hata(Exception):
+    """Kullanıcıya gösterilecek, sade dilli hata."""
+
+
+def hata(ileti):
+    raise Hata(ileti)
+
+
+def calis(komut, zaman=60):
+    try:
+        r = subprocess.run(komut, capture_output=True, text=True, timeout=zaman)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+def dosya_yaz(yol, metin, kip=0o644):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    fd, gecici = tempfile.mkstemp(dir=os.path.dirname(yol), prefix=".angora-okul.")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(metin)
+    os.chmod(gecici, kip)
+    os.replace(gecici, yol)
+
+
+# ── MEB sertifikası ────────────────────────────────────────────
+def politikalar(ekle):
+    yollar = [y for y in okul.POLITIKA_DAGITIM if os.path.isdir(os.path.dirname(y))]
+    if os.path.isfile(okul.POLITIKA_ETC):
+        yollar.append(okul.POLITIKA_ETC)
+    for y in yollar:
+        eski = okul.json_oku(y)
+        yeni = okul.politika_ekle(eski) if ekle else okul.politika_cikar(eski)
+        if yeni == eski and os.path.exists(y):
+            continue
+        if not yeni and y != okul.POLITIKA_ETC:
+            if os.path.exists(y):
+                os.remove(y)
+            continue
+        dosya_yaz(y, json.dumps(yeni, ensure_ascii=False, indent=2) + "\n")
+
+
+def sertifika(ac):
+    if ac:
+        if not okul.sertifika_dogru(okul.SERTIFIKA_KAYNAK):
+            hata("Sertifika dosyası eksik ya da değiştirilmiş (parmak izi tutmuyor); kurulmadı.")
+        os.makedirs(os.path.dirname(okul.SERTIFIKA_HEDEF), exist_ok=True)
+        shutil.copyfile(okul.SERTIFIKA_KAYNAK, okul.SERTIFIKA_HEDEF + ".yeni")
+        os.chmod(okul.SERTIFIKA_HEDEF + ".yeni", 0o644)
+        os.replace(okul.SERTIFIKA_HEDEF + ".yeni", okul.SERTIFIKA_HEDEF)
+        kod, cikti = calis(["update-ca-certificates"])
+        if kod != 0:
+            hata("Sistem sertifika deposu güncellenemedi: " + cikti.strip()[-300:])
+        politikalar(True)
+    else:
+        politikalar(False)
+        if os.path.exists(okul.SERTIFIKA_HEDEF):
+            os.remove(okul.SERTIFIKA_HEDEF)
+        # --fresh: /etc/ssl/certs'teki artık bağlar da temizlenir
+        kod, cikti = calis(["update-ca-certificates", "--fresh"])
+        if kod != 0:
+            hata("Sistem sertifika deposu güncellenemedi: " + cikti.strip()[-300:])
+
+
+# ── Sınıf kipi ─────────────────────────────────────────────────
+def hesap_var(ad):
+    try:
+        return pwd.getpwnam(ad)
+    except KeyError:
+        return None
+
+
+def pam_uygula(ekle):
+    for y in okul.PAM_DOSYALAR:
+        if not os.path.isfile(y):
+            continue
+        with open(y, encoding="utf-8") as f:
+            eski = f.read()
+        yeni = okul.pam_ekle(eski) if ekle else okul.pam_cikar(eski)
+        if yeni != eski:
+            dosya_yaz(y, yeni)
+
+
+def sinif(ac):
+    bizim = os.path.isfile(okul.SINIF_ISARET)
+    h = hesap_var(okul.OGRENCI)
+    if ac:
+        if h and not bizim:
+            hata(f"Bu bilgisayarda zaten “{okul.OGRENCI}” adlı bir hesap var; Sınıf kipi o hesaba dokunmaz. "
+                 "Hesabın adını değiştirip yeniden deneyin.")
+        calis(["groupadd", "-f", "-r", "nopasswdlogin"])
+        if not h:
+            gruplar = [g for g in GRUPLAR if calis(["getent", "group", g])[0] == 0]
+            kod, cikti = calis(["useradd", "-M", "-d", okul.OGRENCI_EV, "-s", "/bin/bash", "-c", okul.OGRENCI_AD,
+                                "-G", ",".join(gruplar), okul.OGRENCI])
+            if kod != 0:
+                hata("Öğrenci hesabı açılamadı: " + cikti.strip()[-300:])
+            calis(["passwd", "-d", okul.OGRENCI])
+        os.makedirs(okul.SINIF_DIZIN, mode=0o755, exist_ok=True)
+        dosya_yaz(okul.SINIF_ISARET, okul.OGRENCI + "\n")
+        # Temiz kopya: /etc/skel (AngoraOS varsayılanları) — her girişte buradan kurulur
+        if os.path.isdir(okul.SINIF_ISKELET):
+            shutil.rmtree(okul.SINIF_ISKELET)
+        shutil.copytree("/etc/skel", okul.SINIF_ISKELET, symlinks=True)
+        os.makedirs(okul.OGRENCI_EV, mode=0o700, exist_ok=True)
+        pam_uygula(True)
+        dosya_yaz(okul.SINIF_LOGIND, okul.LOGIND_METIN)
+        calis(["systemctl", "kill", "-s", "HUP", "systemd-logind"])
+    else:
+        pam_uygula(False)
+        if os.path.exists(okul.SINIF_LOGIND):
+            os.remove(okul.SINIF_LOGIND)
+            calis(["systemctl", "kill", "-s", "HUP", "systemd-logind"])
+        if bizim and h:
+            calis(["loginctl", "terminate-user", okul.OGRENCI])
+            calis(["pkill", "-KILL", "-u", okul.OGRENCI])
+            if calis(["mountpoint", "-q", okul.OGRENCI_EV])[0] == 0:
+                calis(["umount", "-l", okul.OGRENCI_EV])
+            kod, cikti = calis(["userdel", "-r", okul.OGRENCI])
+            if kod not in (0, 12):      # 12: ev dizini silinemedi (zaten boş bağlama noktası)
+                hata("Öğrenci hesabı silinemedi: " + cikti.strip()[-300:])
+            if os.path.isdir(okul.OGRENCI_EV) and not os.listdir(okul.OGRENCI_EV):
+                os.rmdir(okul.OGRENCI_EV)
+        if os.path.isdir(okul.SINIF_DIZIN):
+            shutil.rmtree(okul.SINIF_DIZIN)
+
+
+def oturum():
+    """pam_exec (giriş ekranı): PAM_USER öğrenciyse ve hesabın çalışan süreci yoksa ev dizini bellekte (tmpfs)
+    temiz kopyadan kurulur. Başka kullanıcılarda hiçbir şey yapmaz; hata girişi engellemez (optional)."""
+    if os.environ.get("PAM_USER") != okul.OGRENCI or os.environ.get("PAM_TYPE") != "open_session":
+        return
+    if not os.path.isfile(okul.SINIF_ISARET) or not os.path.isdir(okul.SINIF_ISKELET):
+        return
+    h = hesap_var(okul.OGRENCI)
+    if not h or calis(["pgrep", "-u", okul.OGRENCI])[0] == 0:     # açık oturum varsa ona dokunma
+        return
+    if calis(["mountpoint", "-q", okul.OGRENCI_EV])[0] == 0:
+        calis(["umount", "-l", okul.OGRENCI_EV])
+    os.makedirs(okul.OGRENCI_EV, mode=0o700, exist_ok=True)
+    boyut = okul.tmpfs_boyutu_mb(okul.toplam_bellek_mb())
+    kod, _ = calis(["mount", "-t", "tmpfs", "-o",
+                    f"size={boyut}m,mode=0700,uid={h.pw_uid},gid={h.pw_gid},nosuid,nodev",
+                    "angora-ogrenci", okul.OGRENCI_EV])
+    if kod != 0:    # bağlanamadıysa diskteki dizin boşaltılır
+        for ad in os.listdir(okul.OGRENCI_EV):
+            yol = os.path.join(okul.OGRENCI_EV, ad)
+            shutil.rmtree(yol) if os.path.isdir(yol) and not os.path.islink(yol) else os.remove(yol)
+    calis(["cp", "-a", okul.SINIF_ISKELET + "/.", okul.OGRENCI_EV + "/"])
+    calis(["chown", "-R", f"{h.pw_uid}:{h.pw_gid}", okul.OGRENCI_EV])
+    os.chmod(okul.OGRENCI_EV, 0o700)
+
+
+def durum():
+    return {"sertifika": okul.sertifika_kurulu(), "sertifikaDosyasi": okul.sertifika_dogru(),
+            "sinif": os.path.isfile(okul.SINIF_ISARET) and hesap_var(okul.OGRENCI) is not None,
+            "tahtalar": okul.eta_tahtalari(), "surucu": okul.eta_surucu_kurulu()}
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ["durum"]:
+        print(json.dumps(durum(), ensure_ascii=False, indent=1))
+        return
+    if os.geteuid() != 0:
+        hata("kök yetkisi gerekiyor")
+    if len(a) == 2 and a[0] == "sertifika" and a[1] in ("0", "1"):
+        sertifika(a[1] == "1")
+    elif len(a) == 2 and a[0] == "sinif" and a[1] in ("0", "1"):
+        sinif(a[1] == "1")
+    elif a == ["oturum"]:
+        try:
+            oturum()
+        except Exception as e:      # giriş hiçbir koşulda bu yüzden engellenmesin
+            print("angora-okul oturum:", e, file=sys.stderr)
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Hata as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)

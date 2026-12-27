@@ -26,6 +26,11 @@ Rectangle {
     property bool klavyeyle: false
     property string hata: ""
     property date simdi: new Date()
+    // Parmak izi: angora-giris-parmak hizmeti okuyucuyu parolayla aynı anda dinler, durumunu bu dosyaya yazar
+    property var parmak: null              // {kullanici, durum: bekliyor|tanimadi|tanindi|dur, sira}
+    property bool parmakla: false          // süren giriş isteği parmak iziyle
+    property bool parmakYanlis: false
+    readonly property bool parmakHazir: !!parmak && !!hesap && parmak.kullanici === hesap.ad && parmak.durum !== "dur"
     readonly property var hesap: secili >= 0 ? hesaplar[secili] : null
     // Birden çok ekranda giriş alanı yalnız ana ekranda; diğerlerinde yalnız duvar kâğıdı (SDDM her ekrana ayrı yükler)
     readonly property bool birincil: typeof primaryScreen === "undefined" ? true : primaryScreen
@@ -33,25 +38,35 @@ Rectangle {
     // Dil: sistem dili (/etc/default/locale, SDDM hizmeti okur). Türkçe asıl metindir; diğer diller sözlükten.
     readonly property string dil: Qt.locale().name.substring(0, 2)
     readonly property var sozluk: ({
-        en: { "Parola yanlış": "Incorrect password", "Parolayı Girin": "Enter Password", "Caps Lock açık": "Caps Lock is on",
+        en: { "Parmak izi ya da parola": "Fingerprint or Password", "Parmak izi tanınmadı": "Fingerprint not recognized",
+              "Parola yanlış": "Incorrect password", "Parolayı Girin": "Enter Password", "Caps Lock açık": "Caps Lock is on",
               "Oturum açılıyor…": "Signing in…", "Diğer Kullanıcılar": "Other Users", "Uyku": "Sleep", "Yeniden Başlat": "Restart", "Kapat": "Shut Down" },
-        de: { "Parola yanlış": "Falsches Passwort", "Parolayı Girin": "Passwort eingeben", "Caps Lock açık": "Feststelltaste aktiv",
+        de: { "Parmak izi ya da parola": "Fingerabdruck oder Passwort", "Parmak izi tanınmadı": "Fingerabdruck nicht erkannt",
+              "Parola yanlış": "Falsches Passwort", "Parolayı Girin": "Passwort eingeben", "Caps Lock açık": "Feststelltaste aktiv",
               "Oturum açılıyor…": "Anmelden …", "Diğer Kullanıcılar": "Andere Benutzer", "Uyku": "Ruhezustand", "Yeniden Başlat": "Neustart", "Kapat": "Ausschalten" },
-        fr: { "Parola yanlış": "Mot de passe incorrect", "Parolayı Girin": "Saisir le mot de passe", "Caps Lock açık": "Verr. Maj activé",
+        fr: { "Parmak izi ya da parola": "Empreinte ou mot de passe", "Parmak izi tanınmadı": "Empreinte non reconnue",
+              "Parola yanlış": "Mot de passe incorrect", "Parolayı Girin": "Saisir le mot de passe", "Caps Lock açık": "Verr. Maj activé",
               "Oturum açılıyor…": "Connexion…", "Diğer Kullanıcılar": "Autres utilisateurs", "Uyku": "Suspendre", "Yeniden Başlat": "Redémarrer", "Kapat": "Éteindre" },
-        es: { "Parola yanlış": "Contraseña incorrecta", "Parolayı Girin": "Introducir contraseña", "Caps Lock açık": "Bloq Mayús activado",
+        es: { "Parmak izi ya da parola": "Huella o contraseña", "Parmak izi tanınmadı": "Huella no reconocida",
+              "Parola yanlış": "Contraseña incorrecta", "Parolayı Girin": "Introducir contraseña", "Caps Lock açık": "Bloq Mayús activado",
               "Oturum açılıyor…": "Iniciando sesión…", "Diğer Kullanıcılar": "Otros usuarios", "Uyku": "Reposo", "Yeniden Başlat": "Reiniciar", "Kapat": "Apagar" },
-        it: { "Parola yanlış": "Password errata", "Parolayı Girin": "Inserisci la password", "Caps Lock açık": "Bloc Maiusc attivo",
+        it: { "Parmak izi ya da parola": "Impronta o password", "Parmak izi tanınmadı": "Impronta non riconosciuta",
+              "Parola yanlış": "Password errata", "Parolayı Girin": "Inserisci la password", "Caps Lock açık": "Bloc Maiusc attivo",
               "Oturum açılıyor…": "Accesso in corso…", "Diğer Kullanıcılar": "Altri utenti", "Uyku": "Stop", "Yeniden Başlat": "Riavvia", "Kapat": "Spegni" },
-        nl: { "Parola yanlış": "Onjuist wachtwoord", "Parolayı Girin": "Voer wachtwoord in", "Caps Lock açık": "Caps Lock staat aan",
+        nl: { "Parmak izi ya da parola": "Vingerafdruk of wachtwoord", "Parmak izi tanınmadı": "Vingerafdruk niet herkend",
+              "Parola yanlış": "Onjuist wachtwoord", "Parolayı Girin": "Voer wachtwoord in", "Caps Lock açık": "Caps Lock staat aan",
               "Oturum açılıyor…": "Inloggen…", "Diğer Kullanıcılar": "Andere gebruikers", "Uyku": "Slaapstand", "Yeniden Başlat": "Herstart", "Kapat": "Uitschakelen" },
-        pl: { "Parola yanlış": "Nieprawidłowe hasło", "Parolayı Girin": "Wprowadź hasło", "Caps Lock açık": "Caps Lock jest włączony",
+        pl: { "Parmak izi ya da parola": "Odcisk palca lub hasło", "Parmak izi tanınmadı": "Nie rozpoznano odcisku",
+              "Parola yanlış": "Nieprawidłowe hasło", "Parolayı Girin": "Wprowadź hasło", "Caps Lock açık": "Caps Lock jest włączony",
               "Oturum açılıyor…": "Logowanie…", "Diğer Kullanıcılar": "Inni użytkownicy", "Uyku": "Uśpij", "Yeniden Başlat": "Uruchom ponownie", "Kapat": "Wyłącz" },
-        ru: { "Parola yanlış": "Неверный пароль", "Parolayı Girin": "Введите пароль", "Caps Lock açık": "Включён Caps Lock",
+        ru: { "Parmak izi ya da parola": "Отпечаток или пароль", "Parmak izi tanınmadı": "Отпечаток не распознан",
+              "Parola yanlış": "Неверный пароль", "Parolayı Girin": "Введите пароль", "Caps Lock açık": "Включён Caps Lock",
               "Oturum açılıyor…": "Вход…", "Diğer Kullanıcılar": "Другие пользователи", "Uyku": "Сон", "Yeniden Başlat": "Перезагрузить", "Kapat": "Выключить" },
-        az: { "Parola yanlış": "Parol yanlışdır", "Parolayı Girin": "Parolu daxil edin", "Caps Lock açık": "Caps Lock aktivdir",
+        az: { "Parmak izi ya da parola": "Barmaq izi və ya parol", "Parmak izi tanınmadı": "Barmaq izi tanınmadı",
+              "Parola yanlış": "Parol yanlışdır", "Parolayı Girin": "Parolu daxil edin", "Caps Lock açık": "Caps Lock aktivdir",
               "Oturum açılıyor…": "Daxil olunur…", "Diğer Kullanıcılar": "Digər istifadəçilər", "Uyku": "Yuxu", "Yeniden Başlat": "Yenidən başlat", "Kapat": "Söndür" },
-        ar: { "Parola yanlış": "كلمة المرور غير صحيحة", "Parolayı Girin": "أدخل كلمة المرور", "Caps Lock açık": "مفتاح Caps Lock مفعّل",
+        ar: { "Parmak izi ya da parola": "بصمة الإصبع أو كلمة المرور", "Parmak izi tanınmadı": "لم يتم التعرف على البصمة",
+              "Parola yanlış": "كلمة المرور غير صحيحة", "Parolayı Girin": "أدخل كلمة المرور", "Caps Lock açık": "مفتاح Caps Lock مفعّل",
               "Oturum açılıyor…": "جارٍ تسجيل الدخول…", "Diğer Kullanıcılar": "مستخدمون آخرون", "Uyku": "سكون", "Yeniden Başlat": "إعادة التشغيل", "Kapat": "إيقاف التشغيل" }
     })
     function t(s) { var d = sozluk[dil]; return d && d[s] ? d[s] : s }
@@ -108,17 +123,48 @@ Rectangle {
         }
     }
 
+    Timer {
+        interval: 250; repeat: true; running: kok.birincil && !kok.bekliyor; triggeredOnStart: true
+        onTriggered: {
+            var x = new XMLHttpRequest()
+            x.onreadystatechange = function () {
+                if (x.readyState !== XMLHttpRequest.DONE) return
+                var d = null
+                try { d = JSON.parse(x.responseText) } catch (e) {}
+                if (!d) { kok.parmak = null; return }
+                if (kok.parmak && kok.parmak.sira === d.sira) return
+                kok.parmak = d
+                kok.parmakOlayi(d)
+            }
+            x.open("GET", "file:///run/angora-giris/durum.json"); x.send()
+        }
+    }
+    Timer { id: parmakSil; interval: 2600; onTriggered: { if (kok.parmakYanlis) kok.hata = ""; kok.parmakYanlis = false } }
+    function parmakOlayi(d) {
+        if (d.durum === "tanindi" && !bekliyor) {
+            for (var i = 0; i < hesaplar.length; i++)
+                if (hesaplar[i] && hesaplar[i].ad === d.kullanici) {
+                    if (secili !== i) sec(i)
+                    parmakYanlis = false; hata = ""; parmakla = true; bekliyor = true
+                    sddm.login(d.kullanici, "", oturum)     // onayı PAM denetler, tema yalnız haber verir
+                    return
+                }
+        } else if (d.durum === "tanimadi" && hesap && hesap.ad === d.kullanici && !bekliyor) {
+            parmakYanlis = true; hata = t("Parmak izi tanınmadı"); salla.restart(); parmakSil.restart()
+        }
+    }
+
     function sec(i) { secili = i; hata = ""; parola.text = ""; if (i >= 0) parola.forceActiveFocus() }
     function girisYap() {
         if (bekliyor || !hesap) return
-        bekliyor = true; hata = ""
+        bekliyor = true; hata = ""; parmakla = false; parmakYanlis = false
         sddm.login(hesap.ad, parola.text, oturum)
     }
     function yuz(h) { return h ? "file://" + giris + h.ad + "/yuz.png" : "" }
 
     Connections {
         target: sddm
-        function onLoginFailed() { kok.bekliyor = false; kok.hata = kok.t("Parola yanlış"); parola.text = ""; salla.start(); parola.forceActiveFocus() }
+        function onLoginFailed() { kok.bekliyor = false; kok.hata = kok.t(kok.parmakla ? "Parolayı Girin" : "Parola yanlış"); kok.parmakla = false; parola.text = ""; salla.start(); parola.forceActiveFocus() }
         function onLoginSucceeded() { kok.bekliyor = false }
     }
 
@@ -263,16 +309,29 @@ Rectangle {
         Item {
             id: alanKap
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 196 * kok.o; height: 30 * kok.o
+            width: (parmakSimge.visible ? 236 : 196) * kok.o; height: 30 * kok.o
             Item {
                 id: alan
                 width: parent.width; height: parent.height
                 // Buzlu cam hap
                 Rectangle { anchors.fill: parent; radius: height / 2; color: parola.activeFocus ? "#52FFFFFF" : "#40FFFFFF"
                             border.width: 0.5; border.color: "#40FFFFFF" }
+                // Parmak izi simgesi (kilit ekranındaki gibi): beklerken soluk nabız, tanınmayınca kırmızı, tanınınca yeşil
+                Text {
+                    id: parmakSimge
+                    readonly property bool tamam: kok.parmakla && kok.bekliyor
+                    visible: kok.parmakHazir
+                    anchors.left: parent.left; anchors.leftMargin: 9 * kok.o; anchors.verticalCenter: parent.verticalCenter
+                    text: String.fromCodePoint(0xF0237); font.family: kok.simgeYazi; font.pixelSize: 17 * kok.o
+                    color: tamam ? "#30D158" : kok.parmakYanlis ? "#FF6961" : "white"
+                    Behavior on color { ColorAnimation { duration: 150 } }
+                    SequentialAnimation on opacity { running: parmakSimge.visible && !parmakSimge.tamam && !kok.parmakYanlis; loops: Animation.Infinite
+                        NumberAnimation { to: 0.55; duration: 1100; easing.type: Easing.InOutSine }
+                        NumberAnimation { to: 1; duration: 1100; easing.type: Easing.InOutSine } }
+                }
                 TextInput {
                     id: parola
-                    anchors.fill: parent; anchors.leftMargin: 13 * kok.o; anchors.rightMargin: 34 * kok.o
+                    anchors.fill: parent; anchors.leftMargin: (parmakSimge.visible ? 32 : 13) * kok.o; anchors.rightMargin: 34 * kok.o
                     verticalAlignment: TextInput.AlignVCenter
                     echoMode: TextInput.Password; passwordCharacter: "●"; passwordMaskDelay: 0
                     color: "white"; selectionColor: "#660A84FF"
@@ -280,10 +339,10 @@ Rectangle {
                     enabled: !kok.bekliyor
                     focus: kok.secili >= 0 && kok.birincil
                     Accessible.role: Accessible.EditableText; Accessible.passwordEdit: true
-                    Accessible.name: kok.t("Parolayı Girin"); Accessible.description: kok.hata
+                    Accessible.name: kok.t(kok.parmakHazir ? "Parmak izi ya da parola" : "Parolayı Girin"); Accessible.description: kok.hata
                     clip: true
                     Text { anchors.verticalCenter: parent.verticalCenter; visible: !parola.text
-                           text: kok.t("Parolayı Girin"); color: "#B3FFFFFF"; font.family: kok.yazi; font.pixelSize: 13 * kok.o }
+                           text: kok.t(kok.parmakHazir ? "Parmak izi ya da parola" : "Parolayı Girin"); color: "#B3FFFFFF"; font.family: kok.yazi; font.pixelSize: 13 * kok.o }
                     onAccepted: kok.girisYap()
                     onTextChanged: if (text) kok.hata = ""
                     Keys.onEscapePressed: { if (text) text = ""; else if (kok.hesaplar.length > 1) kok.sec(-1) }

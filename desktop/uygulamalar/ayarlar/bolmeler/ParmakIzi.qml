@@ -12,6 +12,8 @@ Item {
     property int gecen: 0
     property bool tamam: false
     property bool hataVar: false
+    property bool deneme: false           // kayıt bitti, yeni parmak sınanıyor
+    property bool yenile: false           // var olan (yetersiz) kaydın üzerine yazılıyor
     property string yonerge: ""
     property string alt: ""
     property string duzenlenen: ""        // adı değiştirilen parmak
@@ -20,25 +22,30 @@ Item {
     Component.onCompleted: Parmak.denetle()      // bölme açılınca yeniden bak (okuyucu sonradan takılmış olabilir)
 
     function kayitPenceresi() {
-        secim = 0; gecen = 0; tamam = false; hataVar = false; kayitParmak = ""
+        secim = 0; gecen = 0; tamam = false; hataVar = false; kayitParmak = ""; deneme = false; yenile = false
         yonerge = "Hangi parmağınızı ekleyeceğinizi seçin"; alt = ""
         kayitAcik = true
     }
+    // Tanınmayan bir kaydı aynı parmakla baştan yapar
+    function yenidenKaydet(kimlik) { kayitPenceresi(); yenile = true; kayitParmak = kimlik; basla() }
     function basla() {
+        if (yenile) { baslat(); return }
         var bos = Parmak.bosParmaklar
         if (!bos.length) return
         kayitParmak = bos[Math.max(0, Math.min(secim, bos.length - 1))].kimlik
-        gecen = 0; tamam = false; hataVar = false
+        baslat()
+    }
+    function baslat() {
+        gecen = 0; tamam = false; hataVar = false; deneme = false
         yonerge = "Okuyucu hazırlanıyor…"; alt = ""
         Parmak.kaydet(kayitParmak)
     }
-    function kapat() { if (Parmak.kayitta) Parmak.kayitIptal(); kayitAcik = false }
+    function kapat() { if (Parmak.kayitta) Parmak.kayitIptal(); if (Parmak.deniyor) Parmak.denemeIptal(); kayitAcik = false }
 
     Connections { target: Parmak
         function onKayitBasladi(m) {
             k.yonerge = m
-            k.alt = Parmak.kaydirmali ? "Parmağınızı her seferinde aynı hızda, baştan sona kaydırın."
-                                      : "Her dokunuşta parmağınızı biraz oynatın ki farklı bölümleri de okunsun."
+            k.alt = Parmak.kayitIpucu
         }
         function onKayitOlayi(o) {
             k.gecen = o.gecen
@@ -47,10 +54,23 @@ Item {
             if (o.sonuc === "enroll-stage-passed") gorsel.dokundu(); else gorsel.salla()
         }
         function onKayitBitti(ok, m) {
-            if (ok) { k.tamam = true; k.yonerge = "Parmak izi eklendi"
-                      k.alt = "Kilidi açarken ve yönetici işlemlerinde bu parmağı kullanabilirsiniz." }
+            if (ok) { k.deneme = true; k.yonerge = "Şimdi deneyelim: aynı parmağı bir kez daha okutun"
+                      k.alt = Parmak.kayitIpucu; Parmak.dene(k.kayitParmak) }
             else if (m) { k.hataVar = true; k.yonerge = "Parmak izi eklenemedi"; k.alt = m; gorsel.salla() }
             else k.kayitAcik = false
+        }
+        function onDenemeOlayi(sonuc, m) {
+            if (sonuc === "verify-match") return
+            k.yonerge = sonuc === "verify-no-match" ? "Tanınmadı, bir kez daha deneyin" : m
+            gorsel.salla()
+        }
+        function onDenemeBitti(ok, m) {
+            k.deneme = false
+            if (!k.kayitAcik) return
+            if (ok) { k.tamam = true; k.yonerge = "Parmak izi eklendi ve tanındı"
+                      k.alt = "Kilidi açarken ve yönetici işlemlerinde bu parmağı kullanabilirsiniz." }
+            else if (m) { k.hataVar = true; k.yenile = true; k.yonerge = "Parmak izi tanınmadı"
+                          k.alt = m + " Aynı parmağı baştan kaydedin; şifreniz her zaman çalışır."; gorsel.salla() }
         }
         function onSilindi(ok, m) { if (!ok) iletisim.bilgi("Parmak izi silinemedi", m) }
         function onDurumDegisti() { yonAnahtar.acik = Parmak.yoneticiAcik }
@@ -104,7 +124,8 @@ Item {
                         required property var modelData
                         simge: Tema.i.parmakIzi; simgeRenk: "#FF375F"
                         baslik: k.duzenlenen === modelData.kimlik ? "" : modelData.ad
-                        aciklama: k.duzenlenen !== modelData.kimlik && modelData.ad !== modelData.varsayilanAd ? modelData.varsayilanAd : ""
+                        aciklama: modelData.yetersiz ? "Bu kayıt çok az ayrıntı içeriyor ve hiçbir zaman tanınmaz. Yeniden kaydedin."
+                                  : k.duzenlenen !== modelData.kimlik && modelData.ad !== modelData.varsayilanAd ? modelData.varsayilanAd : ""
                         Alan {
                             id: adAlani
                             visible: k.duzenlenen === modelData.kimlik
@@ -115,7 +136,9 @@ Item {
                         }
                         Dugme { visible: k.duzenlenen === modelData.kimlik; yazi: "Kaydet"; birincil: true
                                 onTiklandi: { Parmak.adDegistir(modelData.kimlik, adAlani.text); k.duzenlenen = "" } }
-                        Dugme { visible: k.duzenlenen !== modelData.kimlik; yazi: "Adını Değiştir"; onTiklandi: k.duzenlenen = modelData.kimlik }
+                        Dugme { visible: modelData.yetersiz; yazi: "Yeniden Kaydet…"; birincil: true; etkin: !Parmak.kayitta && !Parmak.deniyor
+                                onTiklandi: k.yenidenKaydet(modelData.kimlik) }
+                        Dugme { visible: k.duzenlenen !== modelData.kimlik && !modelData.yetersiz; yazi: "Adını Değiştir"; onTiklandi: k.duzenlenen = modelData.kimlik }
                         Dugme { visible: k.duzenlenen !== modelData.kimlik; yazi: "Sil"; tehlike: true; etkin: !Parmak.kayitta
                                 onTiklandi: { var p = modelData.kimlik
                                               iletisim.soru("“" + modelData.ad + "” silinsin mi?", "Bu parmakla artık kilit açılamaz ve yönetici işlemleri onaylanamaz.", "Sil",
@@ -133,10 +156,10 @@ Item {
             Grup {
                 visible: Parmak.okuyucu
                 baslik: "Parmak izini şunlar için kullan"
-                altyazi: "Bilgisayar açıldığında ilk girişte şifreniz istenir: kayıtlı şifrelerinizi tutan anahtarlık yalnız şifreyle açılabilir. "
-                         + "Sonraki kilit açmalarda parmak izinizi kullanabilirsiniz. Parmak izi tanınmazsa her zaman şifrenizi girebilirsiniz."
-                Satir { simge: Tema.i.kilit; simgeRenk: "#0A84FF"; baslik: "Kilit ekranını açma"
-                        aciklama: k.sayi ? "Kilitliyken parmağınızı okuyucuya koymanız yeter" : "Önce bir parmak izi ekleyin"
+                altyazi: "Oturumu parmak izinizle açtığınızda kayıtlı şifrelerinizi tutan anahtarlık kilitli kalır; bir uygulama gerek duyarsa "
+                         + "şifrenizi bir kez ister. Parmak izi tanınmazsa her zaman şifrenizi girebilirsiniz."
+                Satir { simge: Tema.i.kilit; simgeRenk: "#0A84FF"; baslik: "Kilit ekranını ve oturumu açma"
+                        aciklama: k.sayi ? "Giriş ve kilit ekranında parmağınızı okuyucuya koymanız yeter" : "Önce bir parmak izi ekleyin"
                         Anahtar { acik: Sistem.ayarlar.parmakKilit !== false; etkin: k.sayi > 0; onDegisti: (x) => Sistem.ayarla("parmakKilit", x) } }
                 Satir { simge: Tema.i.kalkan; simgeRenk: "#FF9F0A"; baslik: "Yönetici onayı"; cizgi: false
                         aciklama: k.sayi ? "Uygulama yükleme, sistem ayarları ve terminalde sudo" : "Önce bir parmak izi ekleyin"
@@ -184,12 +207,12 @@ Item {
                     boyut: 160
                     ilerleme: Parmak.asamaSayisi > 0 ? Math.min(1, k.gecen / Parmak.asamaSayisi) : 0
                     belirsiz: Parmak.kayitta && Parmak.asamaSayisi <= 0
-                    bekliyor: Parmak.kayitta
+                    bekliyor: Parmak.kayitta || Parmak.deniyor
                     tamam: k.tamam
                 }
                 Secici {
                     anchors.horizontalCenter: parent.horizontalCenter; width: 240
-                    visible: !Parmak.kayitta && !k.tamam && !k.hataVar
+                    visible: !Parmak.kayitta && !Parmak.deniyor && !k.tamam && !k.hataVar && !k.yenile
                     secenekler: Parmak.bosParmaklar
                     currentIndex: k.secim
                     onActivated: (i) => k.secim = i
@@ -200,9 +223,9 @@ Item {
                        color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 12 }
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter; spacing: 10
-                    Dugme { visible: !k.tamam; yazi: "Vazgeç"; onTiklandi: k.kapat() }
-                    Dugme { visible: !Parmak.kayitta && !k.tamam; birincil: true; yazi: k.hataVar ? "Yeniden Dene" : "Başla"
-                            etkin: Parmak.bosParmaklar.length > 0; onTiklandi: k.basla() }
+                    Dugme { visible: !k.tamam; yazi: k.deneme ? "Denemeyi Atla" : "Vazgeç"; onTiklandi: k.kapat() }
+                    Dugme { visible: !Parmak.kayitta && !Parmak.deniyor && !k.tamam; birincil: true; yazi: k.hataVar ? "Yeniden Dene" : "Başla"
+                            etkin: k.yenile || Parmak.bosParmaklar.length > 0; onTiklandi: k.basla() }
                     Dugme { visible: k.tamam && k.sayi < Parmak.enCok; yazi: "Başka Parmak Ekle"; onTiklandi: k.kayitPenceresi() }
                     Dugme { visible: k.tamam; birincil: true; yazi: "Bitti"; onTiklandi: k.kayitAcik = false }
                 }

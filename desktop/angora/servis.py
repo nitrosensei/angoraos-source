@@ -20,10 +20,13 @@ from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
 
 from . import araclar
+from . import arka_isik                  # ekran ve klavye ışığı (logind)
+from . import kilit_isigi                # Büyük Harf Kilidi göstergesi
 from . import yollar
 from .araclar import calistir
 from . import sesler
 from . import dikte as dikte_motoru      # whisper.cpp; model seçimi ve çeviri (angora/dikte.py)
+from . import hafif                      # Hafif kip (Ayarlar → Pil/Güç): KWin efektleri, animasyonlar
 
 DBUS_ADI = "org.angoraos.Kabuk"
 # AngoraOS Mobile (phoc): KWin yok; ses PulseAudio, ekran ışığı LED sınıfı (angora/mobil_arka.py)
@@ -64,6 +67,9 @@ def arka(is_, geri=None):
     threading.Thread(target=calis, daemon=True).start()
 
 
+ELECTRON_MODUL = "angora-electron"
+
+
 def cocuk_ortami():
     env = dict(os.environ)
     for k in ("QT_WAYLAND_SHELL_INTEGRATION", "QML_XHR_ALLOW_FILE_READ", "QT_QUICK_CONTROLS_STYLE",
@@ -81,12 +87,38 @@ def cocuk_ortami():
             env.setdefault("QT_QPA_PLATFORMTHEME", "kde")
         if glob.glob("/usr/lib/*/qt6/plugins/wayland-decoration-client/libangora.so"):
             env["QT_WAYLAND_DECORATION"] = "angora"
+    # Electron pencere düğmeleri (desktop/electron): oturum betiği de verir; güncellemeden sonra oturum yeniden
+    # açılmadan da geçerli olsun diye burada eksikse eklenir
+    moduller = [m for m in env.get("GTK_MODULES", "").split(":") if m]
+    if ELECTRON_MODUL not in moduller and glob.glob(f"/usr/lib/*/gtk-3.0/modules/lib{ELECTRON_MODUL}.so"):
+        env["GTK_MODULES"] = ":".join(moduller + [ELECTRON_MODUL])
+    env.update(oyun_ortami())
     return env
+
+
+OYUN_ORTAMI = {"MANGOHUD", "MANGOHUD_CONFIGFILE", "ENABLE_VKBASALT", "VKBASALT_CONFIG_FILE"}
+
+
+def oyun_ortami(yol=None):
+    """Ekran Kartı uygulamasının (angora-grafik) oyun ayarları: FPS sınırı, gösterge, keskinleştirme. Her açılışta
+    yeniden okunur; yalnız bilinen değişkenler alınır."""
+    yol = yol or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "angora", "oyun-ortami.conf")
+    try:
+        with open(yol, encoding="utf-8") as f:
+            ciftler = [s.strip().split("=", 1) for s in f if "=" in s]
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {k: v for k, v in ciftler if k in OYUN_ORTAMI}
 
 
 def _pactl_mi():
     """Ses PulseAudio'da (Droidian): wpctl yok, pactl var."""
     return shutil.which("wpctl") is None and shutil.which("pactl") is not None
+
+
+# Chromium ailesi tarayıcılar (masaüstü kimliğinden): pencere görünümü angora-uygulama-uyum ile uydurulur
+TARAYICI = re.compile(r"chrome|chromium|microsoft.?edge|brave|vivaldi|opera", re.I)
+UYUM = "/usr/lib/angora/angora-uygulama-uyum"
 
 
 def baslat_arka(komut):
@@ -107,7 +139,9 @@ def yetkili(komut):
     return ["pkexec"] + komut
 
 
-# ── Simge sağlayıcı: image://simge/<ad veya yol> ─────────────────
+# ── Simge sağlayıcı: image://simge/<ad veya yol>[?plaka][&koyu] ──
+# "koyu" adresin parçasıdır (Tema.simgeAdresi ekler): QML önbelleği açık ve koyu sürümü ayrı tutar, tema değişince
+# açık pencereler de simgeyi yeniden ister. Kendi simgelerimizin koyusu çizilidir; öbür uygulamaların plakası koyulaşır.
 class SimgeSaglayici(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.Image)
@@ -117,15 +151,17 @@ class SimgeSaglayici(QQuickImageProvider):
         boy = istenen.height() if istenen.height() > 0 else en
         from urllib.parse import unquote
         ham = unquote(kimlik)
-        plaka = "?plaka" in ham
-        adlar = [a for a in ham.split("?")[0].split("|") if a] or ["application-x-executable"]
+        ad, _, ek = ham.partition("?")
+        secenek = ek.split("&")
+        plaka, koyu = "plaka" in secenek, "koyu" in secenek
+        adlar = [a for a in ad.split("|") if a] or ["application-x-executable"]
         if plaka and not any(a.startswith(("angora", "/usr/share/angora")) for a in adlar):
             # plaka boyunda iste: kare simge plakayı doldurur, değilse plakaya küçültülür (plakaya_oturt)
-            g = self._ham(adlar, int(en * PLAKA_ORAN), int(boy * PLAKA_ORAN))
-            return plakaya_oturt(g, en)
-        return self._ham(adlar, en, boy)
+            g = self._ham(adlar, int(en * PLAKA_ORAN), int(boy * PLAKA_ORAN), koyu)
+            return plakaya_oturt(g, en, koyu)
+        return self._ham(adlar, en, boy, koyu)
 
-    def _ham(self, adlar, en, boy):
+    def _ham(self, adlar, en, boy, koyu=False):
         simge = QIcon()
         for a in adlar:
             if a.startswith("/") or (len(a) > 2 and a[1] == ":" and a[2] in "/\\"):  # Windows yolu (geliştirme)
@@ -139,20 +175,27 @@ class SimgeSaglayici(QQuickImageProvider):
                     if not g.isNull():
                         return g
                 continue
+            dosya = yollar.koyu_simge(a) if koyu else ""
+            if dosya:
+                okuyucu = QImageReader(dosya)
+                okuyucu.setScaledSize(QSize(en, boy))
+                g = okuyucu.read()
+                if not g.isNull():
+                    return g
             simge = QIcon.fromTheme(a)
             if simge.isNull():
                 simge = QIcon.fromTheme(a.lower())
             if not simge.isNull():
                 break
         if simge.isNull():
-            return self._genel(adlar, en, boy)
+            return self._genel(adlar, en, boy, koyu)
         # dpr 1 ile iste: ölçekli ekranda dpr'li görüntü plakada küçük ve köşede kalıyordu
         g = simge.pixmap(QSize(en, boy), 1.0).toImage()
         g.setDevicePixelRatio(1.0)
         return g
 
     @staticmethod
-    def _genel(adlar, en, boy):
+    def _genel(adlar, en, boy, koyu=False):
         """Hiçbir ad çözülemedi (ör. Windows ön izlemesi, simge teması yok): depoyla gelen genel simge."""
         def tur(a):
             a = a.rsplit("/", 1)[-1].lower()
@@ -162,7 +205,7 @@ class SimgeSaglayici(QQuickImageProvider):
                     (a.startswith("application-") and a != "application-x-executable"):
                 return yollar.GENEL_DOSYA
             return None
-        ad = next((t for t in map(tur, adlar) if t), yollar.GENEL_UYGULAMA)
+        ad = next((t for t in map(tur, adlar) if t), yollar.GENEL_UYGULAMA_KOYU if koyu else yollar.GENEL_UYGULAMA)
         okuyucu = QImageReader(yollar.yol(ad))
         okuyucu.setScaledSize(QSize(en, boy))
         g = okuyucu.read()
@@ -226,10 +269,67 @@ def _kare_simge(g):
     return QRectF(x0 * o, y0 * o, w * o, h * o)
 
 
-def plakaya_oturt(simge, boyut):
+KOMUR = ("#3B3B41", "#141417")          # simgeler/uret.py'deki koyu zeminin aynısı
+KOMUR_ACIK = ("#6A6A72", "#3C3C42")     # rengi koyu olan simgeler kömürde kaybolmasın diye
+
+
+def _isik(c):
+    return 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF()
+
+
+def _acik_zeminli(g, kutu):
+    """Dolu kare simgenin zemini beyaza yakın ve renksiz mi? (kenarın hemen içindeki noktalardan)"""
+    acik = toplam = 0
+    for i in range(3, 14):
+        for u, v in ((i / 16, .08), (i / 16, .92), (.08, i / 16), (.92, i / 16)):
+            c = g.pixelColor(min(g.width() - 1, int(kutu.x() + kutu.width() * u)),
+                             min(g.height() - 1, int(kutu.y() + kutu.height() * v)))
+            if c.alpha() > 200:
+                toplam += 1
+                acik += c.valueF() > 0.82 and c.hsvSaturationF() < 0.14
+    return toplam > 0 and acik / toplam >= 0.6
+
+
+def _koyuluk(g):
+    """Opak piksellerin ne kadarı koyu (kömür zeminde seçilmeyecek kadar) ve ne kadarı renksiz: (0..1, 0..1)"""
+    k = g.scaled(24, 24, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    n = koyu = notr = 0
+    for y in range(24):
+        for x in range(24):
+            c = k.pixelColor(x, y)
+            if c.alpha() < 140:
+                continue
+            n += 1
+            koyu += _isik(c) < 0.36
+            notr += c.hsvSaturationF() < 0.25 or c.valueF() < 0.16
+    return (koyu / n, notr / n) if n else (0.0, 0.0)
+
+
+def _aciklik_cevir(g, taban=0.0):
+    """Açıklığı ters çevirir, renk tonuna dokunmaz: beyaz siyaha, siyah beyaza döner; mavi mavi kalır.
+    taban: siyahın en az ne kadar açık çizileceği (beyaz zemin kömür tonunda kalsın diye)."""
+    g = g.convertToFormat(QImage.Format_RGBA8888)
+    v = bytearray(g.constBits())
+    en, boy, satir = g.width(), g.height(), g.bytesPerLine()
+    alt = int(taban * 255)
+    kat = (255 - alt) / 255
+    for y in range(boy):
+        i = y * satir
+        for i in range(i, i + en * 4, 4):
+            if v[i + 3]:
+                a, b, c = v[i], v[i + 1], v[i + 2]
+                fark = 255 - max(a, b, c) - min(a, b, c)
+                v[i] = alt + int((a + fark) * kat)
+                v[i + 1] = alt + int((b + fark) * kat)
+                v[i + 2] = alt + int((c + fark) * kat)
+    return QImage(bytes(v), en, boy, satir, QImage.Format_RGBA8888).copy()
+
+
+def plakaya_oturt(simge, boyut, koyu=False):
     """Angora plakası (macOS'taki gibi): simgesi kare olmayan üçüncü taraf uygulamalar açık gri bir squircle
     zemine oturur; simgesi zaten dolu kare olanlar ise squircle'a kırpılır. İkisi de angora-* simgeleriyle
-    aynı ölçü (824/1024), aynı biçim ve aynı yumuşak alt gölgeyle: Dock'ta her simge tek aileden görünür."""
+    aynı ölçü (824/1024), aynı biçim ve aynı yumuşak alt gölgeyle: Dock'ta her simge tek aileden görünür.
+    koyu: plaka kömür rengidir; zemini beyaz olan kare simgeler koyulaşır, siyah simgeler açılır."""
     simge.setDevicePixelRatio(1.0)
     tuval = QImage(boyut, boyut, QImage.Format_ARGB32_Premultiplied)
     tuval.fill(Qt.transparent)
@@ -244,23 +344,35 @@ def plakaya_oturt(simge, boyut):
         p.fillPath(squircle(x0 - i * 0.35, x0 + boyut * 0.008 * i, ic + i * 0.7), QColor(0, 0, 0, a))
     kutu = _kare_simge(simge)
     if kutu is not None:
+        if koyu and _acik_zeminli(simge, kutu):
+            simge = _aciklik_cevir(simge, 0.12)
         p.save()
         p.setClipPath(yol)
         # kenarlarındaki yuvarlaklık squircle dışında kalsın diye kutu %3 taşırılır
         t = ic * 0.03
         p.drawImage(QRectF(x0 - t, x0 - t, ic + 2 * t, ic + 2 * t), simge, kutu)
         p.restore()
-        p.setPen(QPen(QColor(0, 0, 0, 22), max(1.0, boyut / 256)))
+        p.setPen(QPen(QColor(255, 255, 255, 30) if koyu else QColor(0, 0, 0, 22), max(1.0, boyut / 256)))
         p.drawPath(yol)
         p.end()
         return tuval
-    renk = baskin_renk(simge)
-    h, s = max(renk.hsvHueF(), 0), min(renk.hsvSaturationF(), 1)
     deg = QLinearGradient(0, x0, 0, x0 + ic)
-    deg.setColorAt(0, QColor.fromHsvF(h, s * 0.05, 1.0))     # macOS gibi nötr açık gri; simgenin renginden çok hafif ton
-    deg.setColorAt(1, QColor.fromHsvF(h, s * 0.10, 0.90))
+    if koyu:
+        kara, notr = _koyuluk(simge)
+        zemin = KOMUR
+        if kara > 0.6 and notr > 0.8:
+            simge = _aciklik_cevir(simge)
+        elif kara > 0.45:
+            zemin = KOMUR_ACIK
+        deg.setColorAt(0, QColor(zemin[0]))
+        deg.setColorAt(1, QColor(zemin[1]))
+    else:
+        renk = baskin_renk(simge)
+        h, s = max(renk.hsvHueF(), 0), min(renk.hsvSaturationF(), 1)
+        deg.setColorAt(0, QColor.fromHsvF(h, s * 0.05, 1.0))     # macOS gibi nötr açık gri; simgenin renginden çok hafif ton
+        deg.setColorAt(1, QColor.fromHsvF(h, s * 0.10, 0.90))
     p.fillPath(yol, deg)
-    p.setPen(QPen(QColor(0, 0, 0, 26), max(1.0, boyut / 256)))
+    p.setPen(QPen(QColor(255, 255, 255, 34) if koyu else QColor(0, 0, 0, 26), max(1.0, boyut / 256)))
     p.drawPath(yol)
     hedef = boyut * 0.64
     olcek = min(hedef / max(1, simge.width()), hedef / max(1, simge.height()))
@@ -341,6 +453,17 @@ def _ekranlari_oku():
 
 
 # ── D-Bus: KWin betiği ve kısayollar buraya seslenir ─────────────
+@ClassInfo({"D-Bus Interface": "org.kde.osdService"})
+class KwinGosterge(QObject):
+    """KWin, dokunmatik yüzey tuşuna basılınca yüzeyi kendisi açıp kapatır ve göstergeyi Plasma'dan ister
+    (org.kde.plasmashell, /org/kde/osdService). O adı kabuk alır, göstergeyi kendisi çizer."""
+    dokunmatik = Signal(bool)
+
+    @Slot(bool)
+    def touchpadEnabledChanged(self, acik):
+        self.dokunmatik.emit(acik)
+
+
 @ClassInfo({"D-Bus Interface": DBUS_ADI})
 class KabukDbus(QObject):
     pencerelerGeldi = Signal(str)
@@ -436,7 +559,7 @@ registerShortcut("Angora Spotlight", "Angora: Spotlight", "Meta+Space", function
   ekranBildir();
   callDBus("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk", "Spotlight");
 });
-registerShortcut("Angora Launchpad", "Angora: Launchpad", "Meta+A", function () {
+registerShortcut("Angora Launchpad", "Angora: Uygulamalar", "Meta+A", function () {
   ekranBildir();
   callDBus("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk", "Launchpad");
 });
@@ -466,6 +589,9 @@ registerShortcut("Angora Ekran Kaydi", "Angora: Ekran kaydı (başlat / durdur)"
 });
 registerShortcut("Angora Ekran Etkin Pencere", "Angora: Etkin pencerenin görüntüsü", "Meta+Print", function () {
   callDBus("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk", "Ac", "ekranpencere");
+});
+registerShortcut("Angora Kalem", "Angora: Kalem (ekranın üstüne çiz; gizle / göster)", "Meta+Shift+P", function () {
+  callDBus("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk", "Ac", "kalem");
 });
 registerShortcut("Angora Emoji", "Angora: Emoji ve Simgeler", "Ctrl+Meta+Space", function () {
   callDBus("org.angoraos.Kabuk", "/Kabuk", "org.angoraos.Kabuk", "Ac", "emoji");
@@ -506,6 +632,9 @@ registerShortcut("Angora Bildirim Durumu", "Angora: Rahatsız Etme aç / kapat",
  ["Ses Artir Ince", "Shift+Alt+Volume Up", "ses+i"], ["Ses Azalt Ince", "Shift+Alt+Volume Down", "ses-i"],
  ["Mikrofon", "Microphone Mute", "mik"],
  ["Parlaklik Artir", "Monitor Brightness Up", "parlak+"], ["Parlaklik Azalt", "Monitor Brightness Down", "parlak-"],
+ ["Parlaklik Artir Ince", "Shift+Alt+Monitor Brightness Up", "parlak+i"], ["Parlaklik Azalt Ince", "Shift+Alt+Monitor Brightness Down", "parlak-i"],
+ ["Klavye Isigi Artir", "Keyboard Brightness Up", "klavye+"], ["Klavye Isigi Azalt", "Keyboard Brightness Down", "klavye-"],
+ ["Klavye Isigi", "Keyboard Light On/Off", "klavye="],
  ["Oynat", "Media Play", "oynat"], ["Oynat Duraklat", "Toggle Media Play/Pause", "oynat"],
  ["Sonraki", "Media Next", "sonraki"], ["Onceki", "Media Previous", "onceki"], ["Durdur", "Media Stop", "dur"]
 ].forEach(function (t) {
@@ -551,6 +680,18 @@ for (var i = 0; i < h.length; i++) {
   var w = h[i];
   if (%s) { %s }
 }
+"""
+
+# Uygulamanın ekrandaki pencereleri kendi aralarındaki sırayı bozmadan öne alınır, en son hedef pencere etkinleşir
+ONE_GETIR_BETIGI = """
+var acik = %s, hedef = %s, y = workspace.stackingOrder, l = [], h = null;
+for (var i = 0; i < y.length; i++) {
+  var k = y[i].internalId.toString();
+  if (k === hedef) h = y[i];
+  else if (acik.indexOf(k) >= 0) l.push(y[i]);
+}
+for (var j = 0; j < l.length; j++) workspace.raiseWindow(l[j]);
+if (h) { h.minimized = false; workspace.activeWindow = h; }
 """
 
 
@@ -648,21 +789,46 @@ def _dose(acik):
 
 
 def _kucultme_efekti(i):
-    cin = int(i or 0) == 0
-    _ini_yaz("kwinrc", "Plugins", "magiclampEnabled", "true" if cin else "false")
-    _ini_yaz("kwinrc", "Plugins", "squashEnabled", "false" if cin else "true")
-    _ini_yaz("kwinrc", "Plugins", "kwin4_effect_squashEnabled", "false" if cin else "true")
+    # Hafif kip açıkken küçültme efektleri kapalı kalır; seçim kaydedilir, kip kapanınca geri gelir (angora/hafif.py)
+    a = dict(araclar.ayar_oku())
+    a["kucultme_efekti"] = i
+    for anahtar in ("magiclampEnabled", "squashEnabled", "kwin4_effect_squashEnabled"):
+        _ini_yaz("kwinrc", "Plugins", anahtar, hafif.kwin_eklentileri(a)[anahtar])
     _kwin_yenile()
 
 
 def _hareket_azalt(acik):
-    _ini_yaz("kdeglobals", "KDE", "AnimationDurationFactor", "0" if acik is True else "1")
-    calistir(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false" if acik is True else "true"])
+    a = dict(araclar.ayar_oku())
+    a["hareket_azalt"] = acik
+    carpan = hafif.animasyon_carpani(a)           # Hafif kip de animasyonları kapatır
+    _ini_yaz("kdeglobals", "KDE", "AnimationDurationFactor", carpan)
+    calistir(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false" if carpan == "0" else "true"])
+    _kwin_yenile()
+
+
+def _hafif_kip(acik):
+    """Hafif kip, kullanıcı parçası (sistem parçası Ayarlar'dan angora-yonetici hafif-kip ile): KWin efektleri ve
+    animasyonlar, Baloo. Kabuk ve uygulamalar Tema.hafif ile kendiliğinden uyar."""
+    a = dict(araclar.ayar_oku())
+    a["hafif_kip"] = acik is True
+    for anahtar, deger in hafif.kwin_eklentileri(a).items():
+        _ini_yaz("kwinrc", "Plugins", anahtar, deger)
+    carpan = hafif.animasyon_carpani(a)
+    _ini_yaz("kdeglobals", "KDE", "AnimationDurationFactor", carpan)
+    calistir(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false" if carpan == "0" else "true"])
+    komut, isaret = hafif.baloo_islemi(acik is True, a)
+    if komut:
+        calistir(komut, zaman=20)
+    if isaret != (a.get("hafif_baloo") is True):
+        b = araclar.ayar_oku()
+        b["hafif_baloo"] = isaret
+        araclar.ayar_yaz(b)
     _kwin_yenile()
 
 
 UYGULAYICILAR = {"mikrofon": _mikrofon, "imlec": _imlec, "yazi_boyutu": _yazi_boyutu, "cift_tik": _cift_tik,
-                 "dose": _dose, "kucultme_efekti": _kucultme_efekti, "hareket_azalt": _hareket_azalt}
+                 "dose": _dose, "kucultme_efekti": _kucultme_efekti, "hareket_azalt": _hareket_azalt,
+                 "hafif_kip": _hafif_kip}
 # Erişilebilirlik (Büyüteç, renk filtreleri, yapışkan tuşlar, tek kanal ses, altyazı, Sesli Anlatım…): angora/erisim.py
 from . import erisim as _erisim  # noqa: E402
 UYGULAYICILAR.update({k: f for k, f in _erisim.UYGULAYICILAR.items() if k not in UYGULAYICILAR})
@@ -682,7 +848,9 @@ class Sistem(QObject):
     ekranListesi = Signal("QVariantList")
     diskListesi = Signal("QVariantList")
     islemBitti = Signal(str, bool, str)       # tür, başarı, ileti
-    gosterge = Signal(str, int, bool)         # ses/mikrofon/parlaklik göstergesi: tür, düzey (-1 = aygıt yok), kapalı
+    # tuş göstergesi: tür (ses, parlaklik, klavye, mikrofon, dokunmatik, buyukharf), düzey (-1 = aygıt yok), kapalı
+    gosterge = Signal(str, int, bool)
+    _buyuk_harf = Signal(bool)
 
     def __init__(self, kabuk=False):
         super().__init__()
@@ -694,6 +862,7 @@ class Sistem(QObject):
         self._ayarlar = araclar.ayar_oku()
         self._uygulamalar = []
         self._pencereler = []
+        self._odak_sirasi = []          # pencere kimlikleri, en son kullanılan başta
         self._dbus = None
 
         self._izci = QFileSystemWatcher(self)
@@ -854,22 +1023,9 @@ class Sistem(QObject):
     # ── Ses aygıtları ──────────────────────────────────────────
     @Slot(result="QVariantMap")
     def sesAygitlari(self):
-        """wpctl status → {cikislar:[{id, ad, varsayilan}], girisler:[…], girisDuzey}"""
-        k, c = calistir(["wpctl", "status"], zaman=3)
-        sonuc = {"cikislar": [], "girisler": [], "girisDuzey": 0}
-        bolum, ses = None, False
-        for satir in c.splitlines():
-            if satir and not satir[0].isspace():          # "Audio", "Video", "Settings" başlıkları
-                ses = satir.strip() == "Audio"
-                bolum = None
-                continue
-            t = satir.lstrip(" │├└─").rstrip()
-            if t.endswith(":"):
-                bolum = {"Sinks:": "cikislar", "Sources:": "girisler"}.get(t) if ses else None
-                continue
-            m = re.match(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*\])?$", t)
-            if bolum and m:
-                sonuc[bolum].append({"id": m.group(2), "ad": m.group(3).strip(), "varsayilan": bool(m.group(1))})
+        """{cikislar:[{id, ad, varsayilan}], girisler:[…], girisDuzey}: yalnız kullanılabilenler (ses_aygit.py)"""
+        from . import ses_aygit
+        sonuc = {**ses_aygit.aygitlar(), "girisDuzey": 0}
         k, c = calistir(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], zaman=3)
         m = re.search(r"([\d.]+)", c)
         if m:
@@ -954,7 +1110,24 @@ class Sistem(QObject):
         from .tani_yakala import _acik as tani_acik
         if tani_acik() and os.path.exists("/usr/lib/angora/angora-tani-calistir"):
             komut = ["/usr/lib/angora/angora-tani-calistir", u["yol"]] + komut
+        # Flatpak tarayıcıların sarmalayıcısı yok: açılmadan önce uydurulur (.deb olanları sarmalayıcı uydurur)
+        if TARAYICI.search(kimlik) and "flatpak" in str(u.get("exec", "")) and os.path.exists(UYUM):
+            calistir([UYUM, "tarayici"])
         return baslat_arka(komut)
+
+    @Slot(str, result=bool)
+    def uygulamaAyrintisi(self, kimlik):
+        """Mağaza'yı o uygulamanın ayrıntısında açar (Flathub'dan yüklüyse sayfası, paketle kuruluysa Yüklü'deki satırı)."""
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,200}", kimlik or ""):
+            return False
+        return baslat_arka(["angora-magaza", "--ayrinti", kimlik])
+
+    @Slot(str, result=bool)
+    def magazaSayfasi(self, sayfa):
+        """Mağaza'yı doğrudan bir sayfasında açar: yuklu, kurulumlar, oyun, web."""
+        if sayfa not in ("yuklu", "kurulumlar", "oyun", "web"):
+            return False
+        return baslat_arka(["angora-magaza", "--" + sayfa])
 
     def _yeni_pencere_eylemi(self, kimlik):
         """.desktop dosyasındaki "yeni pencere" eylemi (Desktop Action new-window / NewWindow …): Exec satırı."""
@@ -1167,20 +1340,10 @@ class Sistem(QObject):
                     s.pop("sessiz", None)
                 d.update(s)
         # Mobilde /sys/class/backlight'ı da mobil_arka okur (aygit.py; brightnessctl kurulu değil)
-        if glob.glob("/sys/class/backlight/*") and not (MOBIL and d["parlaklik"] >= 0):
-            k, c = calistir(["brightnessctl", "-m", "-c", "backlight"], zaman=3)
-            try:
-                d["parlaklik"] = int(c.strip().split(",")[3].rstrip("%")) if k == 0 and c.strip() else -1
-            except (IndexError, ValueError):
-                pass
+        if not MOBIL and d["parlaklik"] < 0:
+            d["parlaklik"] = arka_isik.ekran.oku()
         # Klavye arka ışığı (varsa Denetim Merkezi'nde kaydırıcı); -1 = yok
-        d["klavyeIsigi"] = -1
-        if glob.glob("/sys/class/leds/*kbd_backlight*"):
-            k, c = calistir(["brightnessctl", "-m", "-d", "*kbd_backlight*"], zaman=3)
-            try:
-                d["klavyeIsigi"] = int(c.strip().splitlines()[0].split(",")[3].rstrip("%")) if k == 0 and c.strip() else -1
-            except (IndexError, ValueError):
-                pass
+        d["klavyeIsigi"] = arka_isik.klavye.oku()
         # Bilgisayarın kendi pili (fare/kulaklık pilleri "Device" kapsamlıdır, cihazlar'da); çıkarılınca -1
         d["pil"], d["sarj"] = -1, False
         for yol in sorted(glob.glob("/sys/class/power_supply/*")):
@@ -1339,15 +1502,20 @@ class Sistem(QObject):
                 kayit.wait(3)
             # Model kullanıcıya sorulmaz: bellek ve ölçülen hıza göre large-v3 ya da large-v3-turbo (angora/dikte.py)
             metin = dikte_motoru.cevir(wav, dil, "dikte")
+            ozet = dikte_motoru.ses_ozeti(wav)
+            neden = "" if metin else dikte_motoru.bos_nedeni(ozet)
+            if ozet["kirpik"] > 0.01 and dikte_motoru.giris_kis(0.6) and neden:
+                neden = "Mikrofon düzeyi çok yüksekti ve ses bozuldu; düzeyi düşürdüm. Yeniden dene."
             try:
                 os.remove(wav)
             except OSError:
                 pass
-            return metin
+            return metin, neden
 
-        def bitti(metin):
+        def bitti(sonuc):
+            metin, neden = sonuc or ("", "Konuşma yazıya dökülemedi.")
             if not metin:
-                self.bildirim.emit("Dikte", "Ses anlaşılamadı.", "audio-input-microphone")
+                self.bildirim.emit("Dikte", neden, "audio-input-microphone")
                 return
             calistir(["wl-copy", "--", metin])
             calistir(["/usr/lib/angora/angora-yapistir"], zaman=5)
@@ -1415,20 +1583,23 @@ class Sistem(QObject):
                 d = max(1, min(100, mobil_arka.led_oku() + (6 if ad.startswith("parlak+") else -6)))
                 mobil_arka.led_yaz(d)
                 return {"tur": "parlaklik", "d": d, "kapali": False, "ek": {"parlaklik": d}}
-            yon = "+" if ad.startswith("parlak+") else "-"
-            calistir(["brightnessctl", "-q", "-c", "backlight", "-n", "1%", "set", "6%" + yon])
-            k, c = calistir(["brightnessctl", "-m", "-c", "backlight"], zaman=3)
-            try:
-                d = int(c.strip().split(",")[3].rstrip("%"))
-            except (IndexError, ValueError):
-                return {"tur": "parlaklik", "d": -1, "kapali": False, "ek": {}}
-            return {"tur": "parlaklik", "d": d, "kapali": False, "ek": {"parlaklik": d}}
+            d = arka_isik.ekran.adim(1 if "+" in ad else -1, ad.endswith("i"))
+            return {"tur": "parlaklik", "d": d, "kapali": False, "ek": {"parlaklik": d} if d >= 0 else {}}
+
+        def klavye():
+            if ad == "klavye=":        # aç / kapat tuşu
+                d = 0 if arka_isik.klavye.oku() > 0 else 100
+                d = d if arka_isik.klavye.yaz(d, bekle=True) else -1
+            else:
+                d = arka_isik.klavye.adim(1 if "+" in ad else -1)
+            return {"tur": "klavye", "d": d, "kapali": d == 0, "ek": {"klavyeIsigi": d} if d >= 0 else {}}
 
         if ad in ("oynat", "sonraki", "onceki", "dur"):
             komut = {"oynat": "play-pause", "sonraki": "next", "onceki": "previous", "dur": "stop"}[ad]
             arka(lambda: calistir(["playerctl", komut]))
             return
-        is_ = ses if ad.startswith("ses") or ad == "sessiz" else mik if ad == "mik" else parlak if ad.startswith("parlak") else None
+        is_ = ses if ad.startswith("ses") or ad == "sessiz" else mik if ad == "mik" else parlak if ad.startswith("parlak") \
+            else klavye if ad.startswith("klavye") else None
         if is_ is None:
             return
 
@@ -1459,7 +1630,7 @@ class Sistem(QObject):
         if mobil_arka.led_var():
             mobil_arka.led_yaz(deger)
             return
-        arka(lambda: calistir(["brightnessctl", "-q", "-c", "backlight", "set", f"{deger}%"]))
+        arka_isik.ekran.yaz(deger)
 
     @Slot(bool)
     def wifiAyarla(self, acik):
@@ -1773,6 +1944,7 @@ class Sistem(QObject):
         self._dbus = KabukDbus()
         # Dock: küçültülen pencere görüntüleri, "Çık" izlemesi, etkin uygulama
         self._kucuk_resimler, self._kucuk_bekleyen, self._kucuk_sira, self._kucuk_on = {}, set(), 0, {}
+        self._onizleme_bekleyen = set()
         self._cikanlar, self._son_etkin = {}, None
         self._cikis_sayac = araclar.zamanlayici(self, 500)
         self._cikis_sayac.timeout.connect(self._cikis_denetle)
@@ -1786,6 +1958,12 @@ class Sistem(QObject):
             print("angora: D-Bus adı alınamadı:", bag.lastError().message())
         bag.registerObject("/Kabuk", self._dbus, QDBusConnection.ExportAllSlots)
         if not MOBIL:
+            self._kwin_gosterge = KwinGosterge()
+            self._kwin_gosterge.dokunmatik.connect(lambda acik: self.gosterge.emit("dokunmatik", 0, not acik))
+            if bag.registerService("org.kde.plasmashell"):
+                bag.registerObject("/org/kde/osdService", self._kwin_gosterge, QDBusConnection.ExportAllSlots)
+            self._buyuk_harf.connect(lambda acik: self.gosterge.emit("buyukharf", 0, not acik))
+            kilit_isigi.Izleyici(self._buyuk_harf.emit).start()
             QTimer.singleShot(300, self._kwin_betigi_yukle)
         elif self._kabuk and self._ayarlar.get("masaustu_kipi") is True:
             self._phoc_kur()
@@ -1846,6 +2024,10 @@ class Sistem(QObject):
             k = self._kwin()
             k.call("unloadScript", "angora-hareketler")
             k.call("loadDeclarativeScript", betik, "angora-hareketler")
+            karo = os.path.join(os.path.dirname(betik), "karo.qml")      # çeyrek karo sona çekilince yarım ekran
+            k.call("unloadScript", "angora-karo")
+            if os.path.exists(karo):
+                k.call("loadDeclarativeScript", karo, "angora-karo")
             k.call("start")
         threading.Thread(target=self._kenar_hareketi, daemon=True).start()
 
@@ -1967,10 +2149,21 @@ class Sistem(QObject):
         for k in list(self._kucuk_resimler):
             if not any(p.get("id") == k for p in yeni):
                 self._kucuk_resim_sil(k)
+        for k in set(onceki) - {p.get("id") for p in yeni}:       # kapanan pencerenin Dock önizlemesi kalmasın
+            try:
+                os.remove(self._onizleme_yolu(k))
+            except OSError:
+                pass
+        if yeni == self._pencereler:      # KWin aynı listeyi arka arkaya gönderebilir
+            return
         self._pencereler = yeni
+        self._odak_sirala()
         self.pencerelerDegisti.emit()
         self._etkin_uygulama_bildir()
         self._cikis_denetle()
+        # Tarayıcı kapandı: Google eşitlemesi çalışırken görünümü değiştirdiyse sonraki açılış yine uyumlu olsun
+        if any(TARAYICI.search(k or "") for k in eski - {self.pencereUygulamasi(p) for p in self._pencereler}):
+            QTimer.singleShot(4000, lambda: baslat_arka([UYUM, "tarayici"]))
         # Son kullanılanlar: Dock / Launchpad dışından açılan uygulamalar da (yalnız yeni açılan uygulama)
         if eski or self._pencereler:
             for p in self._pencereler:
@@ -2014,23 +2207,32 @@ class Sistem(QObject):
             return
         self._islem(kosul, eylem)
 
+    def _odak_sirala(self):
+        etkin = [p["id"] for p in self._pencereler if p.get("etkin")]
+        var_ = {p.get("id") for p in self._pencereler}
+        self._odak_sirasi = etkin + [k for k in self._odak_sirasi if k in var_ and k not in etkin]
+
     @Slot(str, bool)
     def uygulamaOneGetir(self, kimlik, gizleyebilir):
-        """Dock tıklaması: uygulamanın pencerelerini öne getirir; zaten öndeyse küçültür."""
+        """Dock tıklaması: uygulamanın ekrandaki pencereleri öne gelir, en son kullanılan etkin olur. Küçültülmüş
+        pencereler küçük kalır; hepsi küçültülmüşse yalnız en son kullanılan açılır. Ekrandaki tek pencere zaten
+        etkinse küçültülür."""
         p = self.uygulamaPencereleri(kimlik)
         if not p:
             self.baslat(kimlik)
             return
-        if gizleyebilir and any(x["etkin"] for x in p) and len(p) == 1:
-            self.pencereIslem(p[0]["id"], "kucult")
+        acik = [x["id"] for x in p if not x.get("kucuk")]
+        if gizleyebilir and len(acik) == 1 and any(x.get("etkin") for x in p):
+            self.pencereIslem(acik[0], "kucult")
             return
+        aday = acik or [x["id"] for x in p]
+        hedef = next((k for k in self._odak_sirasi if k in aday), aday[-1])
         if self._phoc:
-            for x in p:
-                self._phoc.etkinlestir(x["id"])
+            for k in [k for k in acik if k != hedef] + [hedef]:
+                self._phoc.etkinlestir(k)
             return
-        kosul = " || ".join(f'w.internalId.toString() === {json.dumps(x["id"])}' for x in p)
-        son = p[-1]["id"]
-        self._islem(kosul, f'w.minimized = false; if (w.internalId.toString() === {json.dumps(son)}) workspace.activeWindow = w;')
+        self._betik_calistir(ONE_GETIR_BETIGI % (json.dumps(acik), json.dumps(hedef)),
+                             "angora-islem-" + uuid.uuid4().hex[:8])
 
     @Slot(str)
     def uygulamaGizle(self, kimlik):
@@ -2123,18 +2325,6 @@ class Sistem(QObject):
         self._kucuk_bekleyen.add(pid_)
         yol = os.path.join(self._kucuk_dizin(), re.sub(r"[^0-9A-Za-z-]", "", pid_) + ".png")
 
-        def is_():
-            from .ekran_arka import kwin_yakala
-            r, _ = kwin_yakala("CaptureWindow", pid_, secenek={"include-decoration": True, "include-shadow": False})
-            if r.isNull() or r.width() < 8 or r.height() < 8:
-                return None
-            r = r.scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            # Tamamen saydam kare (pencere çizilemedi) → simgeye düş
-            if all(QColor.fromRgba(r.pixel(int(r.width() * x), int(r.height() * y))).alpha() == 0
-                   for x in (0.25, 0.5, 0.75) for y in (0.25, 0.5, 0.75)):
-                return None
-            return yol if r.save(yol, "PNG") else None
-
         def bitti(sonuc):
             self._kucuk_bekleyen.discard(pid_)
             if sonuc:
@@ -2146,7 +2336,45 @@ class Sistem(QObject):
                     self._kucuk_resim_koy(pid_, adres)
             if kucult:
                 kucult()
-        arka(is_, bitti)
+        arka(lambda: self._pencere_karesi(pid_, yol), bitti)
+
+    @staticmethod
+    def _pencere_karesi(pid_, yol):
+        """Pencerenin küçük görüntüsünü yola yazar (arka iş parçacığında); alınamazsa None."""
+        from .ekran_arka import kwin_yakala
+        r, _ = kwin_yakala("CaptureWindow", pid_, secenek={"include-decoration": True, "include-shadow": False})
+        if r.isNull() or r.width() < 8 or r.height() < 8:
+            return None
+        r = r.scaled(320, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        # Tamamen saydam kare (pencere çizilemedi) → simgeye düş
+        if all(QColor.fromRgba(r.pixel(int(r.width() * x), int(r.height() * y))).alpha() == 0
+               for x in (0.25, 0.5, 0.75) for y in (0.25, 0.5, 0.75)):
+            return None
+        return yol if r.save(yol, "PNG") else None
+
+    def _onizleme_yolu(self, k):
+        return os.path.join(self._kucuk_dizin(), "onizleme-" + re.sub(r"[^0-9A-Za-z-]", "", k or "") + ".png")
+
+    # Dock önizlemesi: simgenin üstünde beklenince uygulamanın ekrandaki pencereleri (küçültülmüşlerin görüntüsü zaten var)
+    dockOnizlemeHazir = Signal(str, str)            # pencere, resim (file://…)
+
+    @Slot(str)
+    def dockOnizlemeIste(self, kimlik):
+        if self._phoc:
+            return
+        for x in self.uygulamaPencereleri(kimlik):
+            k = x.get("id")
+            if x.get("kucuk") or not k or k in self._onizleme_bekleyen:
+                continue
+            self._onizleme_bekleyen.add(k)
+            yol = self._onizleme_yolu(k)
+
+            def bitti(sonuc, k=k):
+                self._onizleme_bekleyen.discard(k)
+                if sonuc:
+                    self._kucuk_sira += 1
+                    self.dockOnizlemeHazir.emit(k, "file://" + sonuc + "?" + str(self._kucuk_sira))
+            arka(lambda k=k, yol=yol: self._pencere_karesi(k, yol), bitti)
 
     def _kucuk_resim_koy(self, pid_, adres):
         self._kucuk_resimler[pid_] = adres
@@ -2406,7 +2634,7 @@ class Sistem(QObject):
     def klavyeIsigiAyarla(self, deger):
         deger = max(0, min(100, int(deger)))
         self._durum_ekle({"klavyeIsigi": deger})
-        arka(lambda: calistir(["brightnessctl", "-q", "-d", "*kbd_backlight*", "set", f"{deger}%"]))
+        arka_isik.klavye.yaz(deger)
 
     # Klavye düzeni göstergesi (menü çubuğu): KWin'in org.kde.keyboard arayüzü; değişince sinyalle tazelenir
     klavyeDegisti = Signal()

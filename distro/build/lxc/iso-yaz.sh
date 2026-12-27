@@ -28,7 +28,12 @@ function guvenli_acilis_anahtari {
   # böylece metin hiçbir bilgisayarda harf eksik çıkmaz.
   set gfxmode=auto
   set tr=0
-  if loadfont \$prefix/fonts/unicode.pf2 || loadfont (\$root)/boot/grub/fonts/unicode.pf2 || loadfont unicode; then
+  # GRUB betik dilinde || ve && yok: kullanılırsa fonksiyonun tamamı tanımsız kalır ("can't find command")
+  set yazi=0
+  if loadfont \$prefix/fonts/unicode.pf2; then set yazi=1
+  elif loadfont (\$root)/boot/grub/fonts/unicode.pf2; then set yazi=1
+  elif loadfont unicode; then set yazi=1; fi
+  if [ "\$yazi" = 1 ]; then
     insmod gfxterm
     if terminal_output gfxterm; then set tr=1; fi
   fi

@@ -124,7 +124,9 @@ Window {
         radius: p.r
         color: p._buzlu ? "transparent" : Tema.zemin
         border.color: Tema.koyu ? "#55000000" : "#33000000"
-        antialiasing: true
+        // Yarı saydam kenarın altında dolgu yoktur: büyütülmüş pencerede ekran kenarında duvar kâğıdı sızıyordu
+        border.width: p.buyuk ? 0 : 1
+        antialiasing: !p.buyuk
 
         // Buzlu kipte içerik alanının zemini ayrı çizilir (kenar çubuğunun altı saydam kalır)
         Rectangle {

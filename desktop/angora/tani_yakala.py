@@ -43,8 +43,10 @@ def _gunluge_yaz(alanlar):
 def _rapor(uygulama, tur, deger, iz):
     cerceveler = [f"{os.path.basename(c.filename)}:{c.lineno} {c.name}" for c in traceback.extract_tb(iz)][-30:]
     ileti = str(deger).replace("\n", " ")[:200]
+    # Günlük satırında hatanın yeri görünsün: yalnız son çerçevenin dosya adı ve satırı (ileti metni bilerek yazılmaz)
+    yer = ", " + cerceveler[-1].split(" ", 1)[0] if cerceveler else ""
     _gunluge_yaz({
-        "MESSAGE": f"angora-{uygulama}: yakalanmamış hata ({tur.__name__})",
+        "MESSAGE": f"angora-{uygulama}: yakalanmamış hata ({tur.__name__}{yer})",
         "PRIORITY": "3",
         "SYSLOG_IDENTIFIER": "angora-py",
         "ANGORA_UYG": uygulama,

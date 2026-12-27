@@ -22,6 +22,7 @@ import time
 from PySide6.QtCore import QObject, Signal, Slot, Property, QTimer
 
 from . import aygit
+from .araclar import medya_kapagi
 
 # Aygıta özgü yollar aygit.py'den (profil /etc/angora/aygit + sysfs algılama); bulunamazsa X606F'deki yol
 LED = aygit.arka_isik() or "/sys/class/leds/lcd-backlight"
@@ -944,7 +945,7 @@ class MobilArka(QObject):
         if not p[1] or p[1] == "Stopped" or not p[2]:
             oyuncular.pop(p[0], None)           # oynatıcı kapandı / durdu
         else:
-            oyuncular[p[0]] = {"oyuncu": p[0], "durum": p[1], "baslik": p[2], "sanatci": p[3], "kapak": p[4],
+            oyuncular[p[0]] = {"oyuncu": p[0], "durum": p[1], "baslik": p[2], "sanatci": p[3], "kapak": medya_kapagi(p[4]),
                                "sure": int(p[5]) / 1e6 if p[5].isdigit() else 0,
                                "konum": int(p[6]) / 1e6 if p[6].isdigit() else 0,
                                "oynuyor": p[1] == "Playing", "zaman": time.time()}

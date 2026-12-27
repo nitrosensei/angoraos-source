@@ -21,10 +21,10 @@ import urllib.request
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 
-# Ev uygulamasının istemci kimliği (IndieAuth). Bu adreste yayımlanan sayfa yönlendirme adreslerini
+# Ev uygulamasının istemci kimliği (IndieAuth). Bu adreste yayımlanan sayfa (site: web/src/kok/ev/index.html) yönlendirme adreslerini
 # <link rel="redirect_uri" href="http://127.0.0.1:47801/ev"> … biçiminde listeler; HA bunu doğrular.
 # HA bu adrese ulaşamazsa (internetsiz ev ağı) istemci kimliği olarak yerel geri dönüş adresi kullanılır.
-ISTEMCI_KIMLIGI = "https://angoraos.org/ev"
+ISTEMCI_KIMLIGI = "https://angora.org.tr/ev/"
 YONLENDIRME_PORTLARI = (47801, 47802, 47803)
 YONLENDIRME_YOLU = "/ev"
 GIRIS_ZAMAN_ASIMI = 10 * 60 * 1000

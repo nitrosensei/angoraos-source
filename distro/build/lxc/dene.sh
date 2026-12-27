@@ -20,9 +20,20 @@ echo "SURUM=$SURUM MARK=$MARK"
 son() { ls -t $1 2>/dev/null | grep -v -- '-dbg_' | head -1; }
 OZEL=()
 for d in "$(son '/root/k/linux-image-*-angora-mark[0-9]*_*_amd64.deb')" "$(son '/root/k/linux-headers-*-angora-mark[0-9]*_*_amd64.deb')" \
-         "$(son '/root/scx/angora-scx_*_amd64.deb')" "$(son '/root/k/angora-cekirdek_*_amd64.deb')"; do
+         "$(son '/root/scx/angora-scx_*_amd64.deb')" "$(son '/root/k/angora-cekirdek_*_amd64.deb')" \
+         "$(son '/root/iso/kuzgun/kuzgun_*_amd64.deb')"; do
   [ -n "$d" ] && OZEL+=("$d")
 done
+# Oyun paketi (Steam, umu/Proton, Lutris, GameMode, MangoHud, Gamescope, 32 bit sürücüler) + Heroic (Flathub, sistem).
+# Vaşak ve oyunsuz kalıp: ANGORA_OYUN=0. Paketle gelen angora-oyun üst paketi aşağıda bu kurulumun üstüne oturur.
+if [ "${ANGORA_OYUN:-1}" = 1 ]; then
+  for d in proc sys; do mountpoint -q $R/$d || mount --bind /$d $R/$d; done
+  mountpoint -q $R/dev || { mount --rbind /dev $R/dev; mount --make-rslave $R/dev; }
+  bash /root/iso/repo/desktop/bin/angora-oyun-paketi kur $R
+  chroot $R flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  chroot $R flatpak install --system -y --noninteractive flathub com.heroicgameslauncher.hgl
+  umount -R -l $R/dev 2>/dev/null || true; for d in sys proc; do umount -l $R/$d 2>/dev/null || true; done
+fi
 bash /root/iso/repo/distro/build/lxc/yayinla.sh --kanal kararli --rootfs $R --yuklemeden ${OZEL[@]+--ek "${OZEL[@]}"}
 # rootfs'e apt ile kurulur (dpkg -i değil): bağımlılıkları da çeker (gir1.2-fprint-2.0 → gir1.2-gusb-1.0 gibi).
 # Çekirdek kurulumu initramfs'i ve NVIDIA dkms modülünü yeniden üretir; bunun için proc/sys/dev bağlanır.
@@ -44,6 +55,15 @@ if [ -n "$ESKI" ]; then
   chroot $R env DEBIAN_FRONTEND=noninteractive apt-get purge -y $ESKI >/dev/null
 fi
 coz; trap - EXIT
+# NVIDIA modülleri: DKMS chroot içinde imzalamaz; imzasız modül Güvenli Önyükleme açık bilgisayarda yüklenmez (0.10 ISO'su
+# böyle çıktı, RTX kartlar sürücüsüz kaldı). İmzasız modülle ISO üretilmez.
+if [ -f /root/iso/anahtar/guvenli-acilis/angora-sb.key ]; then
+  bash /root/iso/repo/distro/build/lxc/guvenli-acilis.sh moduller $R
+  for m in $R/lib/modules/*/updates/dkms/nvidia*.ko.xz; do
+    [ -e "$m" ] || continue
+    [ -n "$(modinfo -F signer "$m")" ] || { echo "HATA: imzasız modül: $m"; exit 1; }
+  done
+fi
 ISO=/root/iso/out/angoraos-$SURUM-mark$MARK.iso bash /root/iso/yenile.sh >/dev/null
 ln -sfn angoraos-$SURUM-mark$MARK.iso /root/iso/out/angoraos-son.iso
 ls -la /root/iso/out/angoraos-$SURUM-mark$MARK.iso

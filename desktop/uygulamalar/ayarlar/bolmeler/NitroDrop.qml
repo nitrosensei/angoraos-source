@@ -53,7 +53,7 @@ Kaydirma {
             gradient: Gradient { GradientStop { position: 0; color: "#5E5CE6" } GradientStop { position: 1; color: "#0A84FF" } }
             Row {
                 anchors.centerIn: parent; spacing: 18
-                Image { source: "image://simge/angora-nitrodrop"; width: 72; height: 72; sourceSize.width: 144; sourceSize.height: 144 }
+                Image { source: Tema.simgeAdresi("angora-nitrodrop"); width: 72; height: 72; sourceSize.width: 144; sourceSize.height: 144 }
                 Column { anchors.verticalCenter: parent.verticalCenter; spacing: 4
                     Text { text: "NitroDrop"; color: "white"; font.family: Tema.yazi; font.pixelSize: 24; font.weight: Font.Bold }
                     Text { text: "Yakındaki AngoraOS, Windows ve Apple aygıtlarıyla dosya ve bağlantı paylaşın."; color: "#E0FFFFFF"
@@ -86,7 +86,7 @@ Kaydirma {
                              currentIndex: k.a.nitrodrop_kim === undefined ? 2 : k.a.nitrodrop_kim
                              onActivated: (i) => Sistem.ayarla("nitrodrop_kim", i) } }
             Satir { baslik: "Gelen dosyalar"; cizgi: false
-                    aciklama: k.hazir ? k.dr.alici_klasor : ""
+                    aciklama: k.hazir ? k.dr.alici_klasor || "" : ""
                     Dugme { yazi: "Göster"; visible: k.hazir; onTiklandi: Qt.openUrlExternally("file://" + k.dr.alici_klasor) } }
         }
 
@@ -174,10 +174,11 @@ Kaydirma {
             baslik: "iPhone, iPad ve Mac"
             altyazi: k.dr.kart_uygun === false
                      ? "Bu bilgisayarın Wi-Fi kartı iPhone'larla doğrudan bağlantı kuramıyor. NitroDrop aynı ağdaki aygıtlarla (Windows'taki NitroDrop, AngoraOS) paylaşmaya devam eder."
+                     : k.dr.apple_istege_bagli === true && k.a.nitrodrop_apple === true && k.dr.apple_ileti ? ""
                      : k.dr.apple_istege_bagli === true
                        ? "Wi-Fi internetiniz kesilmesin diye bağlantı yalnız gerektiğinde açılır (“Herkes (10 dakika)” seçiliyken ya da Paylaş menüsünde iPhone ararken); o sırada Wi-Fi internet kısa süre kesilir, sonra kendiliğinden döner."
                        : "Açıkken Wi-Fi kartı bu bağlantıya ayrılır, Wi-Fi ile internet kesilir (kablolu bağlantı sürer). Kapatınca kart eski hâline döner."
-            Satir { simge: 0xF0035; simgeRenk: Tema.metin; baslik: "Apple aygıtlarıyla doğrudan paylaşım"; cizgi: false
+            Satir { simge: 0xF0035; simgeRenk: Tema.gri; baslik: "Apple aygıtlarıyla doğrudan paylaşım"; cizgi: false
                     aciklama: k.a.nitrodrop_apple === true && k.dr.apple_ileti ? k.dr.apple_ileti : k.dr.kart_ileti || ""
                     Anahtar { etkin: k.dr.kart_uygun === true || k.a.nitrodrop_apple === true; acik: k.a.nitrodrop_apple === true
                               onDegisti: (x) => Sistem.ayarla("nitrodrop_apple", x) } }
@@ -188,7 +189,7 @@ Kaydirma {
             visible: k.hazir
             baslik: "Telefon"
             altyazi: "Telefonunuzun bildirimleri, mesajları, aramaları ve kişileri bu bilgisayarda. Telefon Bluetooth ile bağlanır; aynı ağda olması gerekmez."
-            Satir { simge: 0xF011C; simgeRenk: Tema.metin
+            Satir { simge: 0xF011C; simgeRenk: Tema.gri
                     baslik: k.t.ad || (k.t.durum === "eslesmemis" ? "Telefon bağlı değil" : "Telefon")
                     aciklama: (k.t.ileti || "") + (k.t.durum === "bagli" && k.ozellikYazi() ? "\n" + k.ozellikYazi() : "")
                     Dugme { yazi: "Bildirimleri Bağla"; visible: k.t.durum === "bildirim_baglantisi_yok"

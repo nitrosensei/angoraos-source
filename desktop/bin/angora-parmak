@@ -5,12 +5,15 @@
   angora-parmak kaydet  PARMAK [--kullanici AD]   Parmak izi kaydı (her dokunuşta bir olay)
   angora-parmak sil     PARMAK|hepsi [--kullanici AD]
   angora-parmak dogrula [--kullanici AD]   Parmak izi bekler; tanınınca 0 ile çıkar (kilit ekranı)
+  angora-parmak dene    PARMAK [--kullanici AD]   Yeni kaydı dener: birkaç okutmada tanınmazsa 5 ile çıkar
+  angora-parmak tara    (kök; fprintd başlarken) Hiç tanınamayacak eski kayıtları /run/angora-parmak/KULLANICI'ya yazar
 
 PARMAK fprintd adıdır: right-index-finger, left-thumb …
 --kullanici başka bir hesap için yalnız kök olarak kullanılabilir. Kurulum Yardımcısı'nın geçici hesabı
 (angora-ilk, sudo ile) yalnız henüz açılmamış hesap için kayıt/silme yapabilir; var olan hesaplara dokunamaz.
 SIGTERM / SIGINT ya da standart girdinin kapanması işlemi durdurur, okuyucu serbest bırakılır.
-Çıkış kodları: 0 tamam, 1 hata, 2 kayıtlı parmak izi yok, 3 okuyucu yok, 4 okuyucu bir an koptu (yeniden başlat)."""
+Çıkış kodları: 0 tamam, 1 hata, 2 kayıtlı parmak izi yok, 3 okuyucu yok, 4 okuyucu bir an koptu (yeniden başlat),
+5 kayıt denemede tanınmadı."""
 import glob
 import json
 import os
@@ -24,7 +27,19 @@ YONETICI_YOLU = "/net/reactivated/Fprint/Manager"
 HATA = "net.reactivated.Fprint.Error."
 PARMAKLAR = ("right-index-finger", "left-index-finger", "right-thumb", "left-thumb", "right-middle-finger",
              "left-middle-finger", "right-ring-finger", "left-ring-finger", "right-little-finger", "left-little-finger")
+# FpFinger numarası (kayıt dosyasının adı) → fprintd adı
+FP_NO = dict(enumerate(("left-thumb", "left-index-finger", "left-middle-finger", "left-ring-finger", "left-little-finger",
+                        "right-thumb", "right-index-finger", "right-middle-finger", "right-ring-finger",
+                        "right-little-finger"), 1))
 ILK = "angora-ilk"
+# Küçük (4×4 mm) dokunmatik okuyucular: kendi sürücümüz (distro/paket/libfprint, elantouch) dokunuşları doğrudan
+# üst üste oturtur; her dokunuş parmağın küçük bir bölümünü gösterdiği için kayıt daha çok dokunuş ister.
+KUCUK = ("04f3:0c4f",)
+# NBIS eşleştiricisi bundan az ayrıntı noktası olan görüntüye her zaman 0 puan verir (MIN_COMPUTABLE_BOZORTH_MINUTIAE)
+EN_AZ_NOKTA = 10
+KAYITLAR = "/var/lib/fprint"
+TARAMA = "/run/angora-parmak"
+DENEME_SAYISI = 5
 # libfprint'in kendi listesi: desteklenen ve "bilinen ama desteklenmeyen" USB okuyucular
 HWDB = ("/usr/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb", "/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb")
 
@@ -35,9 +50,9 @@ KAYIT_ILETI = {
     "enroll-remove-and-retry": "Parmağınızı kaldırıp yeniden koyun.",
     "enroll-duplicate": "Bu parmak izi zaten kayıtlı. Başka bir parmak deneyin.",
     "enroll-data-full": "Okuyucunun belleği dolu. Önce kayıtlı bir parmak izini silin.",
-    "enroll-disconnected": "Okuyucuyla bağlantı bir an koptu. Yeniden deneyin.",
+    "enroll-disconnected": "Okuyucu yanıt vermeyi kesti. Biraz bekleyip yeniden deneyin.",
     "enroll-failed": "Parmak izi kaydedilemedi. Yeniden deneyin.",
-    "enroll-unknown-error": "Parmak izi kaydedilemedi. Yeniden deneyin.",
+    "enroll-unknown-error": "Okuyucu yanıt vermedi. Yeniden deneyin.",
     "enroll-completed": "Parmak izi eklendi.",
 }
 DOGRULA_ILETI = {
@@ -48,7 +63,21 @@ DOGRULA_ILETI = {
     "verify-finger-not-centered": "Parmağınızı okuyucunun ortasına koyun",
     "verify-remove-and-retry": "Parmağınızı kaldırıp yeniden koyun",
     "verify-disconnected": "",
-    "verify-unknown-error": "Parmak izi okunamadı",
+    "verify-unknown-error": "Okuyucu yanıt vermedi, yeniden hazırlanıyor…",
+}
+# Okuyucu türüne göre farklı söylenenler: tür → sonuç → ileti
+TUR_ILETI = {
+    "swipe": {
+        "basla": "Parmağınızı okuyucu üzerinde kaydırın.",
+        "enroll-stage-passed": "Güzel. Bir kez daha kaydırın.",
+        "enroll-swipe-too-short": "Kaydırma kısa kaldı. Parmağınızı baştan sona kaydırın.",
+        "verify-swipe-too-short": "Kaydırma kısa kaldı, baştan sona kaydırın",
+    },
+    "kucuk": {
+        "basla": "Kilidi açarken basacağınız gibi dokunun, yarım saniye tutup kaldırın.",
+        "enroll-remove-and-retry": "Aynı yere denk geldi. Parmağınızı biraz kaydırıp yeniden dokunun.",
+        "enroll-swipe-too-short": "Çok kısa oldu. Yarım saniye tutup kaldırın.",
+    },
 }
 HATA_ILETI = {
     "NoSuchDevice": "Parmak izi okuyucu bulunamadı.",
@@ -161,6 +190,8 @@ class Okuyucu:
         o = dbus.Interface(nesne, "org.freedesktop.DBus.Properties").GetAll("net.reactivated.Fprint.Device")
         self.ad = str(o.get("name", ""))
         self.tur = str(o.get("scan-type", "press"))
+        if self.tur == "press" and any(k in KUCUK for k in usb_kimlikleri()):
+            self.tur = "kucuk"
         self.asama = int(o.get("num-enroll-stages", 0))
         self.sahip = False
 
@@ -175,6 +206,14 @@ class Okuyucu:
     def al(self, kullanici):
         self.aygit.Claim(kullanici, timeout=120)
         self.sahip = True
+
+    def ileti(self, sonuc, genel):
+        return TUR_ILETI.get(self.tur, {}).get(sonuc) or genel
+
+    def yeniden_ac(self, kullanici):
+        """Aygıtı kapatıp açar: libfprint son oturum hatayla bittiyse açılışta USB sıfırlaması yapar."""
+        self.birak()
+        self.al(kullanici)
 
     def birak(self):
         if self.sahip:
@@ -218,6 +257,97 @@ def dongu_kur(durdur):
     return dongu, GLib
 
 
+# ── Hiç tanınamayacak kayıtlar ───────────────────────────────────
+def kayit_noktalari(veri):
+    """libfprint kayıt dosyası (FP3) → aşama başına ayrıntı noktası sayısı; NBIS kaydı değilse None."""
+    from gi.repository import GLib
+    if veri[:3] != b"FP3":
+        return None
+    v = GLib.Variant.new_from_bytes(GLib.VariantType("(issbymsmsia{sv}v)"), GLib.Bytes.new(veri[3:]), False)
+    ic = v.get_child_value(9).get_variant()
+    if ic.get_type_string() != "(a(aiaiai))":       # okuyucunun kendi belleğindeki ya da ham kayıtlar
+        return None
+    asamalar = ic.get_child_value(0)
+    return [asamalar.get_child_value(i).get_child_value(0).n_children() for i in range(asamalar.n_children())]
+
+
+def ogrenilenleri_ayikla():
+    """elantouch başarılı dokunuşlardan öğrendiği görüntüleri .elantouch/<kayıt kimliği> dosyasında tutar.
+    Kaydı silinmiş ya da yenilenmiş olanlar burada silinir."""
+    dosyalar = glob.glob(KAYITLAR + "/.elantouch/*")
+    if not dosyalar:
+        return
+    kayitlar = []
+    for yol in glob.glob(KAYITLAR + "/*/*/*/*"):
+        try:
+            with open(yol, "rb") as f:
+                kayitlar.append(f.read())
+        except OSError:         # okunamayan kayıt varken silme: sahibi o olabilir
+            return
+    for yol in dosyalar:
+        try:
+            kimlik = bytes.fromhex(os.path.basename(yol))
+        except ValueError:
+            continue
+        if len(kimlik) == 16 and not any(kimlik in k for k in kayitlar):
+            os.unlink(yol)
+
+
+def tara():
+    """Eski libfprint yetersiz görüntüyü de kaydediyordu; böyle kayıtlar hiçbir parmakla eşleşmez. Kayıtları yalnız
+    kök okuyabildiği için fprintd her başlarken burada taranır, Ayarlar sonucu durum ile öğrenir."""
+    if os.geteuid() != 0:
+        return 1
+    os.makedirs(TARAMA, mode=0o755, exist_ok=True)
+    for eski in glob.glob(TARAMA + "/*"):
+        os.unlink(eski)
+    ogrenilenleri_ayikla()
+    for dizin in glob.glob(KAYITLAR + "/*/"):
+        ad = os.path.basename(dizin.rstrip("/"))
+        zayif = []
+        for yol in glob.glob(glob.escape(dizin) + "*/*/*"):
+            try:
+                with open(yol, "rb") as f:
+                    noktalar = kayit_noktalari(f.read())
+                no = int(os.path.basename(yol), 16)
+            except Exception:       # okunamayan dosya fprintd'nin işi; tarama hizmeti geciktirmesin
+                continue
+            if noktalar is not None and max(noktalar, default=0) < EN_AZ_NOKTA and no in FP_NO:
+                zayif.append(FP_NO[no])
+        if not zayif:
+            continue
+        try:
+            kim = pwd.getpwnam(ad)
+        except KeyError:
+            continue
+        fd = os.open(TARAMA + "/" + ad, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(zayif, f)
+        os.chown(TARAMA + "/" + ad, kim.pw_uid, kim.pw_gid)
+    return 0
+
+
+def yeni_yolu(parmak):
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent", "angora-parmak-yeni-" + parmak)
+
+
+def yetersizler(kullanici, parmaklar):
+    yol = TARAMA + "/" + kullanici
+    try:
+        zaman = os.stat(yol).st_mtime
+        with open(yol, encoding="utf-8") as f:
+            liste = json.load(f)
+    except (OSError, ValueError):
+        return []
+
+    def yenilendi(p):       # taramadan sonra yeniden kaydedildi
+        try:
+            return os.stat(yeni_yolu(p)).st_mtime >= zaman
+        except OSError:
+            return False
+    return [p for p in liste if p in parmaklar and not yenilendi(p)]
+
+
 def durum(kullanici):
     o, hata = okuyucu_ac()
     if not o:
@@ -229,7 +359,8 @@ def durum(kullanici):
         parmaklar = o.parmaklar(kullanici)
     except o.dbus.DBusException as h:
         parmaklar, hata = [], hata_iletisi(h)
-    yaz(olay="durum", okuyucu=True, ad=o.ad, tur=o.tur, asama=o.asama, parmaklar=parmaklar, desteksiz="", hata=hata)
+    yaz(olay="durum", okuyucu=True, ad=o.ad, tur=o.tur, asama=o.asama, parmaklar=parmaklar,
+        yetersiz=yetersizler(kullanici, parmaklar), desteksiz="", hata=hata)
     return 0
 
 
@@ -241,8 +372,8 @@ def kaydet(kullanici, parmak):
     if not o:
         yaz(olay="hata", ileti=hata or HATA_ILETI["NoSuchDevice"])
         return 3
-    sonuc = {"kod": 1, "basladi": False, "gecen": 0}
-    dongu = None
+    sonuc = {"kod": 1, "basladi": False, "gecen": 0, "yeniden": False}
+    dongu, GLib = None, None
 
     def bitir(kod):
         sonuc["kod"] = kod
@@ -253,24 +384,44 @@ def kaydet(kullanici, parmak):
         s, bitti = str(s), bool(bitti)
         if s == "enroll-stage-passed":
             sonuc["gecen"] += 1
-            yari = o.asama > 0 and sonuc["gecen"] >= (o.asama + 1) // 2
-            ileti = ("Şimdi parmağınızın kenarlarını okutun." if yari else "Güzel. Parmağınızı kaldırıp yeniden koyun.") \
-                if o.tur != "swipe" else "Güzel. Bir kez daha kaydırın."
-        elif s == "enroll-swipe-too-short" and o.tur == "swipe":
-            ileti = "Kaydırma kısa kaldı. Parmağınızı baştan sona kaydırın."
+            # Önce her günkü basış, son üçte birde kenarlar: yalnız kenarlar okunursa günlük basış tanınmıyor
+            yari = o.asama > 0 and sonuc["gecen"] >= (o.asama * 2 + 2) // 3
+            ileti = o.ileti(s, "Şimdi parmağınızın kenarlarını okutun." if yari
+                            else "Güzel. Parmağınızı kaldırıp yeniden koyun.")
+        elif s == "enroll-unknown-error" and not sonuc["yeniden"] and not sonuc["gecen"]:
+            # Okuyucu (ör. uykudan sonra) ilk okumada takıldı: bir kez aygıtı yeniden açıp baştan başla
+            sonuc["yeniden"] = True
+            GLib.idle_add(yeniden)
+            return
         else:
-            ileti = KAYIT_ILETI.get(s, "Yeniden deneyin.")
+            ileti = o.ileti(s, KAYIT_ILETI.get(s, "Yeniden deneyin."))
         yaz(olay="kayit", sonuc=s, ileti=ileti, bitti=bitti, gecen=sonuc["gecen"], asama=o.asama,
             basarili=s == "enroll-completed")
+        if s == "enroll-completed":
+            try:
+                with open(yeni_yolu(parmak), "w"):
+                    pass
+            except OSError:
+                pass
         if bitti:
             bitir(0 if s == "enroll-completed" else 1)
+
+    def yeniden():
+        try:
+            o.aygit.EnrollStop(timeout=10)
+            o.yeniden_ac(kullanici)
+            o.aygit.EnrollStart(parmak, timeout=600)
+        except o.dbus.DBusException as h:
+            yaz(olay="hata", ileti=hata_iletisi(h))
+            bitir(1)
+        return False
 
     dongu, GLib = dongu_kur(lambda: bitir(1))
     try:
         o.al(kullanici)
         o.aygit.connect_to_signal("EnrollStatus", durum_geldi)
         yaz(olay="basladi", ad=o.ad, tur=o.tur, asama=o.asama,
-            ileti="Parmağınızı okuyucu üzerinde kaydırın." if o.tur == "swipe" else "Parmağınızı okuyucuya koyup kaldırın.")
+            ileti=o.ileti("basla", "Parmağınızı okuyucuya koyup kaldırın."))
         # Yetki penceresi (polkit) açılabilir: uzun bekleme süresi
         o.aygit.EnrollStart(parmak, timeout=600)
         sonuc["basladi"] = True
@@ -320,12 +471,13 @@ def sil(kullanici, parmak):
         o.birak()
 
 
-def dogrula(kullanici):
+def dogrula(kullanici, parmak="any", deneme=0):
+    """deneme > 0: yeni kaydı sınar; o kadar okutmada tanınmazsa 5 ile çıkar."""
     o, hata = okuyucu_ac()
     if not o:
         yaz(olay="hata", kod="okuyucu-yok", ileti=hata or HATA_ILETI["NoSuchDevice"])
         return 3
-    sonuc = {"kod": 1, "calisiyor": False, "hata": 0}
+    sonuc = {"kod": 1, "calisiyor": False, "hata": 0, "tanimadi": 0}
     dongu, GLib = None, None
 
     def bitir(kod):
@@ -335,7 +487,9 @@ def dogrula(kullanici):
 
     def baslat():
         try:
-            o.aygit.VerifyStart("any", timeout=60)
+            if sonuc["hata"]:
+                o.yeniden_ac(kullanici)
+            o.aygit.VerifyStart(parmak, timeout=60)
             sonuc["calisiyor"] = True
         except o.dbus.DBusException as h:
             if hata_adi(h) == "NoEnrolledPrints":
@@ -356,9 +510,7 @@ def dogrula(kullanici):
 
     def durum_geldi(s, bitti):
         s, bitti = str(s), bool(bitti)
-        ileti = DOGRULA_ILETI.get(s, "Yeniden deneyin")
-        if s == "verify-swipe-too-short" and o.tur == "swipe":
-            ileti = "Kaydırma kısa kaldı, baştan sona kaydırın"
+        ileti = o.ileti(s, DOGRULA_ILETI.get(s, "Yeniden deneyin"))
         if s == "verify-disconnected":
             # Dizüstünün kendi okuyucusu güç tasarrufunda ya da uykudan dönüşte bir an kopabilir: kullanıcıya
             # "çıkarıldı" denmez; çağıran okuyucuyu yeniden açıp beklemeyi sürdürür (çıkış kodu 4).
@@ -367,7 +519,10 @@ def dogrula(kullanici):
         yaz(olay="dogrula", sonuc=s, ileti=ileti, bitti=bitti)
         if s == "verify-match":
             bitir(0)
+        elif deneme and s == "verify-no-match" and sonuc["tanimadi"] + 1 >= deneme:
+            bitir(5)
         elif bitti:
+            sonuc["tanimadi"] += s == "verify-no-match"
             # Tanınmadı ya da okuma hatası: yeniden beklemeye başla (çok sayıda ardışık hata varsa çık)
             durdur()
             sonuc["hata"] = sonuc["hata"] + 1 if s == "verify-unknown-error" else 0
@@ -404,9 +559,11 @@ def main():
         istenen = a[i + 1] if i + 1 < len(a) else ""
         del a[i:i + 2]
     komut = a[0] if a else ""
-    if komut not in ("durum", "kaydet", "sil", "dogrula") or (komut in ("kaydet", "sil") and len(a) < 2):
+    if komut not in ("durum", "kaydet", "sil", "dogrula", "dene", "tara") or (komut in ("kaydet", "sil", "dene") and len(a) < 2):
         print(__doc__, file=sys.stderr)
         return 1
+    if komut == "tara":
+        return tara()
     kullanici = hedef_kullanici(istenen, komut)
     if komut == "durum":
         return durum(kullanici)
@@ -414,6 +571,11 @@ def main():
         return kaydet(kullanici, a[1])
     if komut == "sil":
         return sil(kullanici, a[1])
+    if komut == "dene":
+        if a[1] not in PARMAKLAR:
+            yaz(olay="hata", ileti="Geçersiz parmak.")
+            return 1
+        return dogrula(kullanici, a[1], DENEME_SAYISI)
     return dogrula(kullanici)
 
 

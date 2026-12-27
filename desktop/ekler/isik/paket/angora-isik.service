@@ -1,0 +1,13 @@
+[Unit]
+Description=Işıklar: kayıtlı anakart aydınlatması
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionPathExists=%h/.config/angora/isik.json
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/usr/share/angora-ekler/isik
+ExecStart=/usr/bin/python3 -m isik.uygula
+
+[Install]
+WantedBy=graphical-session.target

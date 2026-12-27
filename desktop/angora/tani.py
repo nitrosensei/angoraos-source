@@ -407,6 +407,10 @@ def cokme_raporu(k):
     surum = k.get("COREDUMP_PACKAGE_VERSION", "")
     if not paket:
         paket, surum = paket_bul(exe)
+    # Kullanıcının kendi klasöründeki paketsiz program (kendi yazdığı araç, derlediği sunucu…) AngoraOS'u ilgilendirmez;
+    # adı da kişiseldir. AppImage /tmp/.mount_* altından çalışır, buraya takılmaz.
+    if not paket and re.match(r"(/var)?/home/|/root/", exe) and "/flatpak/" not in exe:
+        return None
     angora = _angora_uygulamasi(cmd) if (comm.startswith("python") or exe.startswith("/usr/lib/angora/")) else ""
     if angora or paket.startswith("angora") or exe.startswith("/usr/lib/angora/"):
         ad = angora if angora.startswith("angora-") else "angora-" + (angora or comm)
@@ -561,7 +565,8 @@ def donanim_ozeti():
         elif sinif in ("wifi", "ethernet"):
             calisiyor = bool(surucu) and bool(glob.glob(d + "/net/*"))
         elif sinif == "ses":
-            calisiyor = bool(surucu) and bool(glob.glob(d + "/sound/card*"))
+            # SOF sürücüsünde (yeni Intel dizüstüler) kart, alttaki makine aygıtındadır: …/skl_hda_dsp_generic/sound/card0
+            calisiyor = bool(surucu) and bool(glob.glob(d + "/sound/card*") or glob.glob(d + "/*/sound/card*"))
         else:
             calisiyor = bool(surucu)
         ad = adlar.get(yuva[5:] if yuva.startswith("0000:") else yuva, ("", ""))[0] or adlar.get(yuva, ("", ""))[0]

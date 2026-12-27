@@ -7,7 +7,7 @@ Kaydirma {
         Grup {
             baslik: "AngoraOS'u tanıyın"
             Repeater {
-                model: [["Launchpad", "Meta tuşuna basın ya da Dock'taki ızgara simgesine tıklayın."],
+                model: [["Uygulamalar", "Meta tuşuna basın ya da Dock'taki ızgara simgesine tıklayın."],
                         ["Spotlight", "Meta+Space ile uygulama, ayar, dosya arayın; hesap yapın."],
                         ["Masaüstü", "Dosyaları sürükleyip bırakın; sağ tıkla yeni klasör ve belge oluşturun."],
                         ["Pencereler", "Başlığa çift tıklayınca pencere büyür; kenara sürükleyince ekranı paylaşır."],

@@ -121,14 +121,105 @@ except ValueError:
     ad=$(dpkg-deb -f "$g/paket.deb" Package) || { echo "paket okunamadı" >&2; exit 2; }
     case "$ad" in angora|angora-*|linux-image-*|base-files|systemd|libc6|dpkg|apt)
       echo "korumali: bu paket sistemin parçası, yalnız Yazılım Güncelleme ile değişir" >&2; exit 3 ;; esac
-    apt-get -y -q -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$g/paket.deb" ;;
+    # APT::Status-Fd=1: Mağaza ilerleme çubuğu için makine okunur durum satırları (dlstatus/pmstatus)
+    apt-get -y -q -o APT::Status-Fd=1 -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$g/paket.deb" ;;
+  resmi-kur)
+    # Mağaza: yapımcısının kendi imzalı deposundan kurulan uygulama (angora/resmi.py). Yalnız aşağıdaki sabit liste;
+    # adres ve anahtar dışarıdan alınmaz. Dosya adları yapımcının paketinin yazdıklarıyla aynıdır (çift kayıt olmaz).
+    ad="${2:-}"
+    case "$ad" in
+      claude-desktop)
+        depo=https://downloads.claude.ai/claude-desktop/apt/stable
+        anahtar=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+        kaynak=/etc/apt/sources.list.d/claude-desktop.list ;;
+      chatgpt)
+        depo=https://persistent.oaistatic.com/codex-app-prod/linux/deb
+        anahtar=/usr/share/keyrings/chatgpt-archive-keyring.gpg
+        kaynak=/etc/apt/sources.list.d/chatgpt.sources ;;
+      angora-posta)
+        # AngoraOS'un kendi isteğe bağlı uygulaması: sistemin güncelleme deposundan gelir, yeni depo eklenmez
+        depo="" ;;
+      angora-isik)
+        depo="" ;;                # Işıklar: aynı şekilde
+      angora-grafik)
+        depo="" ;;                # Ekran Kartı: aynı şekilde
+      *) echo "bilinmeyen uygulama" >&2; exit 2 ;;
+    esac
+    eklendi=""
+    if [ -n "$depo" ] && ! grep -rqsF "$depo" /etc/apt/sources.list /etc/apt/sources.list.d; then
+      eklendi=1
+      if [ "$ad" = claude-desktop ]; then
+        # Anthropic, parmak izi 31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE
+        cat > "$anahtar" <<'ANAHTAR'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mQINBGnK73ABEACnbytJXkjweYrwIr0aLEFRlH+C0nF44KxFc7gQmJ6PjSPMGZAD
+dxZcaixU7zZl8WxEpVO0wLmIH8cf2zGOdyuZg1Yaugk1vHb2b8WBhAGCQJdPgB8W
+XquedepEYtk56uP/gCoTjJDUZluEGBHnlnuujSJ4orxEdhSykEoAUfJZGEILPpMd
+bphFt/Sn+Eb/TxM5jpKPdwnv8AShNF/1mZU1fWTQq9tRKJUakZj04gdaDFElQXak
+CtTij+GT6yoYCARSHwGO+PC/Pr6q4tc+D7LRjxSBvUWDoFSmlqb/PJ1hj9D/7I2O
+e4XXniAPWMR56KvxHlzOzrNQdJujbJdSkCwh1ZijkSd3y8ayW5WYUTGdRab99NUw
+agzlabe/VVF6kzJ0Scn5q3PihB2Y9Bwo0CKnkYk7a7KT77EWv0Kkq+VHmOtqX3a2
+hhX+b6a6ve9rzJ1qZYGj+obv/C3Sx1LzUjAfqVy7RJDf2uAoP5t2g8u/TkSpUxhM
+VEjZBkSxYZhMyzQM6t8IgkUfnSrIPTHixbDWARZ4beMOBjxyPZK1nP7OOrNR3TkK
+JtwLMQAabURCDnL0PjS0iwBTU4jtumBD1XSULyWuoTvMljrpQr1nV1oDyOt0OLqa
+KA2McWtd9PdXhC8y2EIg7TmrTlJLfHYbdmkiCYj4J49Q8HWkN/6WE+RTUwARAQAB
+tD5BbnRocm9waWMgQ2xhdWRlIENvZGUgUmVsZWFzZSBTaWduaW5nIDxzZWN1cml0
+eUBhbnRocm9waWMuY29tPokCUQQTAQoAOxYhBDHd3iTd+rZ59C170rqpKf8afsrO
+BQJpyu9wAhsPBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJELqpKf8afsrO
+l5IP/2I8X1dFy5xYczWB/coIxGjuzS/V6ByZGZZEJsbr04pmuHiFUykJqPGWGQ6q
+U0YF5iEwvEkaagS5m7DzhSEf3FM3Cgafax/6d70tar9Vr1D+w6uPfxetu7u/WYJp
+aolIsdh5fTrBh9zSM1Njl8FM8wG8CwZQjS33Oa7d8cwRkgdUWbt6LXgz+cTQNuBn
+BgW6Ks7oZFI25dfu0ojDR+aDFJg4+4wZoyDLPvJz1SIrJ5WFGs67zsx9SfS3yZnf
+XKmBe+f0dUy+GJ2nFZrXFf99+c0dPEHYO8DCeAHZizjkFrdYtUHdDU0YDYEGkLJa
+bE+pgcpkHf5EvsZzHsyDbl95W/eh7pcXMbwkN+W4CBYUE9X4uHhqzWaC5yAVRWUA
+1BJ9V4LjZfHPLEJt0I3TxzXiEg9/BVeaTYq9RjaxIFo9Nfk158HqJY6SA5jslBlx
+Gv/No8u+xVcze2UJyGVfEIUfm92+0UAIkny3+5cuVV0ICzJxXlXj0CnLM9Lt50wE
+p3suVwuBEviCbZ08eAH1Ht8gbBdSsiOkIU8CX3v/scwHHx5q0+NBL6xLrQObg13a
+tRXBlKObfElkPN3lTUbUnJOW4U8uSjH8VRP+AujKWMDFe7x0zCs+iYY1mTOvbrTS
+9n3CmZUmbynZ+E/QWNENpW/pDNZdWFy43PASmML5FHu4m9Sn
+=oqMI
+-----END PGP PUBLIC KEY BLOCK-----
+ANAHTAR
+        echo "deb [arch=amd64,arm64 signed-by=$anahtar] $depo stable main" > "$kaynak"
+      else
+        # OpenAI (chatgpt paketinin kendi yazdığı anahtar), parmak izi 3BFA 0E4A E8B8 CC16 A2D9 BA68 4A3B 4A56 6C46 60E4
+        base64 -d > "$anahtar" <<'ANAHTAR'
+mQINBGpypFUBEACi1Vvzq9pIpA6lj7chbqELuxJtVuzUzxrasa6ZU0yF4yhq7jf83YkJRHwbezBKeQyzJ5lkX0EhXS8aXxUhMAm3
+PFpAlwcInfKzmV7atJwvaxIw6RmdGYe9fBWKjTN/SmPIjtyxrTznZY97+TfD1AeGZpLaJ8fsnhrC+HkiN2TACiTocgpehFiP0OWK
+7mWZeTWnY2scpIYXP1Ro7nQv4KacmY4JacTQ7m/HM0Qej/3olhuEv2CwlMVWw57/oHhmTllfLDQOogFQyIVqaaR98y/Eu6cAabSf
+csqAAZ2A8vfHYD27z28JvLO2PZEJd5ThlnX4Zqv0eIpZdBj//8Sl/MSqTshFZ1NDsRoqwdqw284X5MpnOJ4k4Sc2Se8tJxt/nCei
+bH3dJ504Fb1X/mnOqhCAQ6pVJz4RB5HRlFPSkxVPyag1v1m/7T4vie+OR4eqFQNz6mudrOoMmeVIfyL5fbe4cOr4fk/FyvEE2xMg
+kFatPqXn7vM9og+zremPCfwRAFpBPyX74VowFY7llcdaj/w8K5T8PzM14Hb3E4ZKizMluKmTvTq9WE1/eSQJLLQqXD5VmtmdUaC/
+VyE/1ZlIxcA1LWqvEQ327UXREvX/nHsrkKrl956WjzkiHFUTsD1NJ0dMfs+csOt8Furb5jZj+HsMmCm9jLdfz5b/4WKLPbvxIwAR
+AQABtBZDb2RleCBMaW51eCBSZXBvc2l0b3J5iQJOBBMBCgA4FiEEO/oOSui4zBai2bpoSjtKVmxGYOQFAmpypFUCGwMFCwkIBwIG
+FQoJCAsCBBYCAwECHgECF4AACgkQSjtKVmxGYOSuXA/+Pmz3sIDoUUZtwIeUmWzuIU7mW3cCcyG4VAHGHG+CLHtzqzKHK6dEaAt7
+QP3ivz1Zg1KJ+V6Il4UZATUWQKmYVyqGpDuD9RWpTepDzO5ZLbfaAgks86mVq2L+nwf6GbF12G2NY1ad5aAr57yLZ5hDAo6F3mhb
+FL2ilgnRBlF1S2vYn6Dei1txB7Il33HZAN/3cljwDhu+g2Cg9xuuexX8ZBMNIcjj10hJzgQ7YvO2SqhuzF0dF4B2rMm93Ga+WoSA
+aMtcsUTC3t/zjE4rAf2b0OCWtnyq/JXcazvI3PorgUuq4hOChLrrOrzaBay+RPIapAPw3mn6auegqQ8J4edJ2yVyeChKC6lofbxg
+7nLtVRFA/inHxs9u8vndyTF4cwfsl9lN8mMBpAYv0/1NQjY1T34WR2uFnYfiIRMuOUv8isGwjrutbBwg8kbuJFTq1MuPReGzpejp
+BdwqwEhVunnPColdkhscFyq0zGUt8Nf203c8R/HHD89N5fLCKuUrZsJ0u91G+wO72yPilxhsiCNnOyKJpKmiayS4KKoKXdjiQhk/
+TWVvAWVtzIbf+k5uKIdBAqv21wTrmxPm17GXPIiATrft9ZofRqPgBKBWHlZqfZ6cJ1qiE3iFSrg6CUkPF3ugeHbwrcbrFJ1o6OJP
+FCn5+H5zzlTRIZ/isRKAaOxe5po=
+ANAHTAR
+        printf 'X-Repolib-Name: ChatGPT\nTypes: deb\nURIs: %s\nSuites: stable\nComponents: main\nArchitectures: %s\nSigned-By: %s\n' \
+          "$depo" "$(dpkg --print-architecture)" "$anahtar" > "$kaynak"
+      fi
+      chmod 644 "$anahtar" "$kaynak"
+    fi
+    # Başka bir deponun geçici hatası kurulumu durdurmasın; asıl denetim: paket imzalı listeden görünüyor mu
+    apt-get update -q -o DPkg::Lock::Timeout=120 || true
+    if ! apt-get -y -q -o APT::Status-Fd=1 -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$ad"; then
+      if [ -n "$eklendi" ] && ! dpkg-query -W "$ad" >/dev/null 2>&1; then rm -f "$kaynak" "$anahtar"; fi
+      exit 1
+    fi ;;
   flatpak-kur)
     # Mağaza, ebeveyn denetimli hesap için: Flathub uygulamasını yönetici (ebeveyn) onayıyla bütün sisteme kurar.
     # pkexec bu yardımcı için yönetici parolası ister; çocuk hesabın kendi parolası yetmez.
     id="${2:-}"
     [[ "$id" =~ ^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$ ]] || { echo "geçersiz uygulama kimliği" >&2; exit 2; }
     flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-    flatpak install --system -y --noninteractive flathub "$id" ;;
+    flatpak install --system -y flathub "$id" < /dev/null ;;   # --noninteractive yok: Mağaza ilerleme yüzdesini okur
   paket-kaldir)
     # Mağaza: sistem paketini kaldırır. Sistemin kendisini bozacak kaldırmalar reddedilir: zorunlu paketler ve
     # kaldırınca AngoraOS paketlerini de götürecek olanlar.
@@ -136,13 +227,36 @@ except ValueError:
     [[ "$ad" =~ ^[a-z0-9][a-z0-9+.-]{1,80}$ ]] || { echo "geçersiz paket adı" >&2; exit 2; }
     dpkg-query -W -f='${db:Status-Status}' "$ad" 2>/dev/null | grep -qx installed || { echo "not installed" >&2; exit 2; }
     oz=$(dpkg-query -W -f='${Essential} ${Priority}' "$ad")
-    case "$ad" in angora|angora-*|linux-image-*) oz="yes" ;; esac
+    case "$ad" in
+      angora-posta|angora-isik|angora-grafik) ;; # Mağaza'dan kurulan isteğe bağlı Angora uygulaması: kaldırılabilir
+      angora|angora-*|linux-image-*) oz="yes" ;;
+    esac
     case "$oz" in yes*|*required|*important) echo "korumali: bu paket sistemin çalışması için gerekli" >&2; exit 3 ;; esac
-    if apt-get -s -q remove "$ad" | awk '/^Remv /{print $2}' | grep -Eq '^(angora|angora-.*|linux-image-.*|systemd|network-manager|kwin-wayland)$'; then
+    if apt-get -s -q remove "$ad" | awk '/^Remv /{print $2}' | grep -vxE 'angora-(posta|isik|grafik)' | grep -Eq '^(angora|angora-.*|linux-image-.*|systemd|network-manager|kwin-wayland)$'; then
       echo "korumali: bu paket kaldırılırsa AngoraOS bileşenleri de kaldırılır" >&2; exit 3
     fi
-    apt-get -y -q -o DPkg::Lock::Timeout=120 remove "$ad" ;;
+    apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=120 remove "$ad" ;;
+  oyun-paketi)
+    # Mağaza → Oyun ve Windows → "Oyun paketini kur": Steam, umu (Proton), Lutris, GameMode, MangoHud, Gamescope,
+    # 32 bit sürücüler. Masaüstü kalıbında hazır gelir; Vaşak'ta ve eski kurulumlarda buradan kurulur.
+    /usr/lib/angora/angora-oyun-paketi kur ;;
+  temizle)
+    # Ayarlar → Depolama → Sistem kalıntıları: artık gerekmeyen paketler (eski çekirdekler dahil; çalışan çekirdeğe
+    # apt dokunmaz), indirilmiş paket önbelleği, kaldırılmış paketlerin artık ayar dosyaları, kullanılmayan Flatpak
+    # çalışma ortamları ve 200 MB'ı aşan sistem günlüğü. Kullanıcı dosyalarına dokunulmaz.
+    apt-get -y -q -o DPkg::Lock::Timeout=120 autoremove --purge
+    mapfile -t kalan < <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "rc" {print $2}')
+    if [ "${#kalan[@]}" -gt 0 ]; then apt-get -y -q -o DPkg::Lock::Timeout=120 purge "${kalan[@]}"; fi
+    if command -v flatpak >/dev/null; then flatpak uninstall --system --unused -y --noninteractive >/dev/null 2>&1 || true; fi
+    journalctl --vacuum-size=200M >/dev/null 2>&1 || true
+    apt-get -q clean ;;
+  hafif-kip)
+    # Ayarlar → Pil/Güç → Hafif kip, sistem parçası: zram boyutu, Flatpak güncelleme sıklığı, cups-browsed
+    # (angora/hafif.py). -I: çalışma dizini ve PYTHON* değişkenleri modül aramasına girmez (kök yetkisiyle çalışıyor)
+    case "${2:-}" in 0|1) ;; *) exit 2 ;; esac
+    cd /
+    exec /usr/bin/python3 -I -m angora.hafif sistem "$2" ;;
   *)
-    echo "kullanım: angora-yonetici paket-kur DOSYA.deb|paket-kaldir PAKET|flatpak-kur UYGULAMA_KIMLIGI|guncelle-denetle|guncelle-yukle|kullanici-ekle AD TAMAD 0/1|kullanici-sil AD|parmak-yonetici AD 0/1|guvenlik-duvari 0/1|otomatik-giris AD 0/1|sarj-siniri 80/100|guc-dugmesi EYLEM|kapak EYLEM" >&2
+    echo "kullanım: angora-yonetici paket-kur DOSYA.deb|paket-kaldir PAKET|flatpak-kur UYGULAMA_KIMLIGI|guncelle-denetle|guncelle-yukle|kullanici-ekle AD TAMAD 0/1|kullanici-sil AD|parmak-yonetici AD 0/1|guvenlik-duvari 0/1|otomatik-giris AD 0/1|sarj-siniri 80/100|guc-dugmesi EYLEM|kapak EYLEM|oyun-paketi|temizle|hafif-kip 0/1" >&2
     exit 2 ;;
 esac

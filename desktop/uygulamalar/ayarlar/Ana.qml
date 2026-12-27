@@ -14,6 +14,7 @@ Pencere {
     readonly property var bolmeler: tumBolmeler.filter(function (b) {
         return !(b.id === "wifi" && !Sistem.durum.wifiVar) && !(b.id === "bluetooth" && !Sistem.durum.btVar)
             && !(b.id === "ses" && p.sesYok) && !(b.id === "yuz" && Sistem.durum.mobil !== true)
+            && !(b.id === "okul" && Sistem.durum.mobil === true)
     })
     // Gösterilen bölme: istenen bölmenin donanımı yoksa Ağ açılır
     readonly property string gorunen: (secili === "wifi" && !Sistem.durum.wifiVar) || (secili === "bluetooth" && !Sistem.durum.btVar) ? "ag"
@@ -29,6 +30,7 @@ Pencere {
         { id: "bildirim", ad: "Bildirimler", simge: Tema.i.bildirim, renk: "#FF453A", grup: 2 },
         { id: "ses", ad: "Ses", simge: Tema.i.ses, renk: "#FF375F", grup: 2 },
         { id: "odak", ad: "Odak", simge: Tema.i.ay, renk: "#5E5CE6", grup: 2 },
+        { id: "asistan", ad: "Kuzgun Asistan", simge: 0xF0674, renk: "#1C1C1E", grup: 2 },
         { id: "genel", ad: "Genel", simge: Tema.i.ayar, renk: "#8E8E93", grup: 3 },
         { id: "gorunum", ad: "Görünüm", simge: Tema.i.boya, renk: "#1C1C1E", grup: 3 },
         { id: "erisim", ad: "Erişilebilirlik", simge: Tema.i.erisim, renk: "#0A84FF", grup: 3 },
@@ -43,7 +45,10 @@ Pencere {
         { id: "kullanici", ad: "Kullanıcılar ve Gruplar", simge: Tema.i.kullanici, renk: "#0A84FF", grup: 4 },
         { id: "klavye", ad: "Klavye", simge: Tema.i.klavye, renk: "#8E8E93", grup: 5 },
         { id: "fare", ad: Sistem.durum.dokunmatikVar === true ? "Fare ve Dokunmatik Yüzey" : "Fare", simge: Tema.i.fare, renk: "#8E8E93", grup: 5 },
-        { id: "uygulamalar", ad: "Uygulamalar", simge: Tema.i.uygulama, renk: "#FF9F0A", grup: 5 }
+        { id: "uygulamalar", ad: "Uygulamalar", simge: Tema.i.uygulama, renk: "#FF9F0A", grup: 5 },
+        { id: "terminal", ad: "Terminal", simge: 0xF018D, renk: "#1C1C1E", grup: 5 },
+        // MEB sertifikası, etkileşimli tahta, Sınıf kipi (okul_arka.py)
+        { id: "okul", ad: "Okul ve Eğitim", simge: 0xF0474, renk: "#FF9F0A", grup: 5 }
     ]
     // Genel altındaki sayfalar (macOS'taki gibi)
     readonly property var altBolmeler: ({
@@ -70,9 +75,9 @@ Pencere {
     readonly property var dosyaHarita: ({ hesap: "Hesap", wifi: "Wifi", bluetooth: "Bluetooth", ag: "Ag", hesaplar: "InternetHesaplari", nitrodrop: "NitroDrop", bildirim: "Bildirimler",
                            ses: "Ses", genel: "Genel", gorunum: "Gorunum", erisim: "Erisim", dock: "Dock",
                            ekran: "Ekranlar", duvar: "Duvar", pil: "Pil", gizlilik: "Gizlilik", kullanici: "Kullanicilar",
-                           klavye: "Klavye", fare: "Fare", uygulamalar: "Uygulamalar", parmak: "ParmakIzi", hakkinda: "Hakkinda", guncelleme: "Guncelleme",
+                           klavye: "Klavye", fare: "Fare", uygulamalar: "Uygulamalar", terminal: "Terminal", parmak: "ParmakIzi", hakkinda: "Hakkinda", guncelleme: "Guncelleme",
                            depolama: "Depolama", saat: "Saat", dil: "Dil", baslangic: "Baslangic", varsayilan: "Varsayilan",
-                           sifirla: "Sifirla", yardim: "Yardim", analiz: "Analiz", konum: "Konum", yuz: "YuzTanima", gezinti: "Gezinti" })
+                           sifirla: "Sifirla", yardim: "Yardim", analiz: "Analiz", konum: "Konum", yuz: "YuzTanima", gezinti: "Gezinti", asistan: "Asistan", okul: "Okul" })
     readonly property var aramaMetinleri: Ayar.aramaMetinleri(Qt.resolvedUrl("bolmeler"))
     function bolmeAdi(id) { for (var i = 0; i < bolmeler.length; i++) if (bolmeler[i].id === id) return bolmeler[i]; return altBolmeler[id] ? { id: id, ad: altBolmeler[id], simge: Tema.i.ayar, renk: "#8E8E93" } : null }
     property var gecmis: []
@@ -158,9 +163,9 @@ Pencere {
             var harita = { hesap: "Hesap", wifi: "Wifi", bluetooth: "Bluetooth", ag: "Ag", hesaplar: "InternetHesaplari", nitrodrop: "NitroDrop", bildirim: "Bildirimler",
                            ses: "Ses", odak: "Bildirimler", genel: "Genel", gorunum: "Gorunum", erisim: "Erisim", dock: "Dock",
                            ekran: "Ekranlar", duvar: "Duvar", pil: "Pil", gizlilik: "Gizlilik", kullanici: "Kullanicilar",
-                           klavye: "Klavye", fare: "Fare", uygulamalar: "Uygulamalar", parmak: "ParmakIzi", hakkinda: "Hakkinda", guncelleme: "Guncelleme",
+                           klavye: "Klavye", fare: "Fare", uygulamalar: "Uygulamalar", terminal: "Terminal", parmak: "ParmakIzi", hakkinda: "Hakkinda", guncelleme: "Guncelleme",
                            depolama: "Depolama", saat: "Saat", dil: "Dil", baslangic: "Baslangic", varsayilan: "Varsayilan",
-                           sifirla: "Sifirla", yardim: "Yardim", analiz: "Analiz", konum: "Konum", yuz: "YuzTanima", gezinti: "Gezinti" }
+                           sifirla: "Sifirla", yardim: "Yardim", analiz: "Analiz", konum: "Konum", yuz: "YuzTanima", gezinti: "Gezinti", asistan: "Asistan", okul: "Okul" }
             var ad = harita[p.gorunen] || "Wifi"
             // AngoraOS Mobile: sistem tam görüntüyle, Angora Kurtarma'da güncellenir (docs/mobil.md §12)
             if (ad === "Guncelleme" && Sistem.durum.mobil === true) ad = "GuncellemeMobil"

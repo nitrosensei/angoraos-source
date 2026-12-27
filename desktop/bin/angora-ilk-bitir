@@ -2,7 +2,8 @@
 """Kurulum Yardımcısı'nı bitirir (kök yetkisiyle, yalnız geçici 'angora-ilk' hesabı sudo ile çağırabilir).
 Girdi (stdin, JSON): {"kullanici": "emre", "tamAd": "Emre", "parola": "...", "makine": "emre-pc",
                       "saatDilimi": "Europe/Istanbul", "klavye": "tr", "dil": "tr_TR.UTF-8",
-                      "otomatikGiris": false, "koyu": true, "vurgu": "#0A84FF"}
+                      "otomatikGiris": false, "koyu": true, "vurgu": "#0A84FF",
+                      "hafifKip": false, "windowsTasi": false}
 Gerçek hesabı oluşturur, sistemi ayarlar, sonra giriş ekranını yeniden başlatıp geçici hesabı siler."""
 import json
 import os
@@ -155,7 +156,15 @@ def main():
     # giriş ekranına ve sonra açılacak hesaplara geçer (/etc/angora/erisim.json)
     erisim_ayar = erisimi_tasi(kullanici, bilgi)
     ayar.update(erisim_ayar)
+    # Hafif kip (4 GB ve altı RAM'de Yardımcı önerir): kullanıcı ayarı + sistem tarafı (zram, zamanlayıcılar, hizmetler).
+    # Masaüstü tarafı (KWin efektleri, canlandırmalar) ilk girişte Sistem'in açılış uygulayıcısıyla yazılır.
+    if a.get("hafifKip") is True:
+        ayar["hafif_kip"] = True
+        calis("/usr/lib/angora/angora-yonetici", "hafif-kip", "1", denetle=False)
     yaz(f"{ev}/.config/angora/ayarlar.json", json.dumps(ayar, ensure_ascii=False, indent=2))
+    # Windows'tan Taşı: ilk girişte bir kez açılsın (oturum-ici işareti görüp siler)
+    if a.get("windowsTasi") is True:
+        yaz(f"{ev}/.config/angora/windows-tasi-ac", "")
     yaz(f"{ev}/.config/kxkbrc", f"[Layout]\nLayoutList={klavye}\nUse=true\n")
     calis("chown", "-R", f"{bilgi.pw_uid}:{bilgi.pw_gid}", f"{ev}/.config")
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || [ "$1" = purge ] || exit 0
+if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+if [ -f /etc/modprobe.d/angora-grafik.conf ]; then
+  rm -f /etc/modprobe.d/angora-grafik.conf
+  update-initramfs -u >/dev/null 2>&1 || true
+fi

@@ -19,7 +19,7 @@ Window {
     property bool agAdimi: false
     readonly property bool agDonanimi: Sistem.durum.wifiVar === true || Sistem.durum.ethernetVar === true || Sistem.durum.agBagli === true
     onAgDonanimiChanged: if (adim <= adimlar.indexOf("bolge")) agAdimi = agDonanimi
-    readonly property var adimlar: ["merhaba", "dil", "bolge"].concat(agAdimi ? ["ag"] : [], ["hesap"], parmakAdimi ? ["parmak"] : [], ["analiz", "gorunum", "hazir"])
+    readonly property var adimlar: ["merhaba", "dil", "bolge"].concat(agAdimi ? ["ag"] : [], ["hesap"], parmakAdimi ? ["parmak"] : [], ["analiz", "gorunum"], secenekVar ? ["secenek"] : [], ["hazir"])
     property string parmakKullanici: ""      // parmak izleri bu hesap adıyla kaydedildi
     Connections { target: Parmak
         function onDurumDegisti() {
@@ -36,6 +36,11 @@ Window {
     property bool otoGiris: false
     property string hata: ""
     property bool bitiyor: false
+    // Son öneriler (yalnız gerekiyorsa ayrı adım): 4 GB ve altı RAM'de hafif kip, Windows diski varsa Windows'tan Taşı
+    readonly property var secenekBilgi: Yardimci.secenekler()
+    readonly property bool secenekVar: secenekBilgi.hafif === true || secenekBilgi.windows === true
+    property bool hafifKip: secenekBilgi.hafif === true
+    property bool windowsTasi: secenekBilgi.windows === true
     property int analiz: -1          // Analiz ve İyileştirmeler: -1 seçilmedi, 1 Paylaş, 0 Paylaşma (varsayılan: hiçbir şey paylaşılmaz)
 
     readonly property var diller: [
@@ -72,7 +77,7 @@ Window {
     function ileri() {
         if (!devamEdebilir) return
         yon = 1
-        if (ad === "gorunum") { adim++; bitir(); return }
+        if (adimlar[adim + 1] === "hazir") { adim++; bitir(); return }
         if (ad === "hesap" && parmakAdimi) {
             // Hesap adı parmak izleri kaydedildikten sonra değiştiyse eski adla kaydedilenler silinir
             if (parmakKullanici !== "" && parmakKullanici !== kullanici.text && Parmak.parmaklar.length > 0) Parmak.sil("hepsi")
@@ -91,7 +96,9 @@ Window {
                          saatDilimi: dilim, klavye: klavye, dil: dil, otomatikGiris: otoGiris,
                          koyu: Tema.koyu, vurgu: String(Tema.vurgu),
                          parmakIzi: parmakAdimi && parmakKullanici === kullanici.text && Parmak.parmaklar.length > 0,
-                         analiz: analiz === 1 })
+                         analiz: analiz === 1,
+                         hafifKip: secenekBilgi.hafif === true && hafifKip,
+                         windowsTasi: secenekBilgi.windows === true && windowsTasi })
     }
     // Geliştirici: "--adim hesap" ile doğrudan bir adımdan başla
     Component.onCompleted: { var i = Uyg.argumanlar.indexOf("--adim"); if (i >= 0) adim = Math.max(0, adimlar.indexOf(Uyg.argumanlar[i + 1])) }
@@ -373,8 +380,7 @@ Window {
                 Connections { target: Parmak
                     function onKayitBasladi(m) {
                         parmakSayfasi.yonerge = m
-                        parmakSayfasi.alt = Parmak.kaydirmali ? "Parmağınızı her seferinde aynı hızda, baştan sona kaydırın."
-                                                              : "Her dokunuşta parmağınızı biraz oynatın ki farklı bölümleri de okunsun."
+                        parmakSayfasi.alt = Parmak.kayitIpucu
                     }
                     function onKayitOlayi(o) {
                         parmakSayfasi.gecen = o.gecen
@@ -511,6 +517,35 @@ Window {
                                     width: 26; height: 26; radius: 13; color: modelData
                                     border.width: Tema.vurgu == modelData ? 3 : 0; border.color: Tema.metin
                                     MouseArea { anchors.fill: parent; onClicked: Sistem.ayarla("vurgu", modelData) } } } }
+                    }
+                }
+            }
+
+            // Son öneriler: hafif kip (az bellek) ve Windows'tan Taşı (Windows diski bulunduysa)
+            Sayfa {
+                kim: "secenek"; simgeKod: Tema.i.tik; baslik: "Neredeyse hazır"
+                aciklama: "Bu bilgisayara göre iki öneri. İkisini de daha sonra değiştirebilirsiniz."
+                Column {
+                    anchors.horizontalCenter: parent.horizontalCenter; width: 520; spacing: 16
+                    Grup {
+                        Satir {
+                            visible: p.secenekBilgi.hafif === true
+                            simge: Tema.i.enerji; simgeRenk: Tema.yesil
+                            baslik: "Hafif kip"
+                            aciklama: "Bu bilgisayarda " + String(Math.round(p.secenekBilgi.ram / 102.4) / 10).replace(".", ",") + " GB bellek var. "
+                                      + "Saydamlık ve canlandırmalar sadeleşir, bellek sıkıştırma artar; masaüstü daha akıcı olur. "
+                                      + "Sistem Ayarları'nda Pil (ya da Güç) bölümünden kapatılabilir."
+                            cizgi: p.secenekBilgi.windows === true
+                            Anahtar { acik: p.hafifKip; onDegisti: (x) => p.hafifKip = x }
+                        }
+                        Satir {
+                            visible: p.secenekBilgi.windows === true
+                            simge: Tema.i.indir
+                            baslik: "Windows'tan taşı"
+                            aciklama: "Bu bilgisayarda Windows bulundu. Masaüstüne geçince belgelerinizi, fotoğraflarınızı ve yer imlerinizi getirmeyi önerelim. Windows'a dokunulmaz."
+                            cizgi: false
+                            Anahtar { acik: p.windowsTasi; onDegisti: (x) => p.windowsTasi = x }
+                        }
                     }
                 }
             }

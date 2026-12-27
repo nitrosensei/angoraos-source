@@ -311,6 +311,17 @@ Pencere {
                     MouseArea { id: km; anchors.fill: parent; hoverEnabled: true; onClicked: p.git(modelData[0]) }
                 }
             }
+            // Aynı bilgisayardaki Windows'tan dosya, yer imi ve duvar kâğıdı getirme (ayrı uygulama: angora-tasi)
+            Item { width: 1; height: 10 }
+            Rectangle {
+                width: parent.width; height: 30; radius: 7
+                color: wt.containsMouse ? Tema.uzerinde : "transparent"
+                Accessible.role: Accessible.Button; Accessible.name: "Windows'tan Taşı"
+                Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 9
+                    Simge { kod: Tema.i.indir; boyut: 16; color: Tema.metin2 }
+                    Text { text: "Windows'tan Taşı…"; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 13 } }
+                MouseArea { id: wt; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Sistem.baslat("angora-tasi") }
+            }
         }
     ]
 

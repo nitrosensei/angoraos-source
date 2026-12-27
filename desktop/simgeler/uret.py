@@ -1,24 +1,26 @@
-"""Angora uygulama simgeleri (SVG). Çalıştır: python3 uret.py  → scalable/apps/angora-*.svg (+ genel/uygulama.svg)
+"""Angora uygulama simgeleri (SVG). Çalıştır: python3 uret.py
+  → scalable/apps/angora-*.svg   açık sürüm (hicolor'daki ad; GTK ve başka uygulamalar da bunu bulur)
+  → koyu/angora-*.svg            koyu sürüm (kurulu sistemde /usr/share/angora/koyu; image://simge "?koyu" ile ister)
+  → genel/uygulama.svg + koyu/uygulama.svg   simgesi bulunamayan uygulamalar
 
-Dil: macOS (Big Sur → Sequoia) kuralları, kendi silüetlerimizle. Eski Apple + Fluent karışımı: uret_eski.py.
-- Biçim: sürekli eğrilikli "squircle" (süperelips, n = 5) — basit yuvarlak köşe değil. 1024'lük ızgarada 824'lük
-  içerik alanı oranı: 128 px tuvalde 103 px; kenarda simgenin kendi yumuşak alt gölgesine yer kalır.
-- Işık hep üstten: zeminler ve nesneler yukarıdan aşağı hafifçe koyulaşan düz/yarı düz degrade; çapraz Fluent
-  degradesi, yarı saydam "akrilik" katmanlar, parlama şeritleri ve renkli ışıma yok.
-- Nesneler cisim gibi ama sade: altlarında tek, yumuşak, aşağı düşen gölge. Bazı simgelerde nesne zeminin içinde
-  durur (Dosyalar, Müzik…), bazılarında nesnenin kendisi zemindir (Takvim).
-- Küçük boyut: 16/32 px'te okunabilsin diye ince süs yok; ana silüet kalın ve tek parça.
-Tavşan kulağı imzası yalnızca Ayarlar'ın dişlisinde."""
+Dil: düz ve ağırbaşlı.
+- Biçim: sürekli eğrilikli "squircle" (süperelips, n = 5); 128 px tuvalde 103 px içerik (824/1024 ızgarası).
+- Zeminde yalnız çok hafif dikey geçiş, plakanın altında tek yumuşak gölge. Şekiller düz tek renktir: cam, parlaklık,
+  kabartma, şekil gölgesi yok. Katmanlar gölgeyle değil, zemin renginde ince bir boşlukla ayrılır (Simge.ayir).
+- Renk paletten gelir (aşağıda). Çoğu zemin nötr (beyaz, gümüş, grafit); renk anlam taşıyan parçada.
+- Koyu sürüm: hepsinde aynı kömür zemin; renkli zeminli simgede renk şekle geçer, nötrler açık griye döner.
+- Izgara: nesne 20..108 arasında; ana çizgi 6-8, ayrıntı en az 3.5 (32 px'te bir pikselin altına inmesin).
+Teknik: Qt'nin SVG çizicisi feGaussianBlur ve <mask> çizer; feDropShadow, feOffset ve clipPath çizmez."""
 import math
 import os
-import re
 
 KOK = os.path.dirname(os.path.abspath(__file__))
-HEDEF = os.path.join(KOK, "scalable", "apps")
-os.makedirs(HEDEF, exist_ok=True)
+ACIK_DIZIN = os.path.join(KOK, "scalable", "apps")
+KOYU_DIZIN = os.path.join(KOK, "koyu")
 
-# Nesneler eski 8..120 (112 px) ızgarasında çizilir; bütün simge 103/112 oranında küçültülür (824/1024).
+# Nesneler 8..120 (112 px) ızgarasında çizilir; bütün simge 103/112 oranında küçültülür (824/1024).
 OLCEK = 103 / 112
+KOMUR = ("#3B3B41", "#141417")      # koyu sürümün ortak zemini
 
 
 # ── Biçim ──────────────────────────────────────────────────────────
@@ -39,296 +41,732 @@ def _yol(noktalar):
 SQ = _yol(_superelips())
 
 
-def bant(y0, ust=True):
-    """Squircle'ın y0 çizgisinin üstünde (ust) ya da altında kalan parçası: zemini dolduran başlık şeridi için."""
+def alt_dilim(f, adim=48):
+    """Squircle'ın y = f(x) eğrisinin altında kalan parçası (zemine oturan tepe, ufuk)."""
     p = _superelips()
-    ic = (lambda q: q[1] <= y0) if ust else (lambda q: q[1] >= y0)
-    cikti = []
-    for i in range(len(p)):
-        a, b = p[i - 1], p[i]
-        if ic(b):
-            if not ic(a):
-                t = (y0 - a[1]) / (b[1] - a[1])
-                cikti.append((a[0] + t * (b[0] - a[0]), y0))
-            cikti.append(b)
-        elif ic(a):
-            t = (y0 - a[1]) / (b[1] - a[1])
-            cikti.append((a[0] + t * (b[0] - a[0]), y0))
-    return _yol(cikti)
+    ic = [q[1] >= f(q[0]) for q in p]
+    bas = next(i for i in range(len(p)) if ic[i] and not ic[i - 1])
+    parca = []
+    for k in range(len(p)):
+        i = (bas + k) % len(p)
+        if not ic[i]:
+            break
+        parca.append(p[i])
+    x1, x0 = parca[0][0], parca[-1][0]          # sağ kenardan başlar, alttan dolanıp sola varır
+    return _yol(parca + [(x0 + (x1 - x0) * k / adim, f(x0 + (x1 - x0) * k / adim)) for k in range(adim + 1)])
 
 
-# ── Yardımcılar ────────────────────────────────────────────────────
-_TANIM = []     # o anki simgenin <defs> içeriği
+def cokgen(noktalar, r):
+    """Köşeleri r kadar yuvarlatılmış çokgen. r sayı ya da köşe başına liste."""
+    n = len(noktalar)
+    rr = r if isinstance(r, (list, tuple)) else [r] * n
+    d = []
+    for i in range(n):
+        (ax, ay), (bx, by), (cx, cy) = noktalar[i - 1], noktalar[i], noktalar[(i + 1) % n]
+        u, v = math.hypot(ax - bx, ay - by), math.hypot(cx - bx, cy - by)
+        k = min(rr[i], u / 2, v / 2)
+        p = (bx + (ax - bx) * k / u, by + (ay - by) * k / u)
+        q = (bx + (cx - bx) * k / v, by + (cy - by) * k / v)
+        d.append(f"{'L' if d else 'M'}{p[0]:.2f} {p[1]:.2f} Q{bx:.2f} {by:.2f} {q[0]:.2f} {q[1]:.2f}")
+    return f'<path d="{" ".join(d)} Z"/>'
 
 
-def dk(k, a, b, y1="0", y2="1"):
-    """Üstten ışık alan dikey degrade (üst açık → alt koyu)."""
-    _TANIM.append(f'<linearGradient id="{k}" x1="0" y1="{y1}" x2="0" y2="{y2}">'
-                  f'<stop offset="0" stop-color="{a}"/><stop offset="1" stop-color="{b}"/></linearGradient>')
-    return f"url(#{k})"
+def kutu(x, y, w, h, r, don=""):
+    return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}"' + (f' transform="rotate({don})"' if don else "") + "/>"
 
 
-def rg(k, a, b, cx="0.4", cy="0.3", r="0.8"):
-    _TANIM.append(f'<radialGradient id="{k}" cx="{cx}" cy="{cy}" r="{r}">'
-                  f'<stop offset="0" stop-color="{a}"/><stop offset="1" stop-color="{b}"/></radialGradient>')
-    return f"url(#{k})"
+def daire(x, y, r):
+    return f'<circle cx="{x}" cy="{y}" r="{r}"/>'
 
 
-_SAYAC = [0]
+def yol(d, don=""):
+    return f'<path d="{d}"' + (f' transform="rotate({don})"' if don else "") + "/>"
 
 
-def cisim(ic, renk="#000000", dy=3.0, bulanik=2.6, op=0.28):
-    """Nesne + altında tek yumuşak gölge. Qt'nin SVG çizicisi feDropShadow/feOffset zincirini desteklemez,
-    feGaussianBlur'u destekler: gölge, nesnenin gölge rengine boyanmış, aşağı kaydırılmış bulanık kopyası."""
-    _SAYAC[0] += 1
-    f = f"b{_SAYAC[0]}"
-    _TANIM.append(f'<filter id="{f}" x="-30%" y="-30%" width="160%" height="170%"><feGaussianBlur stdDeviation="{bulanik}"/></filter>')
-    kopya = re.sub(r'(fill|stroke)="(?!none)[^"]*"', lambda m: f'{m.group(1)}="{renk}"', ic)
-    kopya = re.sub(r'(fill|stroke)-opacity="[^"]*"', "", kopya)
-    return f'<g transform="translate(0 {dy})" opacity="{op}" filter="url(#{f})">{kopya}</g>{ic}'
-
-
-def yaz(ad, ust, alt, govde, acik=False, yol=None):
-    """ust/alt: zemin degradesi. acik: açık zeminli simge (açık masaüstünde kaybolmasın diye ince kenar)."""
-    tanim = "".join(_TANIM)
-    _TANIM.clear()
-    _SAYAC[0] = 0
-    kenar = ('<path d="{sq}" fill="none" stroke="#000000" stroke-opacity="0.10" stroke-width="0.7"/>' if acik else
-             '<path d="{sq}" fill="none" stroke="url(#_ik)" stroke-width="1.1"/>').format(sq=SQ)
-    s = f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="_z" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{ust}"/><stop offset="1" stop-color="{alt}"/></linearGradient>
-    <linearGradient id="_ik" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/><stop offset="0.18" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>
-    <filter id="_g" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="1.8"/></filter>
-    {tanim}
-  </defs>
-  <g transform="translate(64 64) scale({OLCEK:.5f}) translate(-64 -64)">
-    <path d="{SQ}" transform="translate(0 2.2)" fill="#000000" opacity="0.30" filter="url(#_g)"/>
-    <path d="{SQ}" fill="url(#_z)"/>
-    {govde}
-    {kenar}
-  </g>
-</svg>
-'''
-    with open(yol or os.path.join(HEDEF, ad + ".svg"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(s)
-
-
-def disli(cx, cy, r1, r2, n, dn=0.0, d=0.09):
+def isinlar(cx, cy, r1, r2, n, bas=0.0, son=360.0):
+    """Merkezden dışa n kısa çizgi (çentik, diş, kadran bölmesi)."""
     p = []
-    for i in range(n * 2):
-        a = i * math.pi / n - math.pi / 2 + dn
-        r = r1 if i % 2 == 0 else r2
-        for e in (-d * 12 / n, d * 12 / n):
-            p.append(f"{cx + r * math.cos(a + e):.2f},{cy + r * math.sin(a + e):.2f}")
+    for i in range(n):
+        a = math.radians(bas + (son - bas) * i / n)
+        p.append(f"M{cx + r1 * math.cos(a):.2f} {cy + r1 * math.sin(a):.2f} L{cx + r2 * math.cos(a):.2f} {cy + r2 * math.sin(a):.2f}")
     return " ".join(p)
 
 
-# ── Dosyalar: gök mavisi; beyaz klasör, üzerinde gülümseme ──
-yaz("angora-dosyalar", "#62C3FF", "#1673EC",
-    cisim(f'''<path d="M22 44 a9 9 0 0 1 9 -9 h19 a7 7 0 0 1 5.4 2.6 l4.2 5.4 h38.4 a9 9 0 0 1 9 9 v6 H22 Z" fill="{dk("dk", "#D9EEFF", "#B4D8FF")}"/>
-    <rect x="22" y="50" width="84" height="54" rx="11" fill="{dk("dn", "#FFFFFF", "#E2EFFF")}"/>''', "#06328A", op=0.32)
-    + '''
-    <circle cx="51" cy="73" r="5" fill="#1673EC"/><circle cx="77" cy="73" r="5" fill="#1673EC"/>
-    <path d="M51.5 85 q12.5 9.5 25 0" fill="none" stroke="#1673EC" stroke-width="5" stroke-linecap="round"/>''')
+def halka(cx, cy, r1, r2):
+    """Ortası delik daire (r1 dış, r2 iç)."""
+    def d(r):
+        return f"M{cx - r} {cy} a{r} {r} 0 1 0 {2 * r} 0 a{r} {r} 0 1 0 {-2 * r} 0 Z"
+    return f'<path fill-rule="evenodd" d="{d(r1)} {d(r2)}"/>'
 
-# ── Sistem Ayarları: gri; tek parça metal dişli, göbekte tavşan kulağı imzası ──
-yaz("angora-ayarlar", "#A7ACB4", "#5F646C",
-    cisim(f'''<polygon points="{disli(64, 64, 45, 36.5, 12)}" fill="{dk("am", "#FFFFFF", "#BFC3CA")}"/>
-    <circle cx="64" cy="64" r="28" fill="{dk("ac", "#3E4249", "#24272C")}"/>
-    <polygon points="{disli(64, 64, 24, 19, 9, 0.17, 0.11)}" fill="{dk("ak", "#ECEEF2", "#A9AEB6")}"/>''', "#1B1D21", op=0.35)
-    + '''
-    <circle cx="64" cy="64" r="13" fill="#3B3F46"/>
-    <ellipse cx="60" cy="60.5" rx="2.8" ry="6.8" transform="rotate(-14 60 60.5)" fill="#F4F5F7"/>
-    <ellipse cx="68" cy="60.5" rx="2.8" ry="6.8" transform="rotate(14 68 60.5)" fill="#F4F5F7"/>
-    <circle cx="64" cy="68" r="4.4" fill="#F4F5F7"/>''')
 
-# ── Mağaza: zümrüt yeşili; beyaz alışveriş çantası, üzerinde yeşil yıldız ──
-yaz("angora-magaza", "#5BE08C", "#0F9C4C",
-    '''<path d="M47 54 v-9 a17 17 0 0 1 34 0 v9" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>'''
-    + cisim(f'''<path d="M29 50 h70 l-5.2 47.5 a8 8 0 0 1 -8 7 H42.2 a8 8 0 0 1 -8 -7 Z" fill="{dk("mc", "#FFFFFF", "#DDF5E6")}"/>''', "#03602C", op=0.32)
-    + f'''
-    <circle cx="47" cy="59" r="3.4" fill="#0F9C4C"/><circle cx="81" cy="59" r="3.4" fill="#0F9C4C"/>
-    <path d="M64 67 l4.7 9.6 10.6 1.4 -7.7 7.3 2 10.4 -9.6 -5.2 -9.6 5.2 2 -10.4 -7.7 -7.3 10.6 -1.4 Z" fill="{dk("ms", "#3FD97E", "#0E9447")}" stroke="{dk("ms2", "#3FD97E", "#0E9447")}" stroke-width="2" stroke-linejoin="round"/>''')
+def yay(cx, cy, r, a0, a1):
+    """Çember yayı; derece, 0 = yukarı, saat yönünde."""
+    def n(a):
+        t = math.radians(a)
+        return f"{cx + r * math.sin(t):.2f} {cy - r * math.cos(t):.2f}"
+    return f"M{n(a0)} A{r} {r} 0 {1 if a1 - a0 > 180 else 0} 1 {n(a1)}"
 
-# ── AngoraOS'u Yükle: gece laciverti; gümüş disk, üstünde aşağı bakan ok ──
-yaz("angora-kurulum", "#3D4677", "#121530",
-    cisim(f'''<rect x="23" y="72" width="82" height="31" rx="10" fill="{dk("kd", "#FFFFFF", "#AEB5CB")}"/>''', "#000000", op=0.45)
-    + f'''
-    <rect x="34" y="86" width="36" height="4.5" rx="2.25" fill="#7E869F"/>
-    <circle cx="92" cy="88" r="4" fill="#30D158"/>'''
-    + cisim(f'''<path d="M64 22 v34 M46 42 l18 18 l18 -18" fill="none" stroke="{dk("ko", "#9BF0FF", "#3D8BFF")}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>''', "#000000", dy=2.4, bulanik=2, op=0.4))
 
-# ── Emoji ve Simgeler: açık zemin; hacimli sarı yüz, köşede kalp ──
-yaz("angora-emoji", "#FFFFFF", "#E4E4EA",
-    cisim(f'''<circle cx="62" cy="67" r="39" fill="{rg("ey", "#FFE986", "#F7A400", "0.4", "0.28", "0.85")}"/>''', "#7A5410", op=0.30)
-    + f'''
-    <ellipse cx="49" cy="60" rx="5.4" ry="8" fill="#5A3A0A"/><ellipse cx="75" cy="60" rx="5.4" ry="8" fill="#5A3A0A"/>
-    <path d="M41 75 q21 24 42 0 Z" fill="#5A3A0A" stroke="#5A3A0A" stroke-width="2" stroke-linejoin="round"/>
-    <path d="M48 79 q14 8 28 0" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>'''
-    + cisim(f'''<path d="M99 27 c4.8 -7 15 -3.2 13.7 4.7 c-1.1 6.9 -13.7 13.7 -13.7 13.7 s-12.6 -6.8 -13.7 -13.7 c-1.3 -7.9 8.9 -11.7 13.7 -4.7 Z" fill="{dk("ek", "#FF6D8C", "#E5194F")}"/>''', "#7A0A25", dy=2, bulanik=1.6, op=0.3),
-    acik=True)
+def disli(cx, cy, r1, r2, n, uc=0.40, dip=0.62):
+    """n dişli çark. r1 diş ucu, r2 diş dibi; uc/dip: dişin adıma oranla genişliği (kenarlar uca doğru daralır)."""
+    p, adim = [], 2 * math.pi / n
+    for i in range(n):
+        o = i * adim - math.pi / 2
+        for r, a in ((r2, -dip / 2), (r1, -uc / 2), (r1, uc / 2), (r2, dip / 2)):
+            p.append((cx + r * math.cos(o + a * adim), cy + r * math.sin(o + a * adim)))
+    return cokgen(p, 1.6)
 
-# ── Kurulum Yardımcısı: gün batımı; beyaz "merhaba" el yazısı ──
-yaz("angora-yardimci", "#FFA36E", "#E3336A",
-    cisim('''<path d="M24 78 c8 -32 19 -32 15 -7 c-3 19 6 19 12 4 c6 -15 13 -15 13 0 c0 13 8 13 14 -2 c5 -12 13 -10 13 2 c0 8 5 10 11 4" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>''', "#7A0A37", dy=2.6, bulanik=2, op=0.35))
 
-# ── Memoji Stüdyosu: pembe-mor; hacimli yüz ve saç ──
-yaz("angora-memoji", "#F98ED0", "#9358F0",
-    cisim(f'''<path d="M29 70 C23 33 105 33 99 70 L99 93 C89 105 39 105 29 93 Z" fill="{dk("mjs", "#5E4433", "#2E1F14")}"/>
-    <ellipse cx="64" cy="70" rx="29.5" ry="32.5" fill="{rg("mjc", "#FFE3CC", "#E7AE89", "0.42", "0.35", "0.75")}"/>
-    <path d="M34.5 62 C35.5 37 92.5 33 94.5 60 C80 50 62 46 50 39.5 C46 50 40 56 34.5 62 Z" fill="{dk("mjt", "#5E4433", "#3A281B")}"/>''', "#3D1580", op=0.32)
-    + '''
-    <ellipse cx="53" cy="70" rx="4.4" ry="5.6" fill="#2A1C14"/><ellipse cx="75" cy="70" rx="4.4" ry="5.6" fill="#2A1C14"/>
-    <ellipse cx="45.5" cy="82" rx="6" ry="4" fill="#F06E6E" fill-opacity="0.35"/><ellipse cx="82.5" cy="82" rx="6" ry="4" fill="#F06E6E" fill-opacity="0.35"/>
-    <path d="M55 86 q9 8 18 0" fill="none" stroke="#BC5656" stroke-width="3.8" stroke-linecap="round"/>''')
+# ── Palet: (açık sürüm, koyu sürüm) ────────────────────────────────
+BEYAZ = "#FFFFFF"
+MUREKKEP = ("#33353B", "#E6E7EB")   # ana nötr şekil
+ORTA = ("#8B8E97", "#91949D")       # ikincil nötr
+MAVI = ("#2B6CCB", "#6BA3EE")
+KIRMIZI = ("#D0433C", "#E96E65")
+TURUNCU = ("#DE7A2C", "#EE9A55")
+SARI = ("#E9B63A", "#EDC766")
+YESIL = ("#2F9659", "#62C288")
+ZEMIN = "url(#_z)"                  # zeminin kendisi: şekilde kesik/boşluk açmak için
 
-# ── Görev Yöneticisi: koyu grafit; içte siyah ekran ve yeşil nabız çizgisi ──
-yaz("angora-gorev", "#3A3A3E", "#151517",
-    f'''<rect x="20" y="26" width="88" height="80" rx="13" fill="#060607"/>
-    <path d="M22 46 h84 M22 66 h84 M22 86 h84 M42 28 v76 M64 28 v76 M86 28 v76" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.6"/>
-    <path d="M22 82 L40 82 L48 58 L58 96 L68 44 L77 78 L84 70 L106 70 L106 104 L22 104 Z" fill="{dk("gf", "#2FD157", "#060607", "0.35", "1")}" fill-opacity="0.5"/>
-    <path d="M22 82 L40 82 L48 58 L58 96 L68 44 L77 78 L84 70 L106 70" fill="none" stroke="{dk("gc", "#7DF59A", "#2FD157")}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>''')
 
-# ── Yedekleme: deniz yeşili; geri saran ok halkası, beyaz saat kadranı ──
-yaz("angora-yedek", "#5DE2D2", "#0B8B88",
-    cisim(f'''<path d="M64 29 a35 35 0 1 1 -33.3 24.2" fill="none" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round"/>
-    <path d="M37.5 39 L21 49 L35.5 59 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
-    <circle cx="64" cy="64" r="24" fill="{dk("bk", "#FFFFFF", "#D6F4F0")}"/>''', "#03424A", op=0.32)
-    + '''
-    <path d="M64 49 v16 l10.5 6.5" fill="none" stroke="#08707A" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>''')
+# ── Çizim ──────────────────────────────────────────────────────────
+class Simge:
+    """Bir simgenin tek sürümü. Renk: düz renk ya da (açık, koyu) ikilisi. Şekiller fill/stroke'suz SVG parçalarıdır."""
 
-# ── Ekran Alıntısı: gümüş; koyu seçim köşeleri, ortada kırmızı kayıt düğmesi ──
-yaz("angora-ekran", "#FAFAFC", "#D5D6DC",
-    cisim(f'''<path d="M26 51 v-11 a10 10 0 0 1 10 -10 h13 M79 30 h13 a10 10 0 0 1 10 10 v11 M102 77 v11 a10 10 0 0 1 -10 10 h-13 M49 98 h-13 a10 10 0 0 1 -10 -10 v-11"
-          fill="none" stroke="{dk("sc", "#4A4A50", "#1C1C1F")}" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>''', "#000000", dy=2, bulanik=1.6, op=0.22)
-    + cisim('''<circle cx="64" cy="64" r="19" fill="#FFFFFF"/>''', "#000000", dy=2.4, bulanik=2.2, op=0.28)
-    + f'''
-    <circle cx="64" cy="64" r="12.5" fill="{dk("sk", "#FF6A5E", "#D8143C")}"/>''', acik=True)
+    def __init__(self, koyu):
+        self.koyu = koyu
+        self.govde = []
+        self.zemin_rengi = KOMUR
 
-# ── Müzik: kırmızı-pembe; beyaz çift nota ──
-yaz("angora-muzik", "#FF6F8C", "#EC2448",
-    cisim(f'''<g fill="{dk("mzn", "#FFFFFF", "#FFE0E6")}">
-    <path d="M45 39 L97 29 V44 L45 54 Z"/>
-    <rect x="45" y="45" width="8" height="49" rx="4"/>
-    <rect x="89" y="35" width="8" height="49" rx="4"/>
-    <ellipse cx="40" cy="94" rx="14.5" ry="11" transform="rotate(-18 40 94)"/>
-    <ellipse cx="84" cy="84" rx="14.5" ry="11" transform="rotate(-18 84 84)"/></g>''', "#7A0A1C", op=0.32))
+    def zemin(self, ust, alt):
+        if not self.koyu:
+            self.zemin_rengi = (ust, alt)
 
-# ── Ev: turuncu; beyaz ev, kapı ve sıcak ışıklı pencere ──
-yaz("angora-ev", "#FFB547", "#FF7300",
-    cisim(f'''<path d="M33 62 V96 a9 9 0 0 0 9 9 h44 a9 9 0 0 0 9 -9 V62 Z" fill="{dk("hd", "#FFF6EA", "#FFE2C2")}"/>
-    <path d="M64 22 L109 59 a6.5 6.5 0 0 1 -4.2 11.5 H23.2 a6.5 6.5 0 0 1 -4.2 -11.5 Z" fill="{dk("hc", "#FFFFFF", "#FFF1E0")}"/>''', "#7A3300", op=0.32)
-    + f'''
-    <rect x="53" y="79" width="19" height="26" rx="5.5" fill="{dk("hk", "#FF9A2E", "#FF7300")}"/>
-    <rect x="78" y="76" width="13" height="13" rx="3.5" fill="#FFD23A"/>''')
+    def beyaz(self):
+        self.zemin("#FFFFFF", "#F0F1F4")
 
-# ── Uzak Masaüstü: çivit; beyaz ekran, içinde koyu masaüstü ve imleç ──
-yaz("angora-uzak", "#8C87FF", "#4A3BD6",
-    cisim(f'''<rect x="17" y="30" width="94" height="62" rx="11" fill="{dk("ue", "#FFFFFF", "#E6E6EE")}"/>
-    <path d="M54 92 h20 l3.5 9 h-27 Z" fill="#DADAE4"/>
-    <rect x="40" y="99" width="48" height="7" rx="3.5" fill="#FFFFFF"/>''', "#1E1466", op=0.32)
-    + f'''
-    <rect x="24" y="37" width="80" height="48" rx="5.5" fill="{dk("un", "#34497C", "#141B36")}"/>'''
-    + cisim('''<path d="M63 47 L63 75 L70.5 67.5 L76 79 L81.5 76.5 L76 65.5 L86.5 65.5 Z" fill="#FFFFFF" stroke="#141B36" stroke-width="1.6" stroke-linejoin="round"/>''', "#000000", dy=1.6, bulanik=1.2, op=0.4))
+    def gumus(self):
+        self.zemin("#EFF0F3", "#D9DBE1")
 
-# ── NitroDrop: gece mavisi; yayılan halkalar, beyaz kâğıt uçak ──
-yaz("angora-nitrodrop", "#3B8CFF", "#0B2E9A",
-    '''<circle cx="64" cy="66" r="44" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="3.5"/>
-    <circle cx="64" cy="66" r="31" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="3.5"/>'''
-    + cisim(f'''<path d="M36 66 L94 39 L81 95 L66 78 Z" fill="{dk("nu", "#FFFFFF", "#D5E3FF")}"/>
-    <path d="M66 78 L94 39 L59.5 71.5 Z" fill="#B3CCFF"/>
-    <path d="M59.5 71.5 L66 78 L61.5 91 Z" fill="#8DAFFF"/>''', "#020A3A", op=0.38))
+    def grafit(self):
+        self.zemin("#4B4E55", "#303238")
 
-# ── Launchpad: açık gümüş; renkli karolardan ızgara ──
-_lp = [("#FF7A70", "#FF3B30"), ("#FFD66B", "#FF9F0A"), ("#6BE38C", "#28C04E"),
-       ("#6BC6FF", "#0A7DF0"), ("#C9CAD3", "#8E8E99"), ("#FF7ACB", "#FF2D8F"),
-       ("#AE95FF", "#7451F5"), ("#6BEDE0", "#00BFB3"), ("#FFA690", "#FF6640")]
-_karo = "".join(f'<rect x="{29 + (i % 3) * 25.5}" y="{29 + (i // 3) * 25.5}" width="19" height="19" rx="5.5" fill="{dk(f"lk{i}", a, b)}"/>'
-                for i, (a, b) in enumerate(_lp))
-yaz("angora-launchpad", "#FFFFFF", "#DCDDE3", cisim(_karo, "#20202A", dy=1.6, bulanik=1.4, op=0.22), acik=True)
+    def renk(self, r):
+        return r if isinstance(r, str) else r[self.koyu]
 
-# ── Kişiler: kum rengi; kahverengi kapaklı rehber, sayfada kişi silüeti ──
-yaz("angora-kisiler", "#EBD2AF", "#AD7B4B",
-    cisim(f'''<rect x="25" y="21" width="72" height="86" rx="11" fill="{dk("kik", "#A9744A", "#6B4224")}"/>
-    <rect x="36" y="21" width="61" height="86" rx="9" fill="{dk("kis", "#FFFFFF", "#F0E5D7")}"/>
-    <rect x="97" y="32" width="8" height="15" rx="3" fill="#FF9F0A"/><rect x="97" y="51" width="8" height="15" rx="3" fill="#30D158"/>
-    <rect x="97" y="70" width="8" height="15" rx="3" fill="#0A84FF"/>''', "#4A2C14", op=0.32)
-    + f'''
-    <circle cx="66.5" cy="53" r="13.5" fill="{dk("kib", "#C9AE90", "#A3815F")}"/>
-    <path d="M43.5 94 c2 -15 11.5 -21 23 -21 s21 6 23 21 Z" fill="{dk("kib2", "#C9AE90", "#A3815F")}"/>''')
+    def dolgu(self, sekil, renk):
+        self.govde.append(f'<g fill="{self.renk(renk)}">{sekil}</g>')
 
-# ── Mesajlar: açık zemin; yeşil konuşma balonu, içinde üç nokta ──
-yaz("angora-mesajlar", "#FFFFFF", "#E3E8E5",
-    cisim(f'''<path d="M64 31 c25 0 44 14 44 32 s-19 32 -44 32 c-5.4 0 -10.6 -.7 -15.2 -2 l-17.3 8.6 4.8 -14.6 C26 80 20 72 20 63 c0 -18 19 -32 44 -32 Z" fill="{dk("msy", "#6FE68C", "#17B24F")}"/>''', "#0A4A20", op=0.30)
-    + '''
-    <circle cx="48" cy="63" r="5.4" fill="#FFFFFF"/><circle cx="64" cy="63" r="5.4" fill="#FFFFFF"/><circle cx="80" cy="63" r="5.4" fill="#FFFFFF"/>''',
-    acik=True)
+    def ayir(self, sekil, kalinlik=4):
+        """Şeklin çevresinde zemin renginde boşluk: öndeki parça arkadakinden gölgesiz ayrılır."""
+        self.govde.append(f'<g fill="{ZEMIN}" stroke="{ZEMIN}" stroke-width="{2 * kalinlik}" stroke-linejoin="round">{sekil}</g>')
 
-# ── Anahtar Zinciri: altın; gümüş anahtar ──
-yaz("angora-anahtar", "#FCD96E", "#D19812",
-    cisim(f'''<circle cx="46" cy="49" r="23" fill="{dk("azk", "#FFFFFF", "#C4C8D1")}"/>
-    <path d="M58 61 L99 102 l-6.5 6.5 -6 -6 -5.5 5.5 -6.5 -6.5 5.5 -5.5 -5 -5 -5.5 5.5 -6.5 -6.5 5.5 -5.5 -6 -6 Z" fill="{dk("azb", "#FAFAFC", "#B5BAC5")}"/>''', "#5A3D00", op=0.35)
-    + '''
-    <circle cx="46" cy="49" r="9.5" fill="#C08A0C"/>''')
+    def icinde(self, sekil, renk):
+        """Plakadan taşan şekil: squircle'a kırpılır (Qt clipPath çizmez, mask çizer)."""
+        self.govde.append(f'<mask id="_m" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128"><path d="{SQ}" fill="#FFFFFF"/></mask>'
+                          f'<g mask="url(#_m)"><g fill="{self.renk(renk)}">{sekil}</g></g>')
 
-# ── Takvim: beyaz sayfa zemini doldurur; kırmızı başlık, ızgarada vurgulu gün (sabit tarih yazılmaz) ──
-_gun = "".join(f'<circle cx="{33 + c * 15.5}" cy="{62 + r * 15}" r="4.2"/>'
-               for r in range(3) for c in range(5) if not (r == 2 and c > 2) and not (r == 1 and c == 2))
-yaz("angora-takvim", "#FFFFFF", "#ECECF0",
-    f'''<path d="{bant(45)}" fill="{dk("tkb", "#FF6A5C", "#E8261C", "0", "0.4")}"/>
-    <g fill="#B9B9C4">{_gun}</g>
-    <circle cx="64" cy="77" r="9" fill="#E8352A"/>''', acik=True)
+    def cizgi(self, d, kalinlik, renk, uc="round", don=""):
+        self.govde.append(f'<path d="{d}" fill="none" stroke="{self.renk(renk)}" stroke-width="{kalinlik}" '
+                          f'stroke-linecap="{uc}" stroke-linejoin="round"' + (f' transform="rotate({don})"' if don else "") + "/>")
 
-# ── Hatırlatıcılar: limon yeşili; beyaz kart üzerinde renkli noktalı liste ──
-yaz("angora-hatirlatici", "#DDF77E", "#86C21C",
-    cisim(f'''<rect x="23" y="24" width="82" height="82" rx="15" fill="{dk("hts", "#FFFFFF", "#ECEDF3")}"/>''', "#2E5200", op=0.32)
-    + '''
-    <circle cx="42" cy="46" r="7.5" fill="#FF9F0A"/><circle cx="42" cy="65" r="7.5" fill="#0A84FF"/><circle cx="42" cy="84" r="7.5" fill="#FF453A"/>
-    <path d="M57 46 h33 M57 65 h27 M57 84 h31" stroke="#B9B8CC" stroke-width="5.5" stroke-linecap="round"/>''')
+    def svg(self):
+        # Kenar çizgisi ışık değil sınırdır: açıkta koyu, koyuda açık, her yerde aynı saydamlık (servis.py plakasındaki gibi)
+        kenar, op = (BEYAZ, 0.13) if self.koyu else ("#000000", 0.10)
+        return f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="_z" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="120"><stop offset="0" stop-color="{self.zemin_rengi[0]}"/><stop offset="1" stop-color="{self.zemin_rengi[1]}"/></linearGradient>
+    <filter id="_g" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="1.8"/></filter>
+  </defs>
+  <g transform="translate(64 64) scale({OLCEK:.5f}) translate(-64 -64)">
+    <path d="{SQ}" transform="translate(0 2)" fill="#000000" opacity="0.26" filter="url(#_g)"/>
+    <path d="{SQ}" fill="{ZEMIN}"/>
+    {"".join(self.govde)}
+    <path d="{SQ}" fill="none" stroke="{kenar}" stroke-opacity="{op}" stroke-width="1"/>
+  </g>
+</svg>
+'''
 
-# ── Notlar: krem zemin; sarı şeritli not kâğıdı ve kurşun kalem ──
-yaz("angora-notlar", "#FFF9E6", "#EEDDAE",
-    cisim(f'''<rect x="23" y="23" width="78" height="85" rx="13" fill="{dk("nts", "#FFFFFF", "#F3EEE1")}"/>''', "#6A4C08", op=0.28)
-    + f'''
-    <path d="M36 23 h52 a13 13 0 0 1 13 13 v8 H23 v-8 a13 13 0 0 1 13 -13 Z" fill="{dk("ntb", "#FFE36A", "#F6BE0F")}"/>
-    <path d="M35 60 h54 M35 74 h54 M35 88 h30" stroke="#D8D1BE" stroke-width="5" stroke-linecap="round"/>'''
-    + cisim(f'''<g transform="rotate(40 92 82)">
-    <rect x="85.5" y="53" width="13" height="41" rx="3" fill="{dk("ntk", "#FFB648", "#EA8A0C")}"/>
-    <path d="M85.5 94 h13 l-6.5 12 Z" fill="#F3D9AE"/><path d="M90 102.3 L92 106 L94 102.3 Z" fill="#4A3A22"/>
-    <rect x="85.5" y="49" width="13" height="7" rx="2" fill="#C9CDD6"/></g>''', "#5A3A00", dy=2, bulanik=1.6, op=0.3),
-    acik=True)
 
-# ── Metin Düzenleyici: açık gri; köşesi kıvrık beyaz sayfa, mavi "A" harfi ve satırlar ──
-yaz("angora-metin", "#F4F6FA", "#CED4DF",
-    cisim(f'''<path d="M33 20 h44 l21 21 v58 a9 9 0 0 1 -9 9 H33 a9 9 0 0 1 -9 -9 V29 a9 9 0 0 1 9 -9 Z" fill="{dk("mts", "#FFFFFF", "#EEF1F6")}"/>''', "#1B2540", op=0.28)
-    + f'''
-    <path d="M77 20 v14 a7 7 0 0 0 7 7 h14 Z" fill="#D5DBE6"/>
-    <path d="M37 84 L52 44 L67 84 M42.5 71 H61.5" fill="none" stroke="{dk("mta", "#4D9BFF", "#1B63E8")}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M75 58 h12 M75 71 h12 M37 96 h50" stroke="#C3CAD6" stroke-width="5" stroke-linecap="round"/>''', acik=True)
+SIMGELER = {}
 
-# ── Performans: gece grafiti; yeşilden kırmızıya renklenen hız göstergesi yayı, beyaz ibre ──
-_TANIM.append('<linearGradient id="pfy" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#30D158"/>'
-              '<stop offset="0.55" stop-color="#FFD60A"/><stop offset="1" stop-color="#FF453A"/></linearGradient>')
-yaz("angora-performans", "#33333B", "#0D0D11",
-    '''<path d="M38.54 95.46 A36 36 0 1 1 89.46 95.46" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="11" stroke-linecap="round"/>'''
-    + cisim('''<path d="M38.54 95.46 A36 36 0 1 1 89.46 95.46" fill="none" stroke="url(#pfy)" stroke-width="11" stroke-linecap="round"/>''', "#000000", dy=2, bulanik=2, op=0.45)
-    + cisim('''<path d="M64 70 L82.5 44" fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round"/>
-    <circle cx="64" cy="70" r="8" fill="#FFFFFF"/>''', "#000000", dy=2.2, bulanik=1.8, op=0.45)
-    + '''
-    <circle cx="64" cy="70" r="3.2" fill="#1A1A20"/>''')
 
-# ── Fotoğraflar: beyaz zemin; sekiz renkli taç yaprağından çiçek (yapraklar üst üste binince renkler karışır) ──
-_YAPRAK = ["#FF9F0A", "#FFD60A", "#8CD94A", "#30C7A8", "#2FA8F5", "#5B6CF0", "#B35BE6", "#FF4F6E"]
-yaz("angora-fotograflar", "#FFFFFF", "#EEEEF2",
-    cisim("".join(f'<ellipse cx="64" cy="41" rx="12.5" ry="23" transform="rotate({i * 45} 64 64)" fill="{r}" fill-opacity="0.82"/>'
-                  for i, r in enumerate(_YAPRAK)), "#3A2A5A", dy=1.6, bulanik=2.0, op=0.18),
-    acik=True)
+def simge(ad):
+    def kaydet(f):
+        SIMGELER[ad] = f
+        return f
+    return kaydet
+
+
+# ── Dosyalar: mavi klasör ──
+@simge("angora-dosyalar")
+def _(s):
+    s.beyaz()
+    s.dolgu(cokgen([(20, 32), (50, 32), (59, 41), (108, 41), (108, 70), (20, 70)], [8, 5, 5, 8, 0, 0]), ("#1D4F9C", "#3E6FB5"))
+    s.dolgu(kutu(20, 49, 88, 48, 8), MAVI)
+
+
+# ── Sistem Ayarları: çark ──
+@simge("angora-ayarlar")
+def _(s):
+    s.zemin("#8D9099", "#666972")
+    r = (BEYAZ, "#C9CBD2")
+    s.dolgu(disli(64, 64, 44, 36.5, 16), r)
+    s.dolgu(daire(64, 64, 28), ZEMIN)
+    s.cizgi(isinlar(64, 64, 8, 30, 6, -90, 270), 5, r, "butt")
+    s.dolgu(daire(64, 64, 13), r)
+    s.dolgu(daire(64, 64, 5.5), ZEMIN)
+
+
+def _(s):
+    s.zemin("#8D9099", "#666972")
+    r = (BEYAZ, "#C9CBD2")
+    s.dolgu(disli(64, 64, 44, 36, 12), r)
+    s.dolgu(daire(64, 64, 26), ZEMIN)
+    s.cizgi(isinlar(64, 64, 8, 29, 3, -90, 270), 7, r, "butt")
+    s.dolgu(daire(64, 64, 12), r)
+    s.dolgu(daire(64, 64, 5), ZEMIN)
+
+
+# ── Mağaza: alışveriş çantası ──
+@simge("angora-magaza")
+def _(s):
+    s.zemin("#3F7FDB", "#2560BC")
+    r = (BEYAZ, MAVI[1])
+    s.cizgi("M48 50 V41 a16 16 0 0 1 32 0 V50", 6, r)
+    s.dolgu(cokgen([(31, 47), (97, 47), (102, 103), (26, 103)], [6, 6, 10, 10]), r)
+    s.cizgi("M48 58 a16 16 0 0 0 32 0", 6, ZEMIN)
+
+
+# ── AngoraOS'u Yükle: üst üste sistem katmanları ──
+@simge("angora-kurulum")
+def _(s):
+    s.beyaz()
+    for y, r in ((85, ("#1D4F9C", "#3A639E")), (64, MAVI), (43, ("#7DAAE6", "#B5D2F8"))):
+        levha = cokgen([(64, y - 22), (108, y), (64, y + 22), (20, y)], [7, 5, 7, 5])
+        s.ayir(levha, 3.5)
+        s.dolgu(levha, r)
+
+
+# ── Emoji ve Simgeler: tek, sakin yüz ──
+@simge("angora-emoji")
+def _(s):
+    s.beyaz()
+    koyu = ("#33353B", "#1D1D21")
+    s.dolgu(daire(64, 64, 43), SARI)
+    s.dolgu('<ellipse cx="50" cy="55" rx="4.6" ry="6.4"/><ellipse cx="78" cy="55" rx="4.6" ry="6.4"/>', koyu)
+    s.cizgi("M50 78 Q64 86 78 78", 5, koyu)
+
+
+def _(s):
+    s.beyaz()
+    koyu = ("#33353B", "#1D1D21")
+    s.dolgu(daire(42, 42, 18), SARI)
+    s.dolgu(daire(36, 39, 2.6) + daire(48, 39, 2.6), koyu)
+    s.cizgi("M36 49.5 H48", 3.5, koyu)
+    s.dolgu(yol("M86 60 C74 51 68 45 68 37 a9.3 9.3 0 0 1 18 -3.5 a9.3 9.3 0 0 1 18 3.5 C104 45 98 51 86 60 Z"), MUREKKEP)
+    s.cizgi("M38 70 L34 102 M52 70 L48 102 M27.5 80 H58.5 M25.5 92 H56.5", 5, MUREKKEP)
+    s.cizgi("M71 86 H102 M89 73 L102 86 L89 99", 5, MUREKKEP)
+
+
+def _(s):
+    s.beyaz()
+    s.dolgu(daire(42, 42, 18), SARI)
+    s.dolgu(daire(36, 38, 2.6) + daire(48, 38, 2.6), ("#33353B", "#1D1D21"))
+    s.cizgi("M34.5 47 a8.6 8.6 0 0 0 15 0", 3.5, ("#33353B", "#1D1D21"))
+    s.dolgu(yol("M86 60 C74 51 68 45 68 37 a9.3 9.3 0 0 1 18 -3.5 a9.3 9.3 0 0 1 18 3.5 C104 45 98 51 86 60 Z"), KIRMIZI)
+    s.cizgi("M38 70 L34 102 M52 70 L48 102 M27.5 80 H58.5 M25.5 92 H56.5", 5, MUREKKEP)
+    s.cizgi("M71 86 H102 M89 73 L102 86 L89 99", 6, MAVI)
+
+
+# ── Kurulum Yardımcısı: tamamlanan, sürmekte olan ve bekleyen adım ──
+@simge("angora-yardimci")
+def _(s):
+    s.zemin("#6A66B8", "#4C4895")
+    r, iz = (BEYAZ, "#A9A5EE"), ("#9C99D4", "#5B598A")
+    s.cizgi("M37 34 V94", 4, iz)
+    s.dolgu(daire(37, 34, 11), r)
+    s.cizgi("M32 34.5 L35.8 38.3 L42.4 30.6", 3.6, ZEMIN)
+    s.dolgu(daire(37, 64, 11), r)
+    s.dolgu(daire(37, 94, 11), iz)
+    s.dolgu(kutu(60, 30.5, 42, 7, 3.5) + kutu(60, 60.5, 42, 7, 3.5), r)
+    s.dolgu(kutu(60, 90.5, 28, 7, 3.5), iz)
+
+
+# ── Memoji Stüdyosu: tek renk ailesinde, sakin yüzlü portre ──
+@simge("angora-memoji")
+def _(s):
+    s.zemin("#8E7BB5", "#6A5792")
+    s.dolgu(yol(alt_dilim(lambda x: 90 + 0.013 * (x - 64) ** 2)), (BEYAZ, "#8674B8"))
+    s.dolgu(kutu(54, 68, 20, 34, 10), ("#B8A8DA", "#A696D4"))
+    s.dolgu('<ellipse cx="64" cy="56" rx="22" ry="26"/>', ("#DDD3F0", "#D3C8F0"))
+    s.dolgu(yol("M41 58 C36 35 47 22 64 22 S92 35 87 58 C85 50 81 45 74 41 C66 45 55 46 47 45 C44 49 42 53 41 58 Z"), ("#382B5C", "#66559C"))
+    s.dolgu(daire(55.5, 58, 2.7) + daire(72.5, 58, 2.7), "#382B5C")
+    s.cizgi("M57.5 69.5 Q64 73.5 70.5 69.5", 3.2, "#382B5C")
+
+
+def _(s):
+    s.zemin("#8E7BB5", "#6A5792")
+    s.dolgu(yol(alt_dilim(lambda x: 90 + 0.013 * (x - 64) ** 2)), (BEYAZ, "#8674B8"))
+    s.dolgu(kutu(54, 68, 20, 34, 10), ("#B8A8DA", "#A696D4"))
+    s.dolgu('<ellipse cx="64" cy="56" rx="22" ry="26"/>', ("#DDD3F0", "#D3C8F0"))
+    s.dolgu(yol("M41 58 C36 35 47 22 64 22 S92 35 87 58 C85 50 81 45 74 41 C66 45 55 46 47 45 C44 49 42 53 41 58 Z"), ("#382B5C", "#66559C"))
+
+
+def _(s):
+    s.zemin("#8E7BB5", "#6A5792")
+    s.dolgu(yol(alt_dilim(lambda x: 90 + 0.013 * (x - 64) ** 2)), ("#F1EEF7", "#8B7BB8"))
+    s.dolgu(kutu(54, 68, 20, 34, 10), ("#C98F6B", "#B98262"))
+    s.dolgu('<ellipse cx="64" cy="56" rx="22" ry="26"/>', ("#E3AE8A", "#D6A07C"))
+    s.dolgu(yol("M41 60 C35 34 48 21 66 21 C84 21 93 36 87 60 C86 51 82 46 75 42 C66 47 54 47 48 43 C44 48 42 53 41 60 Z"), ("#3B2C2A", "#EDE9F7"))
+
+
+# ── Görev Yöneticisi: dört kullanım sütunu ──
+@simge("angora-gorev")
+def _(s):
+    s.beyaz()
+    x = (25, 46, 67, 88)
+    s.dolgu("".join(kutu(a, 26, 15, 76, 4) for a in x), ("#E1E3E8", "#3F4148"))
+    s.dolgu("".join(kutu(a, 102 - h, 15, h, 4) for a, h in zip(x, (30, 50, 38, 62))), YESIL)
+
+
+# ── Yedekleme: buluta çıkan ok ──
+@simge("angora-yedek")
+def _(s):
+    s.zemin("#3E9C93", "#26766E")
+    s.dolgu(yol("M39 92 a20 20 0 0 1 -3 -39.8 a28 28 0 0 1 53.5 -4 a22 22 0 0 1 -1.5 43.8 Z"), (BEYAZ, "#6CC6BC"))
+    s.cizgi("M63 82 V58 M51.5 68.5 L63 57 L74.5 68.5", 7, ZEMIN)
+
+
+# ── Ekran Alıntısı: seçim köşeleri ve artı imleç ──
+@simge("angora-ekran")
+def _(s):
+    s.grafit()
+    s.cizgi("M24 44 V32 a8 8 0 0 1 8 -8 H44 M84 24 H96 a8 8 0 0 1 8 8 V44 M104 84 V96 a8 8 0 0 1 -8 8 H84 M44 104 H32 a8 8 0 0 1 -8 -8 V84", 7, (BEYAZ, MUREKKEP[1]))
+    s.cizgi("M64 48 V80 M48 64 H80", 5, SARI)
+
+
+# ── Müzik: plak ──
+@simge("angora-muzik")
+def _(s):
+    s.zemin("#D9505C", "#B52F41")
+    s.dolgu(daire(64, 64, 43), ("#26272B", "#5A5C65"))
+    for r in (35, 27):
+        s.govde.append(f'<circle cx="64" cy="64" r="{r}" fill="none" stroke="{s.renk(("#4A4C53", "#7E818B"))}" stroke-width="2"/>')
+    s.dolgu(daire(64, 64, 17), (BEYAZ, KIRMIZI[1]))
+    s.dolgu(daire(64, 64, 4), ("#26272B", "#1D1D21"))
+
+
+def _(s):
+    s.zemin("#D9505C", "#B52F41")
+    s.dolgu(daire(64, 64, 43), ("#26272B", "#DFE0E5"))
+    for r in (35, 27):
+        s.govde.append(f'<circle cx="64" cy="64" r="{r}" fill="none" stroke="{s.renk(("#4A4C53", "#A9ABB3"))}" stroke-width="2"/>')
+    s.dolgu(daire(64, 64, 17), (BEYAZ, "#DB5562"))
+    s.dolgu(daire(64, 64, 4), ("#26272B", "#26272B"))
+
+
+# ── Ev ──
+@simge("angora-ev")
+def _(s):
+    s.zemin("#E8924A", "#CC6A23")
+    s.dolgu(cokgen([(64, 22), (109, 62), (95, 62), (95, 103), (33, 103), (33, 62), (19, 62)], [7, 5, 2, 8, 8, 2, 5]), (BEYAZ, TURUNCU[1]))
+    s.dolgu(cokgen([(53, 70), (75, 70), (75, 103.5), (53, 103.5)], [4, 4, 0, 0]), ZEMIN)
+
+
+# ── Uzak Masaüstü: ekran ve imleç ──
+@simge("angora-uzak")
+def _(s):
+    s.gumus()
+    s.dolgu(kutu(55, 80, 18, 20, 0) + kutu(42, 95, 44, 6, 3), ORTA)
+    s.dolgu(kutu(18, 26, 92, 60, 9), MUREKKEP)
+    s.dolgu(kutu(24, 32, 80, 48, 4), ("#2F62AF", "#2C4C7D"))
+    s.dolgu(cokgen([(53, 37), (53, 68), (60, 61.5), (65.5, 74), (71.5, 71.3), (66, 59), (75.5, 58.5)], 1.2), BEYAZ)
+
+
+def _(s):
+    s.gumus()
+    s.dolgu(kutu(55, 80, 18, 20, 0) + kutu(42, 95, 44, 6, 3), ORTA)
+    s.dolgu(kutu(18, 26, 92, 60, 9), MUREKKEP)
+    s.dolgu(kutu(24, 32, 80, 48, 4), ("#2F62AF", "#2C4C7D"))
+    s.dolgu(cokgen([(54, 38), (54, 71), (62, 63.5), (75, 62)], [2, 2, 1, 2]), BEYAZ)
+
+
+# ── NitroDrop: yüzeye düşen damla ──
+@simge("angora-nitrodrop")
+def _(s):
+    s.zemin("#355C9A", "#213F72")
+    r, iz = (BEYAZ, "#8DB8F2"), ("#8FA8CE", "#52688C")
+    s.dolgu(yol("M61 22 a4 4 0 0 1 6 0 C77 34 87 47 87 59 A23 23 0 0 1 41 59 C41 47 51 34 61 22 Z"), r)
+    s.cizgi("M37 87 C44 95 84 95 91 87", 6, r)
+    s.cizgi("M24 92 C36 110 92 110 104 92", 6, iz)
+
+
+# ── Launchpad: uygulama ızgarası ──
+@simge("angora-launchpad")
+def _(s):
+    s.gumus()
+    kare = [kutu(25 + 29 * i, 25 + 29 * j, 20, 20, 5.5) for j in range(3) for i in range(3)]
+    s.dolgu("".join(kare[:4] + kare[5:]), ("#5B5E67", "#C4C6CD"))
+    s.dolgu(kare[4], MAVI)
+
+
+# ── Kişiler: kart fotoğrafı ──
+@simge("angora-kisiler")
+def _(s):
+    s.zemin("#AD9A86", "#857260")
+    r = (BEYAZ, "#CDBBA8")
+    s.dolgu(daire(64, 64, 43), r)
+    s.dolgu(daire(64, 53, 15), ZEMIN)
+    s.dolgu(yol("M35 92 C38 79 49 73 64 73 S90 79 93 92 A40 40 0 0 1 35 92 Z"), ZEMIN)
+
+
+# ── Mesajlar: karşılıklı iki balon ──
+@simge("angora-mesajlar")
+def _(s):
+    s.zemin("#4BAF6E", "#2E8A50")
+    s.dolgu(kutu(50, 27, 58, 42, 13), ("#A9D9B9", "#3F7A56"))
+    on = kutu(20, 45, 68, 46, 14) + cokgen([(32, 80), (54, 88), (33, 104)], [0, 0, 3])
+    s.ayir(on, 4)
+    s.dolgu(on, (BEYAZ, YESIL[1]))
+    s.cizgi("M35 61 H73 M35 75 H60", 5, ZEMIN)
+
+
+# ── Anahtar Zinciri: anahtar ──
+@simge("angora-anahtar")
+def _(s):
+    s.zemin("#5F6B7A", "#414B58")
+    don = "-45 64 64"
+    s.govde.append(f'<g transform="rotate({don})" fill="{s.renk(SARI)}">{halka(36, 64, 22, 8)}'
+                   + cokgen([(54, 59), (110, 59), (110, 82), (101, 82), (101, 69), (93, 69), (93, 78), (84, 78), (84, 69), (54, 69)], [0, 3, 2, 2, 1, 1, 2, 2, 1, 0]) + "</g>")
+
+
+# ── Takvim: ay ızgarası, bugün işaretli (sabit tarih yazılmaz) ──
+@simge("angora-takvim")
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(23, 27, 82, 11, 3), KIRMIZI)
+    gun = [(23 + 17.5 * i, 50 + 17.5 * j) for j in range(3) for i in range(5)]
+    s.dolgu("".join(kutu(x, y, 12, 12, 3) for i, (x, y) in enumerate(gun) if i not in (0, 8, 14)), ("#A4A7B0", "#8E919A"))
+    s.dolgu(kutu(gun[8][0] - 2, gun[8][1] - 2, 16, 16, 4), KIRMIZI)
+
+
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(25, 26, 40, 9, 3), KIRMIZI)
+    gun = [(25 + 17 * i, 46 + 15.5 * j) for j in range(4) for i in range(5) if not (j == 0 and i < 2 or j == 3 and i > 2)]
+    bugun = (25 + 17 * 3, 46 + 15.5 * 2)
+    s.dolgu("".join(kutu(x, y, 10, 10, 2.5) for x, y in gun if (x, y) != bugun), ("#A4A7B0", "#8E919A"))
+    s.dolgu(kutu(bugun[0] - 3, bugun[1] - 3, 16, 16, 4), KIRMIZI)
+
+
+# ── Hatırlatıcılar: işaretlenen madde ──
+@simge("angora-hatirlatici")
+def _(s):
+    s.zemin("#C25F84", "#9C4265")
+    s.cizgi(yay(61, 66, 37, 72, 392), 7, ("#E3B1C4", "#6A6D76"))
+    s.cizgi("M44 65 L59 80 L101 33", 9, (BEYAZ, "#E58FB0"))
+
+
+def _(s):
+    s.beyaz()
+    s.cizgi(yay(61, 66, 37, 72, 392), 7, ("#B4B7BF", "#6A6D76"))
+    s.cizgi("M44 65 L59 80 L101 33", 9, TURUNCU)
+
+
+# ── Notlar: köşesi kıvrık sayfa ──
+@simge("angora-notlar")
+def _(s):
+    s.zemin("#F2CB5C", "#E3AF31")
+    s.dolgu(cokgen([(29, 21), (99, 21), (99, 82), (74, 107), (29, 107)], [7, 7, 2, 2, 7]), (BEYAZ, SARI[1]))
+    s.dolgu(cokgen([(74, 82), (99, 82), (74, 107)], [4, 2, 2]), ("#D9DBE0", "#A98A3C"))
+    s.cizgi("M42 40 H86 M42 56 H86 M42 72 H66", 5, ("#8B8E97", "#5A481B"))
+
+
+# ── Posta: zarf ──
+@simge("angora-posta")
+def _(s):
+    s.zemin("#4C8DEB", "#2B6CCB")
+    s.dolgu(kutu(22, 36, 84, 58, 9), (BEYAZ, MAVI[1]))
+    s.cizgi("M27 43 L58.5 68.5 Q64 73 69.5 68.5 L101 43", 5.5, ("#2F72D2", "#22242A"))
+    s.cizgi("M28.5 87 L50 66 M99.5 87 L78 66", 4, ("#A9C8F3", "#22242A"))
+
+
+# ── Ekran Kartı: iki fanlı kart ──
+@simge("angora-grafik")
+def _(s):
+    s.grafit()
+    s.dolgu(kutu(20, 40, 6, 52, 3), ("#C9CBD2", "#8E929C"))
+    s.dolgu(kutu(28, 40, 80, 44, 9), (BEYAZ, "#E6E7EB"))
+    s.dolgu(kutu(42, 84, 40, 7, 2), SARI[1])
+    for x, r in ((49, KIRMIZI[1]), (87, YESIL[1])):
+        s.dolgu(daire(x, 62, 16), "#3A3D45")
+        s.cizgi(isinlar(x, 62, 6, 12, 8), 3.5, (r, r))
+        s.dolgu(daire(x, 62, 4), BEYAZ)
+
+
+# ── Işıklar: anakart yongası, çevresinde renkli LED'ler ──
+@simge("angora-isik")
+def _(s):
+    s.grafit()
+    s.cizgi(isinlar(64, 64, 18, 36, 8), 4.5, ("#8E929C", "#6C6F78"))
+    s.dolgu(kutu(44, 44, 40, 40, 9), (BEYAZ, "#E6E7EB"))
+    for i, r in enumerate((KIRMIZI[1], TURUNCU[1], SARI[1], YESIL[1], "#4FC3C7", MAVI[1], "#9B7BE8", "#E07BB5")):
+        a = math.radians(i * 45 - 90)
+        s.dolgu(daire(round(64 + 41 * math.cos(a), 2), round(64 + 41 * math.sin(a), 2), 7), r)
+
+
+# ── Metin Düzenleyici: satırlar ve metin imleci ──
+@simge("angora-metin")
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(21, 34, 48, 7, 3.5) + kutu(21, 52, 38, 7, 3.5) + kutu(21, 70, 48, 7, 3.5) + kutu(21, 88, 30, 7, 3.5), ORTA)
+    s.cizgi("M88 28 V100 M77 23 Q88 23 88 32 Q88 23 99 23 M77 105 Q88 105 88 96 Q88 105 99 105", 6, MAVI)
+
+
+# ── Performans: gösterge ──
+@simge("angora-performans")
+def _(s):
+    s.grafit()
+    s.cizgi(yay(64, 68, 40, -125, 125), 8, ("#70737B", "#4A4C54"))
+    s.cizgi(yay(64, 68, 40, -125, 45), 8, TURUNCU)
+    s.cizgi("M64 68 L82 50", 6, (BEYAZ, MUREKKEP[1]))
+    s.dolgu(daire(64, 68, 8), (BEYAZ, MUREKKEP[1]))
+
+
+# ── Fotoğraflar: manzara karesi ──
+@simge("angora-fotograflar")
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(20, 28, 88, 72, 10), ("#C9DCF0", "#4A6484"))
+    s.dolgu(daire(84, 46, 7), SARI)
+    s.dolgu(cokgen([(20, 78), (45, 50), (90, 100), (20, 100)], [0, 4, 0, 10]), ("#6F9BCB", "#7DA3CF"))
+    s.dolgu(cokgen([(48, 100), (82, 62), (108, 88), (108, 100)], [0, 4, 0, 10]), ("#285A94", "#C3DAF4"))
+
+
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(20, 28, 88, 72, 10), ("#C9DCF0", "#4A6484"))
+    s.dolgu(daire(83, 48, 8), SARI)
+    s.dolgu(cokgen([(20, 80), (46, 52), (90, 100), (20, 100)], [0, 5, 0, 10]), ("#6F9BCB", "#86ADD9"))
+    s.dolgu(cokgen([(50, 100), (80, 68), (108, 96), (108, 100)], [0, 5, 0, 8]), ("#285A94", "#C3DAF4"))
+
+
+# ── Angora Kalem ──
+@simge("angora-kalem")
+def _(s):
+    s.zemin("#3E7D63", "#285945")
+    s.dolgu(kutu(52, 95, 52, 6, 3), SARI)
+    r = (BEYAZ, "#8FCDB2")
+    govde = (cokgen([(53, 10), (75, 10), (75, 22), (53, 22)], [5, 5, 0, 0]) + cokgen([(53, 27), (75, 27), (75, 78), (53, 78)], 0))
+    s.dolgu(f'<g transform="rotate(45 64 58)">{govde}</g>', r)
+    s.dolgu(f'<g transform="rotate(45 64 58)">{cokgen([(53, 83), (75, 83), (64, 107)], [0, 0, 2])}</g>', SARI)
+
+
+def _(s):
+    s.zemin("#3E7D63", "#285945")
+    s.cizgi("M36 96 C50 106 58 88 71 95 S92 104 103 94", 5, SARI)
+    r = (BEYAZ, "#8FCDB2")
+    govde = (cokgen([(53, 12), (75, 12), (75, 24), (53, 24)], [5, 5, 0, 0]) + cokgen([(53, 29), (75, 29), (75, 76), (53, 76)], 0))
+    s.dolgu(f'<g transform="rotate(45 64 58)">{govde}</g>', r)
+    s.dolgu(f'<g transform="rotate(45 64 58)">{cokgen([(53, 80), (75, 80), (64, 104)], [0, 0, 2])}</g>', SARI)
+
+
+def _(s):
+    s.zemin("#3E7D63", "#285945")
+    s.cizgi("M37 91 C50 104 60 84 72 92 S92 101 102 92", 5, SARI)
+    don = "45 64 58"
+    s.dolgu(f'<g transform="rotate({don})">{cokgen([(54, 34), (74, 34), (74, 80), (64, 101), (54, 80)], [0, 0, 2, 3, 2])}</g>', (BEYAZ, "#8FCDB2"))
+    s.dolgu(f'<g transform="rotate({don})">{cokgen([(54, 14), (74, 14), (74, 29), (54, 29)], [5, 5, 0, 0])}</g>', (BEYAZ, "#8FCDB2"))
+    s.dolgu(f'<g transform="rotate({don})">{cokgen([(60.2, 93), (67.8, 93), (64, 101)], [0, 0, 3])}</g>', ("#33353B", "#1D1D21"))
+
+
+# ── Windows'tan Taşı: eski bilgisayardan yenisine aktarım (marka logosu yok) ──
+@simge("angora-tasi")
+def _(s):
+    s.zemin("#6578A6", "#475985")
+    eski, yeni = ("#A9B4D0", "#6A7699"), (BEYAZ, "#A9BCEA")
+    for x, r in ((17, eski), (68, yeni)):
+        s.dolgu(kutu(x, 58, 43, 32, 5) + kutu(x + 16.5, 88, 10, 10, 0) + kutu(x + 9.5, 96, 24, 6, 3), r)
+    s.cizgi("M38 47 C42 25 80 23 89 43 M75.5 42 L90 46 L95.5 32", 7, (BEYAZ, SARI[1]))
+
+
+def _(s):
+    s.zemin("#6578A6", "#475985")
+    r, ok = (BEYAZ, "#A9BCEA"), (BEYAZ, SARI[1])
+    s.dolgu(kutu(33, 28, 70, 54, 8), r)
+    s.dolgu(kutu(39, 34, 58, 42, 3), ZEMIN)
+    s.dolgu(kutu(24, 88, 88, 7, 3.5), r)
+    s.cizgi("M15 55 H74", 16, ZEMIN, "butt")
+    s.cizgi("M19 55 H73 M61 42 L74 55 L61 68", 6.5, ok)
+
+
+def _(s):
+    s.zemin("#6578A6", "#475985")
+    eski, yeni = ("#A9B4D0", "#5F6B8F"), (BEYAZ, "#A9BCEA")
+    for x, r in ((17, eski), (69, yeni)):
+        s.dolgu(kutu(x, 57, 42, 31, 5) + kutu(x + 16, 86, 10, 11, 0) + kutu(x + 9, 94, 24, 5, 2.5), r)
+        s.dolgu(kutu(x + 5, 62, 32, 21, 2), ZEMIN)
+    s.cizgi("M38 45 V41 a8 8 0 0 1 8 -8 H88 M78 22 L89 33 L78 44", 6, yeni)
+
+
+def _(s):
+    s.zemin("#6578A6", "#475985")
+    r = (BEYAZ, "#A9BCEA")
+    s.dolgu(kutu(17, 38, 30, 52, 6), ("#A3AFCC", "#586385"))
+    s.dolgu(kutu(81, 38, 30, 52, 6), r)
+    s.cizgi("M54 64 H73 M65.5 55 L74 64 L65.5 73", 5, r)
+
+
+# ── Saat: plakanın kendisi kadran ──
+@simge("angora-saat")
+def _(s):
+    s.grafit()
+    ana = (BEYAZ, MUREKKEP[1])
+    s.cizgi(isinlar(64, 64, 38, 45, 12), 4, ("#A3A6AF", ORTA[1]), "butt")
+    s.cizgi(isinlar(64, 64, 36, 45, 4), 6, ana, "butt")
+    s.cizgi("M64 64 L45 53", 7, ana)
+    s.cizgi("M64 64 L81.5 34", 5.5, ana)
+    s.cizgi("M64 52 V94", 3, TURUNCU[1])
+    s.dolgu(daire(64, 64, 6), TURUNCU[1])
+
+
+def _(s):
+    s.beyaz()
+    s.cizgi(isinlar(64, 64, 38, 45, 12), 4, ORTA, "butt")
+    s.cizgi(isinlar(64, 64, 36, 45, 4), 6, MUREKKEP, "butt")
+    s.cizgi("M64 64 L45 53", 7, MUREKKEP)
+    s.cizgi("M64 64 L81.5 34", 5.5, MUREKKEP)
+    s.cizgi("M64 52 V94", 3, TURUNCU)
+    s.dolgu(daire(64, 64, 6), TURUNCU)
+
+
+# ── Hesap Makinesi: ekran ve tuş takımı ──
+@simge("angora-hesap")
+def _(s):
+    s.gumus()
+    s.dolgu(kutu(24, 23, 80, 20, 5), MUREKKEP)
+    x, y = [24 + 21 * i for i in range(4)], (50, 69, 88)
+    s.dolgu("".join(kutu(x[i], b, 17, 15, 4) for b in y for i in range(3) if (b, i) not in ((88, 0), (88, 1))) + kutu(24, 88, 38, 15, 4), ("#9699A2", "#74777F"))
+    s.dolgu(kutu(87, 50, 17, 15, 4) + kutu(87, 69, 17, 34, 4), TURUNCU)
+
+
+# ── Kamera: altı kanatlı diyafram ──
+@simge("angora-kamera")
+def _(s):
+    s.gumus()
+    s.dolgu(daire(64, 64, 44), ("#33353B", "#8B8E97"))
+    s.dolgu(daire(64, 64, 35), ("#B4B7BF", "#33353B"))
+    k = [(64 + 15 * math.cos(math.radians(60 * i)), 64 + 15 * math.sin(math.radians(60 * i))) for i in range(6)]
+    s.dolgu(cokgen(k, 0.5), ("#24508F", MAVI[1]))
+    d = []
+    for i in range(6):
+        (ax, ay), (bx, by) = k[i], k[(i + 1) % 6]
+        d.append(f"M{ax:.2f} {ay:.2f} L{ax + (bx - ax) * 2.6:.2f} {ay + (by - ay) * 2.6:.2f}")
+    s.cizgi(" ".join(d), 3, ("#33353B", "#8B8E97"), "butt")
+
+
+def _(s):
+    s.gumus()
+    s.dolgu(daire(64, 64, 44), ("#33353B", "#D5D6DB"))
+    s.dolgu(daire(64, 64, 34), ("#A9ACB5", "#5C5F68"))
+    k = [(64 + 15 * math.cos(math.radians(60 * i)), 64 + 15 * math.sin(math.radians(60 * i))) for i in range(6)]
+    s.dolgu(cokgen(k, 0.5), ("#24508F", "#1B1C20"))
+    d = []
+    for i in range(6):
+        (ax, ay), (bx, by) = k[i], k[(i + 1) % 6]
+        d.append(f"M{ax:.2f} {ay:.2f} L{ax + (bx - ax) * 2.02:.2f} {ay + (by - ay) * 2.02:.2f}")
+    s.cizgi(" ".join(d), 3, ("#33353B", "#D5D6DB"))
+
+
+# ── Kuzgun Asistan: kuzgun başı, yandan; uzun gaga ve boğaz tüyleri ──
+@simge("angora-asistan")
+def _(s):
+    s.zemin("#A99CDE", "#8072C2")
+    bas = yol("M17.5 66 C25 53 38 46.5 54 44 C60 32 71 26 83 28.5 C99 32 107 47 109 66 C110.5 82 115 98 124 112 V124 H62 "
+              "C63 114 61 107 56 101 L64 100.5 C61 95 57 91 51 88 L60 86.5 C57 82 56 78 56.5 72.5 C44 74 31 72.5 19.5 69.8 C16.8 69 16 67.8 17.5 66 Z")
+    s.icinde(bas, ("#1E1A30", "#9A89DE"))
+    s.cizgi("M28 63.8 L60 60.5", 2.6, ("#9C8FD5", "#29292E"))
+    s.dolgu(daire(77, 47.5, 4.4), ("#EDE9FA", "#1D1D21"))
+
+
+def _(s):
+    s.zemin("#A99CDE", "#8072C2")
+    bas = yol("M14 63 C17 50 31 43 50 42 C56 31 68 25 81 28 C98 32 106 47 108 66 C109.5 82 114 98 124 112 V124 H62 C63 114 61 107 56 101 L63 100 C60 95 56 91 50 88 L58 86 C55 81 54 76 54 70 C42 71 28 69 20 65 C18 65.5 16 67 15.5 69 C13.8 67 13.6 65 14 63 Z")
+    s.icinde(bas, ("#1E1A30", "#9A89DE"))
+    s.cizgi("M24 60.5 C36 60 48 60 58 57", 3, ("#A99CDE", "#29292E"))
+    s.dolgu(daire(74, 46, 4.6), ("#EDE9FA", "#1D1D21"))
+
+
+def _(s):
+    s.zemin("#57498F", "#382D66")
+    r = (BEYAZ, "#B3A6EC")
+    s.cizgi("M58 94 V107 M71 94 V107", 4.5, r)
+    s.dolgu(yol("M17 47 C25 39 35 35 44 34 C49 26 59 22 69 25 C80 28 85 38 87 49 C90 64 100 79 113 95 a2 2 0 0 1 -1.8 3.2 C102 98 92 96 85 93 C76 100 61 100 51 93 C40 85 37 71 41 58 C41.5 55 41 53 39 52 C32 51.5 24 50.5 17 47 Z"), r)
+    s.cizgi("M60 60 C61 76 75 86 99 87", 4.5, ZEMIN)
+    s.dolgu(daire(58, 38, 3.8), ZEMIN)
+
+
+# ── Terminal: komut istemi ──
+@simge("angora-terminal")
+def _(s):
+    s.zemin("#2E3035", "#1B1C1F")
+    s.cizgi("M32 44 L52 63 L32 82", 8, (BEYAZ, MUREKKEP[1]))
+    s.dolgu(kutu(62, 76, 34, 8, 2), YESIL[1])
+
+
+# ── Telefon Kurtarma: nabzı dönen telefon ──
+@simge("angora-telefon-kurtarma")
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(36, 18, 56, 92, 12), MUREKKEP)
+    s.dolgu(kutu(42, 24, 44, 80, 6.5), ZEMIN)
+    s.dolgu(kutu(56, 29, 16, 4, 2), MUREKKEP)
+    d = "M21 66 H51 L58 50 L68 82 L75 66 H107"
+    s.cizgi(d, 12, ZEMIN, "butt")
+    s.cizgi(d, 6, KIRMIZI)
+
+
+def _(s):
+    s.beyaz()
+    s.dolgu(kutu(38, 19, 52, 90, 11), MUREKKEP)
+    s.dolgu(kutu(44, 25, 40, 78, 6), ZEMIN)
+    d = "M20 66 H49 L57 47 L69 84 L76 66 H108"
+    s.cizgi(d, 15, ZEMIN, "butt")
+    s.cizgi(d, 6.5, KIRMIZI)
+
 
 # ── Genel uygulama simgesi (simgesi bulunamayan uygulamalar; Windows ön izlemesi) ──
-yaz("uygulama", "#A3A3AA", "#6A6A72",
-    cisim('''<g fill="#FFFFFF"><rect x="36" y="36" width="24" height="24" rx="7"/><rect x="68" y="36" width="24" height="24" rx="7"/>
-    <rect x="36" y="68" width="24" height="24" rx="7"/><rect x="68" y="68" width="24" height="24" rx="7"/></g>''', "#202024", dy=1.8, bulanik=1.6, op=0.3),
-    yol=os.path.join(KOK, "genel", "uygulama.svg"))
+@simge("uygulama")
+def _(s):
+    s.zemin("#9A9DA6", "#737680")
+    r = (BEYAZ, "#B9BBC3")
+    s.dolgu(kutu(22, 31, 84, 66, 10), r)
+    s.dolgu(kutu(28, 48, 72, 43, 5), ZEMIN)
+    s.dolgu(daire(33, 39.5, 3) + daire(43, 39.5, 3) + daire(53, 39.5, 3), ZEMIN)
 
-print("simgeler üretildi:", sorted(os.listdir(HEDEF)))
+
+def dosya_yolu(ad, koyu):
+    if koyu:
+        return os.path.join(KOYU_DIZIN, ad + ".svg")
+    return os.path.join(KOK, "genel", ad + ".svg") if ad == "uygulama" else os.path.join(ACIK_DIZIN, ad + ".svg")
+
+
+def ciz(ad, koyu):
+    s = Simge(koyu)
+    SIMGELER[ad](s)
+    return s.svg()
+
+
+def hepsini_uret():
+    os.makedirs(ACIK_DIZIN, exist_ok=True)
+    os.makedirs(KOYU_DIZIN, exist_ok=True)
+    for ad in SIMGELER:
+        for koyu in (False, True):
+            with open(dosya_yolu(ad, koyu), "w", encoding="utf-8", newline="\n") as f:
+                f.write(ciz(ad, koyu))
+
+
+if __name__ == "__main__":
+    hepsini_uret()
+    print(f"{len(SIMGELER)} simge üretildi (açık + koyu)")

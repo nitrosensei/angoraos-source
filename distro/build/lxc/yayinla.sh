@@ -360,10 +360,12 @@ elif [ ${#EK[@]} -gt 0 ] || [ -n "$ROOTFS" ] || { [ "$AC_VAR" = 0 ] && [ -z "$EO
     for d in proc sys; do mountpoint -q "$ROOTFS/$d" || mount --bind /$d "$ROOTFS/$d"; done
     mountpoint -q "$ROOTFS/dev" || { mount --rbind /dev "$ROOTFS/dev"; mount --make-rslave "$ROOTFS/dev"; }
     mkdir -p "$ROOTFS/tmp/angora-paketler"
-    cp "${DEBLER[@]}" "$ROOTFS/tmp/angora-paketler/"
+    cp "${DEBLER[@]}" ${EK[@]+"${EK[@]}"} "$ROOTFS/tmp/angora-paketler/"
     log "kök dosya sistemine kuruluyor: $ROOTFS"
-    IC=(); for f in "${DEBLER[@]}"; do IC+=("/tmp/angora-paketler/$(basename "$f")"); done   # yollar chroot içinden
-    chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 dpkg -i "${IC[@]}"
+    IC=(); for f in "${DEBLER[@]}" ${EK[@]+"${EK[@]}"}; do IC+=("/tmp/angora-paketler/$(basename "$f")"); done   # yollar chroot içinden
+    # apt (dpkg -i değil): paketlere yeni eklenen bağımlılıklar (angora-oyun, kuzgun, earlyoom…) da kalıba girer
+    chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -q --allow-downgrades \
+      -o Dpkg::Options::=--force-confold "${IC[@]}"
     chroot "$ROOTFS" dpkg-query -W 'angora*'
     coz; trap - EXIT
   fi

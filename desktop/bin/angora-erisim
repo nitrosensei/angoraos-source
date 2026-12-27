@@ -340,6 +340,14 @@ class CanliAltyazi(threading.Thread):
 
 
 # ── D-Bus hizmeti ────────────────────────────────────────────────
+DONGU = None
+
+
+def _isaret(ad):
+    """Oturum boyunca geçerli işaret dosyası (oturum kapanınca silinen $XDG_RUNTIME_DIR'da)."""
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", f"angora-erisim-{os.getuid()}-{ad}")
+
+
 def hizmet():
     import dbus
     import dbus.bus
@@ -360,19 +368,28 @@ def hizmet():
             self.parola_alani = False
             self.yazim = None
             self.altyazi = None
-            self.ipucu_soylendi = False
+            self.ipucu_soylendi = os.path.exists(_isaret("ipucu"))
             self.okuyor_bitis = 0.0
+            self._dinleyici = None
+            self._bos_sayaci = 0
             self.a = erisim.ayarlar()
             threading.Thread(target=self._ilk, daemon=True).start()
             self._izle()
-            self._atspi()
             GLib.timeout_add_seconds(5, self._ses_bakimi)
+            # Bellek: yapılacak iş yokken (Sesli Anlatım, yazarken geri bildirim, Canlı Altyazı, tek kanal ses/denge
+            # kapalı) hizmet 2-3 dakika sonra kapanır; kısayol, Ayarlar ya da kurulum çağırınca D-Bus yeniden açar
+            # (/usr/share/dbus-1/services/org.angoraos.Erisim.service). Canlı (kurulum) ortamında hep açık kalır.
+            if not os.path.isdir("/run/live/medium"):
+                GLib.timeout_add_seconds(60, self._bosta_kapan)
 
         def _ilk(self):
-            try:
-                erisim.hepsini_uygula()
-            except Exception as e:  # noqa: BLE001
-                print("angora-erisim: uygulanamadı", repr(e), flush=True)
+            # Kalıcı olmayan ayarlar oturumda bir kez uygulanır (hizmet boşta kapanıp yeniden açılınca tekrarlanmaz)
+            if not os.path.exists(_isaret("uygulandi")):
+                try:
+                    erisim.hepsini_uygula()
+                    open(_isaret("uygulandi"), "w").close()
+                except Exception as e:  # noqa: BLE001
+                    print("angora-erisim: uygulanamadı", repr(e), flush=True)
             # Sesli Anlatım kullananlarda doğal ses önceden yüklensin: ilk "seçili metni oku" beklemesin
             if self.a.get("sesli_anlatim") is True and erisim.dogal_ses_var():
                 erisim.arka_baslat(["/usr/lib/angora/angora-piper", "hizmet"])
@@ -399,8 +416,37 @@ def hizmet():
             self.esitle()
             return False
 
-        def _atspi(self):
-            """Odaktaki öğe parola alanı mı? (yazarken geri bildirim harfleri söylemesin)"""
+        def _bosta_kapan(self):
+            a = self.a
+            bos = (self.yazim is None and self.altyazi is None and a.get("sesli_anlatim") is not True
+                   and a.get("mono_ses") is not True and not float(a.get("ses_denge") or 0)
+                   and time.monotonic() > self.okuyor_bitis + 10 and not erisim.orca_calisiyor())
+            self._bos_sayaci = self._bos_sayaci + 1 if bos else 0
+            if self._bos_sayaci >= 2:
+                print("angora-erisim: yapılacak iş yok, hizmet kapanıyor (gerekince D-Bus yeniden açar)", flush=True)
+                try:
+                    bag.release_name(AD)
+                except dbus.DBusException:
+                    pass
+                DONGU.quit()
+                return False
+            return True
+
+        def _atspi(self, ac=True):
+            """Odaktaki öğe parola alanı mı? (yazarken geri bildirim harfleri söylemesin). Yalnız yazarken geri
+            bildirim açıkken dinlenir: AT-SPI olay dinleyicisi varken her uygulama her odak değişiminde veriyoluna
+            olay gönderir (boşuna işlemci ve bellek)."""
+            if not ac:
+                if self._dinleyici is not None:
+                    try:
+                        self._dinleyici.deregister("object:state-changed:focused")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._dinleyici = None
+                    self.parola_alani = False
+                return
+            if self._dinleyici is not None:
+                return
             try:
                 import gi
                 gi.require_version("Atspi", "2.0")
@@ -431,11 +477,13 @@ def hizmet():
             # Yazarken geri bildirim: Sesli Anlatım açıkken
             yaz = a.get("sesli_anlatim") is True and int(a.get("yazarken_konus") or 0) > 0
             if yaz and not (self.yazim and self.yazim.is_alive()):
+                self._atspi(True)
                 self.yazim = Yazim(self)
                 self.yazim.start()
             elif not yaz and self.yazim:
                 self.yazim.dur = True
                 self.yazim = None
+                self._atspi(False)
             # Canlı Altyazı
             ca = a.get("canli_altyazi") is True and erisim.canli_altyazi_var()
             kaynak = a.get("canli_altyazi_kaynak") or "sistem"
@@ -526,6 +574,10 @@ def hizmet():
             if self.a.get("sesli_anlatim") is True:
                 return
             self.ipucu_soylendi = True
+            try:
+                open(_isaret("ipucu"), "w").close()
+            except OSError:
+                pass
             for i, (dil, metin) in enumerate(IPUCU):
                 self.ses.soyle(metin, dil=dil, kes=i == 0, dogal=True)
 
@@ -542,8 +594,10 @@ def hizmet():
         def SesliAnlatimAcik(self):
             return erisim.orca_calisiyor()
 
+    global DONGU
+    DONGU = GLib.MainLoop()
     Hizmet()
-    GLib.MainLoop().run()
+    DONGU.run()
     return 0
 
 

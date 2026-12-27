@@ -8,9 +8,11 @@ Dosyalar (distro/modeller/kur.sh kurar):
             /run/live/medium/live/modeller/   (canlı oturum: ISO'da squashfs dışında durur)
     ggml-large-v3.bin             dikte, en yüksek doğruluk (≥ 8 GB bellek)
     ggml-large-v3-turbo-q8_0.bin  canlı altyazı; zayıf donanımda ve canlı oturumda dikte
+  /usr/lib/angora/dikte/ggml-small-q5_1.bin                     Kuzgun Asistan'ın uyandırma sözcüğünü doğrular (angora-dikte paketi)
 
 Model seçimi kullanıcıya sorulmaz: bellek, canlı oturum ve ölçülen hıza göre sistem seçer. Büyük model bir kez
 yavaş kalırsa (işlem süresi konuşma süresinin YAVAS_ORAN katını aşarsa) bu bilgisayarda hızlı modele geçilir."""
+import array
 import json
 import os
 import re
@@ -19,6 +21,7 @@ import subprocess
 import time
 import uuid
 import urllib.request
+import wave
 
 DIZIN = "/usr/lib/angora/dikte"
 MOTOR = DIZIN + "/whisper-cli"
@@ -27,6 +30,7 @@ VAD = DIZIN + "/ggml-silero-v6.2.0.bin"
 MODEL_DIZINLERI = (DIZIN + "/modeller", "/run/live/medium/live/modeller", DIZIN)
 DOGRU = "ggml-large-v3.bin"
 HIZLI = "ggml-large-v3-turbo-q8_0.bin"
+KUCUK = "ggml-small-q5_1.bin"           # yalnız uyandırma sözcüğü doğrulaması
 ESKI = "model.bin"                      # önceki düzen: tek model
 DOGRU_EN_AZ_BELLEK = 7.0                # GiB; 8 GB'lık makinede MemTotal ≈ 7,6
 YAVAS_ORAN = 0.75                       # işlem süresi / konuşma süresi
@@ -36,7 +40,8 @@ ISTEM = {"tr": "Merhaba, nasılsınız? Bugün toplantıyı saat üçte yapalım
          "en": "Hello, how are you? Let's meet at three o'clock today. Thanks.",
          "de": "Hallo, wie geht es Ihnen? Treffen wir uns heute um drei Uhr. Danke."}
 # Sessizlikte / müzikte whisper'ın uydurduğu, eğitim verisindeki altyazı imzaları
-UYDURMA = re.compile(r"^\W*(alt ?yaz[ıi]\W*(m\.?\s?k\.?)?|altyaz[ıi]lar?\b.*|izledi[gğ]iniz i[cç]in te[sş]ekk[uü]r(ler|ederim)\W*|"
+KISA_SN = 15                     # bu süreye kadar kayıt "kısa" yoldan yazıya dökülür (cevir)
+UYDURMA = re.compile(r"^\W*(alt ?yaz[ıi]\W*(m\.?\s?k\.?)?|altyaz[ıi]lar?\b.*|izledi[gğ]iniz i[cç]in te[sş]ekk[uü]r(ler| ?ederim)\W*|"
                      r"abone olmay[ıi] unutmay[ıi]n\W*|thanks for watching\W*|untertitel.*|"
                      r"\[[^\]]*\]|\([^)]*\)|♪+)\W*$", re.I)
 
@@ -161,43 +166,140 @@ def wav_suresi(yol):
         return 0.0
 
 
+def ses_ozeti(yol):
+    """WAV → {"sure", "tepe", "kirpik"}: tepe 0..1, kirpik = en üst düzeye dayanan örneklerin oranı."""
+    try:
+        with wave.open(yol, "rb") as w:
+            a = array.array("h")
+            veri = w.readframes(w.getnframes())
+            a.frombytes(veri[:len(veri) // 2 * 2])
+            hiz = w.getframerate() * w.getnchannels()
+    except (OSError, EOFError, wave.Error):
+        return {"sure": 0.0, "tepe": 0.0, "kirpik": 0.0}
+    if not a:
+        return {"sure": 0.0, "tepe": 0.0, "kirpik": 0.0}
+    a = a[int(hiz * 0.1):] or a                       # açılış tıkırtısı sayılmaz
+    return {"sure": len(a) / hiz, "tepe": max(max(a), -min(a)) / 32768,
+            "kirpik": sum(1 for x in a if x >= 32700 or x <= -32700) / len(a)}
+
+
+def giris_kis(carpan):
+    """Varsayılan mikrofonun düzeyini kısar; yeni düzeyi (0..1) ya da None döner. Yalnız düşürür ve donanımın kazançsız
+    düzeyinin (PulseAudio "Base Volume") altına inmez: dahili dijital mikrofonlarda %100, +20 dB yazılımsal kazançtır ve
+    konuşmayı kırpar; ek kazancı olmayan mikrofona (Base Volume %100) hiç dokunulmaz. WirePlumber düzeyi kalıcı saklar."""
+    ortam = dict(os.environ, LC_ALL="C")
+    try:
+        ad = subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True, timeout=3, env=ortam).stdout.strip()
+        liste = subprocess.run(["pactl", "list", "sources"], capture_output=True, text=True, timeout=3, env=ortam).stdout
+        blok = next(b for b in liste.split("\nSource #") if f"Name: {ad}\n" in b)
+        temel = int(re.search(r"Base Volume:.*?(\d+)%", blok).group(1))
+        simdi = max(int(x) for x in re.findall(r"(\d+)%", re.search(r"\n\s*Volume:(.*)", blok).group(1)))
+        if simdi <= temel:
+            return None
+        yeni = max(temel, int(simdi * carpan))
+        subprocess.run(["pactl", "set-source-volume", ad, f"{yeni}%"], timeout=3, env=ortam)
+        return yeni / 100
+    except (OSError, ValueError, AttributeError, StopIteration, subprocess.TimeoutExpired):
+        return None
+
+
+def bos_nedeni(ozet):
+    """Yazıya dökülemeyen kayıt için kullanıcıya gösterilecek açıklama."""
+    if ozet["sure"] < 0.4:
+        return "Kayıt çok kısa. Kısayola basıp konuş, bitince yeniden bas."
+    if ozet["tepe"] < 0.001:
+        return "Mikrofondan hiç ses gelmedi. Ayarlar → Ses → Giriş'ten doğru mikrofonun seçili ve açık olduğunu denetle."
+    if ozet["tepe"] < 0.01:
+        return "Ses çok kısık geldi. Mikrofona yaklaş ya da Ayarlar → Ses'ten giriş düzeyini yükselt."
+    if ozet["kirpik"] > 0.01:
+        return "Ses çok yüksek geldiği için bozuldu. Ayarlar → Ses'ten giriş düzeyini düşür."
+    return "Konuşma anlaşılamadı. Biraz daha yakından ve net konuşmayı dene."
+
+
 def temizle(metin):
     satirlar = []
     for s in metin.splitlines():
         s = re.sub(r"\s+", " ", s).strip()
         if s and not UYDURMA.match(s):
             satirlar.append(s)
-    return " ".join(satirlar).strip()
+    return tekrari_at(" ".join(satirlar).strip())
 
 
-def _ortak(dil, m):
+def tekrari_at(metin):
+    """Metnin tamamı aynı cümlenin art arda yinelenmesiyse tek kopyasını döner (whisper kısa kayıtta cümleyi baştan
+    yazabiliyor: "Karanlık temayı aç. Karanlık temayı aç."). Tek sözcüklük yinelemeler ("evet, evet") değişmez."""
+    c = re.findall(r"[^.!?…]+[.!?…]*", metin)
+    c = [x.strip() for x in c if x.strip()]
+    sade = [re.sub(r"[^\w ]", "", x).strip().lower() for x in c]
+    if len(c) > 1 and len(set(sade)) == 1 and len(sade[0].split()) > 1:
+        return c[0]
+    return metin
+
+
+def konusma_var(yol):
+    """Bitmiş kayıtta konuşma var mı? Gürültü tayfının üstüne en az yarım saniye çıkılmış mı diye bakılır; ortam gürültüsü
+    önce kaydın tamamından öğrenilir (konuşma hemen başlamış olabilir). Canlı kapıdan gevşektir, çünkü kaydın tümü elde.
+    Ölçüm (fan 2600-7700 devir): 10 konuşmanın 10'u geçti, 40 sn sessizlik geçmedi. Bakılamıyorsa False."""
+    try:
+        from angora_asistan import ses as asistan_ses
+        with wave.open(yol, "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                return False
+            b = w.readframes(w.getnframes())
+        parca = [b[i:i + 1600] for i in range(0, len(b) - 1599, 1600)]
+        T = asistan_ses.TayfDuzeyi
+        if not parca or not T.var():
+            return False
+        eski, T._ortak = T._ortak, None
+        try:
+            for _ in range(2):
+                t = T()
+                puan = [t.olc(v) for v in parca]
+        finally:
+            T._ortak = eski
+        return max(puan) >= T.BASLA and sum(x >= T.DEVAM for x in puan) >= 10
+    except (ImportError, OSError, EOFError, wave.Error, ValueError):
+        return False
+
+
+def _ortak(dil, m, istem=None, vad=True):
     a = ["-m", m, "-l", dil or "tr", "-t", str(is_parcacigi()), "-sns"]
-    if os.path.isfile(VAD):
+    if vad and os.path.isfile(VAD):
         # Konuşma olmayan bölümler atılır, uzun kayıt konuşma aralarından bölütlenir (uydurmayı da önler)
         a += ["--vad", "-vm", VAD, "-vt", "0.5", "-vspd", "250", "-vsd", "700", "-vp", "200",
               "-vmsd", "25"]          # 30 sn'lik whisper penceresine sığsın: uzun konuşma kendiliğinden bölünür
-    istem = ISTEM.get(dil or "tr")
+    istem = istem or ISTEM.get(dil or "tr")
     if istem:
         a += ["--prompt", istem]
     return a
 
 
-def cevir(wav, dil="tr", amac="dikte"):
+def cevir(wav, dil="tr", amac="dikte", istem=None, konusma=None):
     """WAV dosyasını yazıya döker; boş metin = anlaşılamadı. Süre ölçülür, büyük model yavaşsa bir dahakine hızlıya
-    geçilir."""
+    geçilir. istem: whisper'a örnek metin (ör. asistan "Kuzgun" adını öğretir). konusma: True = çağıran konuşma olduğunu
+    zaten biliyor (asistanın kaydı konuşmayla başlayıp biter), None = burada bakılır."""
     m = model(amac)
     if not m or not os.access(MOTOR, os.X_OK):
         return ""
     ses = wav_suresi(wav)
-    komut = [MOTOR] + _ortak(dil, m) + ["-nt", "-np", "-bs", "5", "-f", wav]
+    # Kısa kayıt (komut, soru, tek cümle): whisper penceresi 30 sn yerine kaydın boyunca işlenir ve VAD kullanılmaz.
+    # Fan gürültüsünde VAD cümlenin başını, bazen tamamını atıyordu; dizüstü mikrofonunda 10 cümle: 6,9 → 2,8 sn,
+    # metin benzerliği (büyük-turbo) 0,62 → 0,86. Konuşma algılanmazsa eski yol: VAD boş kaydı boş bırakır.
+    kisa = ses <= KISA_SN and (konusma_var(wav) if konusma is None else konusma)
+    if kisa:
+        m = _bul(HIZLI) or m
+    komut = [MOTOR] + _ortak(dil, m, istem, vad=not kisa) + ["-nt", "-np", "-bs", "5", "-f", wav]
+    if kisa:
+        komut += ["-ac", str(min(1500, max(600, int(ses * 50) + 200)))]
     bas = time.monotonic()
     try:
         r = subprocess.run(komut, capture_output=True, text=True, timeout=max(120, ses * 8))
     except (OSError, subprocess.TimeoutExpired):
-        if m.endswith(DOGRU):
+        if m.endswith(DOGRU) and not kisa:
             _olcum_yaz(m, max(ses, 3), 99 * max(ses, 3))   # zaman aşımı: bu makinede büyük model kullanılmaz
         return ""
-    _olcum_yaz(m, ses, time.monotonic() - bas)
+    if not kisa:                 # kısa yolun hızı, büyük modelin seçimini etkileyen ölçüyü yanıltır
+        _olcum_yaz(m, ses, time.monotonic() - bas)
     # Bazı ekran kartı sürücülerinde motor, yazıyı döktükten SONRA kapanırken (Vulkan kaynaklarını bırakırken) düşer
     # (0.9 raporu 93c14699: exit → libggml-vulkan → vkDestroyFence → abort). Metin o sırada çoktan yazılmıştır;
     # sinyalle bitmiş olsa da çıktı kullanılır. Gerçek hata (model açılamadı vb.) pozitif çıkış koduyla gelir.
@@ -208,21 +310,22 @@ def cevir(wav, dil="tr", amac="dikte"):
 
 # ── Canlı Altyazı: model bir kez yüklenir (whisper-server, yalnız 127.0.0.1) ───────────
 class Sunucu:
-    def __init__(self, dil="tr"):
-        self.dil = dil
+    def __init__(self, dil="tr", model_yolu=None, istem=None, ek=()):
+        self.dil, self.model_yolu, self.istem, self.ek = dil, model_yolu, istem, list(ek)
         self.p = None
         self.port = 0
         self.son_sure = 0.0
         self.zaman_asimi = 60       # sn; bundan uzun süren parça canlı altyazı için zaten işe yaramaz
 
     def baslat(self):
-        m = model("altyazi")
+        m = self.model_yolu or model("altyazi")
         if not m or not os.access(SUNUCU, os.X_OK):
             return False
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        a = [SUNUCU, "--host", "127.0.0.1", "--port", str(self.port)] + _ortak(self.dil, m) + ["-nt", "-bs", "1"]
+        a = [SUNUCU, "--host", "127.0.0.1", "--port", str(self.port)] + \
+            _ortak(self.dil, m, self.istem, vad=not self.model_yolu) + ["-nt", "-bs", "1"] + self.ek
         try:
             self.p = subprocess.Popen(a, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
@@ -238,18 +341,23 @@ class Sunucu:
         self.durdur()
         return False
 
-    def cevir(self, wav):
+    def cevir(self, wav, istem=None):
+        """istem: bu istek için başka örnek metin (" " = hiç yok)."""
         if not self.p or self.p.poll() is not None:
             return ""
         sinir = uuid.uuid4().hex
-        with open(wav, "rb") as f:
-            veri = f.read()
+        if isinstance(wav, bytes):          # bellekteki WAV: diske yazılmaz
+            veri = wav
+        else:
+            with open(wav, "rb") as f:
+                veri = f.read()
+        ek = f"\r\n--{sinir}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{istem}" if istem else ""
         govde = b"".join([
             f"--{sinir}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
             f"Content-Type: audio/wav\r\n\r\n".encode(), veri,
             f"\r\n--{sinir}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\ntext"
             f"\r\n--{sinir}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{self.dil}"
-            f"\r\n--{sinir}--\r\n".encode()])
+            f"{ek}\r\n--{sinir}--\r\n".encode()])
         ist = urllib.request.Request(f"http://127.0.0.1:{self.port}/inference", data=govde, method="POST",
                                      headers={"Content-Type": f"multipart/form-data; boundary={sinir}"})
         bas = time.monotonic()

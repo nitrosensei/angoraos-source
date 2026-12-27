@@ -5,11 +5,12 @@
 # yenile.sh grub-mkrescue'dan hemen önce çağırır. Model yoksa sessizce çıkar (ISO modelsiz derlenir).
 #
 #   iso-modeller.sh <ISO-WORK> [MODELLER]
-#   ISO_MODELLER="ggml-large-v3-turbo-q8_0.bin" iso-modeller.sh …   yalnız seçilenler (ör. 8 GB USB'ye sığdırmak için)
+#   Varsayılan yalnız hızlı model (turbo): ISO ~6 GB kalsın. En büyük modeli de koymak için:
+#   ISO_MODELLER="ggml-large-v3.bin ggml-large-v3-turbo-q8_0.bin" iso-modeller.sh …
 set -euo pipefail
 W="${1:?ISO çalışma klasörü gerekli}"
 M="${2:-/root/iso/modeller}"
-LISTE="${ISO_MODELLER:-ggml-large-v3.bin ggml-large-v3-turbo-q8_0.bin}"
+LISTE="${ISO_MODELLER:-ggml-large-v3-turbo-q8_0.bin}"
 H="$W/live/modeller"
 L="$(cd "$(dirname "$0")" && pwd)/liste.txt"
 rm -rf "$H"

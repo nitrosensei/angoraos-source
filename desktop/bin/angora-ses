@@ -1,0 +1,322 @@
+#!/usr/bin/python3
+"""Doğal Türkçe konuşma sesi (Supertonic 3, cihaz üzerinde, internetsiz). Kuzgun Asistan ve speech-dispatcher kullanır.
+
+  angora-ses soyle [--hiz 0-200] [--ses AD]     stdin'deki metni seslendirir (100 = normal hız)
+  angora-ses wav ÇIKTI.wav [--hiz N] [--ses AD] stdin'deki metni WAV dosyasına yazar
+  angora-ses hazirla                            hizmeti önceden başlatır (ilk yanıt beklemesin)
+  angora-ses hizmet                             modeli bir kez yükleyip bekler (kendiliğinden başlar, 5 dakika boşta
+                                                kalınca kapanıp belleği bırakır). Soket: $XDG_RUNTIME_DIR/angora-ses.sock
+  angora-ses sesler                             kurulu sesler (F1-F5 kadın, M1-M5 erkek)
+
+Model: /usr/share/angora/ses (angora-ses-modeli paketi; OpenRAIL-M, /usr/share/doc/angora/LISANS-supertonic.txt).
+Seçili ses: ~/.config/angora/ayarlar.json "konusma_sesi". Model yoksa angora-piper, o da yoksa espeak-ng konuşur.
+Çıkarım akışı Supertonic'in py/helper.py örneğinden uyarlanmıştır (MIT, Supertone Inc.)."""
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+DIZIN = os.environ.get("ANGORA_SES_DIZINI", "/usr/share/angora/ses")
+SOKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/angora-ses-{os.getuid()}", "angora-ses.sock")
+PIPER = "/usr/lib/angora/angora-piper"
+VARSAYILAN = "F1"
+BOSTA_KAPAN = 5 * 60
+EN_COK_METIN = 20000
+
+
+def sesler():
+    try:
+        return sorted(f[:-5] for f in os.listdir(os.path.join(DIZIN, "voice_styles")) if f.endswith(".json"))
+    except OSError:
+        return []
+
+
+def kurulu():
+    return bool(sesler()) and os.path.exists(os.path.join(DIZIN, "onnx", "vector_estimator.onnx"))
+
+
+def secili_ses():
+    s = None
+    try:
+        with open(os.path.expanduser("~/.config/angora/ayarlar.json"), encoding="utf-8") as f:
+            s = json.load(f).get("konusma_sesi")
+    except (OSError, ValueError, AttributeError):
+        pass
+    v = sesler()
+    return s if s in v else VARSAYILAN if VARSAYILAN in v else v[0] if v else None
+
+
+def hiz_carpani(hiz):
+    """0-200 (100 normal) → modelin hız çarpanı (büyük = hızlı)."""
+    hiz = max(0, min(200, int(hiz)))
+    return 1.05 * (0.6 + 0.4 * hiz / 100 if hiz <= 100 else 1.0 + (hiz - 100) / 100)
+
+
+# ── Motor ────────────────────────────────────────────────────────
+class Motor:
+    def __init__(self):
+        import numpy as np
+        import onnxruntime as ort
+        self.np = np
+        o = ort.SessionOptions()
+        o.intra_op_num_threads = max(2, min(6, (os.cpu_count() or 4) // 2))
+        o.log_severity_level = 3
+        yol = os.path.join(DIZIN, "onnx")
+        with open(os.path.join(yol, "tts.json"), encoding="utf-8") as f:
+            c = json.load(f)
+        with open(os.path.join(yol, "unicode_indexer.json"), encoding="utf-8") as f:
+            self.dizinleyici = json.load(f)
+        self.oran = c["ae"]["sample_rate"]
+        self.parca = c["ae"]["base_chunk_size"] * c["ttl"]["chunk_compress_factor"]
+        self.boyut = c["ttl"]["latent_dim"] * c["ttl"]["chunk_compress_factor"]
+        self.sure, self.metin, self.tahmin, self.ses = (
+            ort.InferenceSession(os.path.join(yol, a + ".onnx"), sess_options=o, providers=["CPUExecutionProvider"])
+            for a in ("duration_predictor", "text_encoder", "vector_estimator", "vocoder"))
+        self.bicemler = {}
+        self.adim = 8                    # yavaş işlemcide kendiliğinden azalır (uret)
+
+    def bicem(self, ad):
+        if ad not in self.bicemler:
+            np = self.np
+            with open(os.path.join(DIZIN, "voice_styles", ad + ".json"), encoding="utf-8") as f:
+                j = json.load(f)
+            self.bicemler[ad] = tuple(np.array(j[k]["data"], dtype=np.float32).reshape(1, *j[k]["dims"][1:])
+                                      for k in ("style_ttl", "style_dp"))
+        return self.bicemler[ad]
+
+    def kimlikler(self, metin):
+        from unicodedata import normalize
+        m = re.sub(r"\s+", " ", normalize("NFKD", metin.translate(str.maketrans("–—‑“”‘’´", "---\"\"'''")))).strip()
+        if not re.search(r"[.!?;:,'\")]$", m):
+            m += "."
+        k = [self.dizinleyici[ord(h)] for h in f"<tr>{m}</tr>" if ord(h) < len(self.dizinleyici)]
+        return self.np.array([[x for x in k if x >= 0]], dtype=self.np.int64)
+
+    def uret(self, metin, ses, hiz, adim=None):
+        """Bir cümle → 16 bit mono PCM."""
+        np = self.np
+        t = time.monotonic()
+        ttl, dp = self.bicem(ses)
+        k = self.kimlikler(metin)
+        maske = np.ones((1, 1, k.shape[1]), dtype=np.float32)
+        sure = self.sure.run(None, {"text_ids": k, "style_dp": dp, "text_mask": maske})[0] / hiz
+        kod = self.metin.run(None, {"text_ids": k, "style_ttl": ttl, "text_mask": maske})[0]
+        ornek = int(float(sure[0]) * self.oran)
+        uzun = max(1, (ornek + self.parca - 1) // self.parca)
+        x = np.random.randn(1, self.boyut, uzun).astype(np.float32)
+        gizli = np.ones((1, 1, uzun), dtype=np.float32)
+        n = min(adim or self.adim, self.adim)
+        for i in range(n):
+            x = self.tahmin.run(None, {
+                "noisy_latent": x, "text_emb": kod, "style_ttl": ttl, "text_mask": maske, "latent_mask": gizli,
+                "current_step": np.array([i], dtype=np.float32), "total_step": np.array([n], dtype=np.float32)})[0]
+        w = self.ses.run(None, {"latent": x})[0].reshape(-1)[:ornek]
+        g = min(len(w) // 2, self.oran // 200)                 # 5 ms yumuşak giriş/çıkış: cümle arasında tıkırtı olmasın
+        if g:
+            r = np.linspace(0, 1, g, dtype=np.float32)
+            w[:g] *= r
+            w[-g:] *= r[::-1]
+        if n == self.adim and self.adim > 5 and ornek > self.oran and time.monotonic() - t > 0.7 * ornek / self.oran:
+            self.adim -= 1                                     # üretim konuşmaya yetişmiyor: adım azalt
+        return (np.clip(w, -1, 1) * 32767).astype("<i2").tobytes()
+
+
+# ── Hizmet ───────────────────────────────────────────────────────
+def hizmet():
+    if not kurulu():
+        return 1
+    os.makedirs(os.path.dirname(SOKET), mode=0o700, exist_ok=True)
+    import fcntl
+    kilit_dosya = open(SOKET + ".kilit", "w")
+    try:                            # zaten çalışıyorsa ikinci kopya açılmaz
+        fcntl.flock(kilit_dosya, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    try:
+        os.unlink(SOKET)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(SOKET)
+    os.chmod(SOKET, 0o600)
+    s.listen(8)
+    s.settimeout(20)
+    sys.path[:0] = [p for p in ("/usr/lib/python3/dist-packages",) if p not in sys.path]
+    from angora.okunus import okunus, parcala
+    motor, kilit = [None], threading.Lock()
+    son, acik = [time.monotonic()], [0]
+
+    def al():
+        if motor[0] is None:
+            motor[0] = Motor()
+        return motor[0]
+
+    def istemci(b):
+        acik[0] += 1
+        try:
+            b.settimeout(120)
+            istek = json.loads(b.makefile("rb").readline(4 * EN_COK_METIN + 1000).decode("utf-8"))
+            ad = istek.get("ses") if istek.get("ses") in sesler() else secili_ses()
+            hiz = hiz_carpani(istek.get("hiz", 100))
+            parcalar = parcala(okunus(str(istek.get("metin", ""))[:EN_COK_METIN]))
+            with kilit:
+                m = al()
+            b.sendall(f"{m.oran}\n".encode())
+            for i, p in enumerate(parcalar):
+                with kilit:
+                    pcm = m.uret(p, ad, hiz, 5 if i == 0 else None)    # ilk cümle az adımla: ses hemen başlar
+                b.sendall(pcm + b"\0\0" * int(m.oran * (0.12 if p[-1] in ",;:" else 0.22)))
+        except Exception as e:  # noqa: BLE001 — istemci keserse (sustur) sentez durur; hizmet ayakta kalır
+            if not isinstance(e, OSError):
+                print(f"angora-ses: {type(e).__name__}: {e}", file=sys.stderr)
+        finally:
+            acik[0] -= 1
+            son[0] = time.monotonic()
+            b.close()
+
+    def isit():
+        with kilit:
+            al()
+    threading.Thread(target=isit, daemon=True).start()
+    while True:
+        try:
+            b, _ = s.accept()
+        except socket.timeout:
+            if not acik[0] and time.monotonic() - son[0] > BOSTA_KAPAN:
+                break
+            continue
+        son[0] = time.monotonic()
+        threading.Thread(target=istemci, args=(b,), daemon=True).start()
+    try:
+        os.unlink(SOKET)
+    except OSError:
+        pass
+    return 0
+
+
+# ── İstemci ──────────────────────────────────────────────────────
+def baglan(bekle=10.0):
+    def dene():
+        b = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            b.connect(SOKET)
+            return b
+        except OSError:
+            b.close()
+            return None
+    b = dene()
+    if b or not kurulu():
+        return b
+    # Kullanıcı hizmeti olarak: asistanın bellek/işlemci sınırına (angora-asistan.slice) girmesin, onunla kapanmasın
+    if subprocess.run(["systemctl", "--user", "start", "angora-ses.service"], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        subprocess.Popen([os.path.abspath(__file__), "hizmet"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    bitis = time.monotonic() + bekle
+    while time.monotonic() < bitis:
+        time.sleep(0.05)
+        b = dene()
+        if b:
+            return b
+    return None
+
+
+def akis(metin, hiz, ses):
+    """(örnekleme hızı, okunacak dosya, ilk parça) ya da None. İlk ses gelmeden başarılı sayılmaz (yedek motor devralır)."""
+    b = baglan()
+    if not b:
+        return None
+    try:
+        b.settimeout(60)
+        b.sendall((json.dumps({"metin": metin[:EN_COK_METIN], "hiz": hiz, "ses": ses}, ensure_ascii=False) + "\n").encode())
+        f = b.makefile("rb")
+        oran = int(f.readline().strip() or 0)
+        ilk = f.read1(65536) if oran else b""
+        return (oran, f, ilk) if ilk else None
+    except (OSError, ValueError):
+        return None
+
+
+def yedek(metin, hiz):
+    if os.access(PIPER, os.X_OK):
+        subprocess.run([PIPER, "soyle", "--hiz", str(hiz)], input=metin.encode())
+    elif shutil.which("espeak-ng"):
+        subprocess.run(["espeak-ng", "-v", "tr", "-s", str(int(80 + 1.4 * hiz)), "--stdin"], input=metin.encode())
+
+
+def soyle(metin, hiz, ses):
+    a = akis(metin, hiz, ses)
+    if not a:
+        return yedek(metin, hiz)
+    oran, f, v = a
+    oynat = subprocess.Popen(["pw-play", "--raw", "--rate", str(oran), "--channels", "1", "--format", "s16", "-"],
+                             stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def kes(*_):                    # sustur(): oynatıcı da anında susar
+        oynat.kill()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, kes)
+    signal.signal(signal.SIGINT, kes)
+    try:
+        while v:
+            oynat.stdin.write(v)
+            oynat.stdin.flush()
+            v = f.read1(65536)
+        oynat.stdin.close()
+        oynat.wait()
+    except OSError:
+        oynat.kill()
+
+
+def wav(cikti, metin, hiz, ses):
+    import wave
+    a = akis(metin, hiz, ses)
+    if not a:
+        return 1
+    oran, f, ilk = a
+    with wave.open(cikti, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(oran)
+        w.writeframes(ilk + f.read())
+    return 0
+
+
+def main(a):
+    def secenek(ad, varsayilan):
+        return a[a.index(ad) + 1] if ad in a[:-1] else varsayilan
+    k = a[0] if a else ""
+    try:
+        hiz = int(float(secenek("--hiz", 100)))
+    except ValueError:
+        hiz = 100
+    ses = secenek("--ses", None)
+    if k == "hizmet":
+        return hizmet()
+    if k == "hazirla":
+        b = baglan()
+        if b:
+            b.close()
+        return 0 if b else 1
+    if k == "sesler":
+        print("\n".join(sesler()))
+        return 0
+    if k == "soyle" or (k == "wav" and len(a) > 1):
+        metin = sys.stdin.read().strip()
+        if k == "wav":
+            return wav(a[1], metin, hiz, ses) if metin else 1
+        if metin:
+            soyle(metin, hiz, ses)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

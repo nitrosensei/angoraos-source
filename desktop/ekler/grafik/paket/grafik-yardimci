@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+"""Ekran Kartı uygulamasının yetkili yardımcısı (pkexec, org.angoraos.grafik.policy) ve hizmeti (angora-grafik.service).
+
+  dene KART      ayarı stdin'den (JSON) alır, sınırlar, uygular; kaydetmez: bilgisayar donarsa açılışta eski ayar gelir
+  kaydet         denenen ayarları kalıcı yapar
+  geri           kayıtlı ayarlara döner
+  servis         açılışta kayıtlı ayarı uygular, fan eğrisini yürütür (yalnız systemd)
+  fan-oto        fanları sürücüye bırakır (hizmet durunca)
+
+Kart kimliği ve değerler burada yeniden denetlenir; çağırana güvenilmez."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/usr/share/angora-ekler/grafik")
+from grafik import ayar, kart  # noqa: E402
+
+KAYIT, DENEME, ISARET = "/var/lib/angora/grafik.json", "/run/angora-grafik.json", "/var/lib/angora/grafik-acilis"
+BIRIM = "angora-grafik.service"
+
+
+def oku(yol):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def yaz(yol, d):
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    fd, g = tempfile.mkstemp(dir=os.path.dirname(yol), prefix=".grafik.")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(g, 0o644)
+    os.replace(g, yol)
+
+
+def uygula(d, kartlar):
+    """{kart: ayar} → sınırlanmış hâli; yalnız takılı kartlar."""
+    for k in kartlar:
+        if isinstance(d.get(k.kimlik), dict):
+            guvenli = d[k.kimlik].get("guvenli") is True
+            d[k.kimlik] = ayar.duzelt(d[k.kimlik], k.yetenek())
+            d[k.kimlik]["fabrika"] = k.yaz(d[k.kimlik])
+            if guvenli:
+                d[k.kimlik]["guvenli"] = True
+    return d
+
+
+def egriler(d, kartlar):
+    return [(k, d[k.kimlik]["egri"]) for k in kartlar if k.yetenek()["fan"] == "dongu" and d.get(k.kimlik, {}).get("fan") == "egri"]
+
+
+def hizmet(ac):
+    subprocess.run(["/usr/bin/systemctl", "restart" if ac else "stop", BIRIM], check=False, timeout=20)
+
+
+def isareti_sil():
+    if os.path.exists(ISARET):
+        os.unlink(ISARET)
+
+
+def dongu(e, isaret_sonu=0):
+    """Fan eğrisi (e boşsa yalnız isaret_sonu'na kadar bekler, sonra açılış işareti silinir). Isınırken hemen, soğurken 3 °C sonra tepki verir (fan sürekli hızlanıp yavaşlamasın)."""
+    son = {}
+    while e or isaret_sonu:
+        if isaret_sonu and time.monotonic() >= isaret_sonu:
+            isaret_sonu = 0
+            isareti_sil()
+        for k, egri in e:
+            if k.uykuda():
+                son.pop(k.kimlik, None)
+                continue
+            t = k.fan_sicakligi()
+            o = son.get(k.kimlik)
+            if o is not None and t is not None and o - 3 < t <= o:
+                continue
+            k.fan_ver(ayar.fan_hizi(egri, t))
+            son[k.kimlik] = t
+        time.sleep(2)
+
+
+def servis(kartlar):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    son = 0
+    if os.path.exists(DENEME):
+        d = oku(DENEME)
+        for k in kartlar:
+            if k.kimlik in d:
+                d[k.kimlik] = ayar.duzelt(d[k.kimlik], k.yetenek())
+    else:
+        d = oku(KAYIT)
+        if os.path.exists(ISARET):                       # geçen açılışta ayardan hemen sonra donmuş: hız ve voltaj bırakılır
+            print("grafik: önceki açılış yarım kalmış; hız ve voltaj ayarı sıfırlandı", file=sys.stderr)
+            d = {k: {**v, **dict.fromkeys(ayar.RISKLI, 0), "guvenli": True} for k, v in d.items() if isinstance(v, dict)}
+            yaz(KAYIT, d)
+            isareti_sil()
+        riskli = any(isinstance(v, dict) and any(v.get(a) for a in ayar.RISKLI) for v in d.values())
+        if riskli:
+            yaz(ISARET, {})
+            son = time.monotonic() + 60
+    try:                                                 # donmada finally'ye gelinmez, işaret kalır
+        if not os.path.exists(DENEME):
+            yaz(DENEME, uygula(d, kartlar))
+        dongu(egriler(d, kartlar), son)
+    finally:
+        isareti_sil()
+
+
+def main(a):
+    if os.geteuid():
+        raise kart.Hata("Yetki gerekiyor.")
+    kartlar = kart.kartlar()
+    if len(a) == 2 and a[0] == "dene":
+        k = next((x for x in kartlar if x.kimlik == a[1]), None)
+        if not k:
+            raise kart.Hata("Ekran kartı bulunamadı.")
+        yeni = json.loads(sys.stdin.read(20000))
+        d = oku(DENEME) or oku(KAYIT)
+        d[k.kimlik] = ayar.duzelt(yeni, k.yetenek())
+        yaz(DENEME, d)
+        try:
+            d[k.kimlik]["fabrika"] = k.yaz(d[k.kimlik])
+            yaz(DENEME, d)
+        finally:
+            hizmet(bool(egriler(d, kartlar)))
+        print(json.dumps(d[k.kimlik]))
+    elif a == ["kaydet"]:
+        d = oku(DENEME)
+        if d:
+            yaz(KAYIT, d)
+    elif a == ["geri"]:
+        eski = oku(KAYIT)
+        d = uygula({k.kimlik: eski.get(k.kimlik, {}) for k in kartlar}, kartlar)
+        yaz(DENEME, d)
+        hizmet(bool(egriler(d, kartlar)))
+    elif a == ["servis"]:
+        servis(kartlar)
+    elif a == ["fan-oto"]:
+        for k in kartlar:
+            if k.yetenek()["fan"] == "dongu" and not k.uykuda():
+                k.fan_oto()
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (kart.Hata, ValueError) as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)

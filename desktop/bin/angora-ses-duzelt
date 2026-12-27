@@ -1,0 +1,16 @@
+#!/bin/sh
+# Mikrofon düzeltmesi: ALSA UCM tanımı (alsa-ucm-conf 1.2.14) HDA stereo mikrofonunun giriş algılama denetimini
+# "Mic Jack" diye sabit yazıyor. Denetimin adı "Headset Mic Jack" olan dizüstülerde (ör. Acer Nitro ANV15-51) sistem
+# boş kulaklık girişini takılı sanıp varsayılan mikrofon yapıyor, dahili mikrofon yerine sessizlik kaydediliyor.
+# Aynı dosyanın bulduğu gerçek ad (MicJackControl) kullanılır.
+#
+# desktop/kur.sh ve angora-masaustu tetikleyicisi çağırır (alsa-ucm-conf güncellenince dosya geri gelir, düzeltme
+# yeniden uygulanır). Tekrar çalıştırılabilir; beklenen satır yoksa (üst kaynak düzeltmiş) dosyaya dokunmaz.
+#   angora-ses-duzelt [KÖK]
+set -e
+F="${1:-}/usr/share/alsa/ucm2/HDA/HiFi-mic.conf"
+[ -f "$F" ] || exit 0
+grep -q '^Define\.MicJackControl ""' "$F" || exit 0
+[ "$(grep -c '^[[:space:]]*DeviceMicJack "Mic Jack"$' "$F")" = 1 ] || exit 0
+sed -i 's/^\([[:space:]]*\)DeviceMicJack "Mic Jack"$/\1DeviceMicJack "${var:MicJackControl}"/' "$F"
+echo "angora-ses-duzelt: mikrofon girişi algılaması düzeltildi ($F)"

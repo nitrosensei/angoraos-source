@@ -446,6 +446,8 @@ def _giris_ve_hizmet(_=None):
 def _ses_uygula(_=None):
     mono_uygula()
     denge_uygula()
+    # Oturum hizmeti ses aygıtı değişince ayarı yeniden uygular; boşta kapanmışsa (bin/angora-erisim) uyansın
+    hizmeti_uyandir()
 
 
 # servis.py UYGULAYICILAR'a eklenir: ayar değişince (ve oturum açılınca) çağrılır
@@ -465,8 +467,11 @@ UYGULAYICILAR = {
 
 def hareket_azalt_uygula(acik=None):
     """servis.py'deki _hareket_azalt ile aynı (hızlı menü ve kısayol kabuk dışından da açabilsin)."""
-    if acik is None:
-        acik = ayarlar().get("hareket_azalt") is True
+    from . import hafif
+    a = ayarlar()
+    if acik is not None:
+        a["hareket_azalt"] = acik is True
+    acik = hafif.animasyon_carpani(a) == "0"      # Hafif kip açıkken animasyonlar kapalı kalır
     _ini_yaz("kdeglobals", "KDE", {"AnimationDurationFactor": "0" if acik else "1"})
     calis(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false" if acik else "true"])
     kwin_yenile()

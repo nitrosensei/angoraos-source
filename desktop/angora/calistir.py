@@ -17,7 +17,7 @@ if os.environ.get("ANGORA_MOBIL") == "1":
     os.environ.setdefault("QSG_RHI_DISABLE_DISK_CACHE", "1")
     os.environ.setdefault("QSG_NO_DEPTH_BUFFER", "1")
 
-from PySide6.QtCore import QObject, Signal, Slot, Property, ClassInfo, QUrl, QTimer
+from PySide6.QtCore import QObject, Signal, Slot, Property, ClassInfo, Qt, QUrl, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QFont
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
@@ -36,7 +36,26 @@ ADLAR = {"kabuk": "Angora Kabuk", "ayarlar": "Sistem Ayarları", "dosyalar": "Do
          "takvim": "Takvim", "hatirlatici": "Hatırlatıcılar", "notlar": "Notlar",
          "whatsapp": "WhatsApp", "metin": "Metin Düzenleyici", "sorun": "Sorun Raporu",
          "performans": "Performans", "saat": "Saat", "hesap": "Hesap Makinesi", "kamera": "Kamera",
-         "fotograflar": "Fotoğraflar"}
+         "fotograflar": "Fotoğraflar", "kalem": "Angora Kalem", "webuyg": "Web Uygulaması",
+         "windows": "Windows Programı", "appimage": "AppImage",
+         "tasi": "Windows'tan Taşı", "gorusme": "Görüşme", "telefon-kurtarma": "Telefon Kurtarma"}
+# Dosya başına ayrı pencere açan uygulamalar: tek kopya kuralı yok (iki .exe'ye çift tıklanınca iki pencere)
+COKLU = {"windows", "appimage"}
+# Mağaza'dan ayrı paketle kurulan Angora uygulamaları (ör. angora-posta): <EKLER>/<ad>/{ek.json, Ana.qml, Python paketi}
+EKLER = os.environ.get("ANGORA_EKLER", "/usr/share/angora-ekler")
+
+
+def ek_oku(ad):
+    """Ek uygulamanın künyesi (ek.json) ya da None. Ad yalnız küçük harf, rakam ve tire: dizin dışına çıkılamaz."""
+    import json
+    if ad in ADLAR or not ad or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in ad):
+        return None
+    try:
+        with open(os.path.join(EKLER, ad, "ek.json"), encoding="utf-8") as f:
+            e = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return dict(e, dizin=os.path.join(EKLER, ad)) if isinstance(e, dict) and e.get("ad") else None
 
 
 @ClassInfo({"D-Bus Interface": "org.angoraos.Uygulama"})
@@ -179,20 +198,41 @@ def ekran_boyutu_uygula():
         os.environ["QT_SCALE_FACTOR"] = str(f)
 
 
+def araclar_yol(argumanlar):
+    """İlk dosya bağımsız değişkeni (file:// adresi de olabilir)."""
+    for a in argumanlar:
+        if a.startswith("file://"):
+            return QUrl(a).toLocalFile()
+        if not a.startswith("-"):
+            return a
+    return ""
+
+
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ADLAR:
+    ek = ek_oku(sys.argv[1]) if len(sys.argv) > 1 else None
+    if len(sys.argv) < 2 or (sys.argv[1] not in ADLAR and not ek):
         print(__doc__)
         return 2
     ad, argumanlar = sys.argv[1], sys.argv[2:]
+    if ek:
+        sys.path.append(ek["dizin"])
     ekran_boyutu_uygula()
     kabuk = ad == "kabuk"
     # Analiz ve İyileştirmeler: yalnız kullanıcı izin verdiyse yakalanmamış hatalar sistem günlüğüne (tani_yakala.py)
     from . import tani_yakala
     tani_yakala.kur(ad)
 
-    QGuiApplication.setApplicationName(ADLAR[ad])
+    # Web uygulaması: her site ayrı uygulamadır (kendi adı, Dock simgesi, tek kopya kuralı ve profili)
+    masaustu_adi, tekil_ad = "angora-" + ad, ad
+    if ad == "webuyg":
+        from . import webuyg
+        wkimlik = argumanlar[0] if argumanlar and webuyg.kimlik_gecerli(argumanlar[0]) else ""
+        QGuiApplication.setApplicationName(webuyg.yapilandirma_oku(wkimlik).get("ad") or ADLAR[ad])
+        masaustu_adi, tekil_ad = webuyg.ONEK + (wkimlik or "x"), "webuyg_" + webuyg.dbus_parcasi(wkimlik)
+    else:
+        QGuiApplication.setApplicationName(ek["ad"] if ek else ADLAR[ad])
     QGuiApplication.setOrganizationName("AngoraOS")
-    QGuiApplication.setDesktopFileName("angora-" + ad)
+    QGuiApplication.setDesktopFileName(masaustu_adi)
     # Kendi uygulamalarımız kendi stilini çizer: KDE tema eklentisi yalnızca diğer Qt uygulamaları için.
     # Değişkeni uygulama açılırken çıkarıp geri koyuyoruz ki buradan başlatılan uygulamalar onu alsın.
     tema = os.environ.pop("QT_QPA_PLATFORMTHEME", None)
@@ -200,15 +240,27 @@ def main():
     # (başka uygulamalar için QT_WAYLAND_DECORATION=angora, servis.cocuk_ortami) bizimkilere eklenmez
     if os.environ.get("ANGORA_MOBIL") == "1":
         os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
-    if ad == "whatsapp":   # WhatsApp Web: sözlük yolu ve ekran paylaşımı bayrakları motor başlamadan
-        from .whatsapp_arka import chromium_hazirla
+    web_ek = bool(ek and ek.get("web"))
+    if ad in ("whatsapp", "webuyg") or web_ek:   # web görünümü: sözlük yolu ve ekran paylaşımı bayrakları motor başlamadan
+        from .web_temel import chromium_hazirla
         chromium_hazirla()
-    if ad in ("muzik", "whatsapp"):   # YouTube Music / WhatsApp web görünümü: QGuiApplication'dan önce başlatılmalı
+    if ek and ek.get("hazirla"):       # QGuiApplication'dan önce yapılması gerekenler (ör. web şeması kaydı)
+        import importlib
+        modul, islev = ek["hazirla"].split(":")
+        getattr(importlib.import_module(modul), islev)()
+    if ad in ("muzik", "whatsapp", "webuyg") or web_ek:   # YouTube Music / WhatsApp web görünümü: QGuiApplication'dan önce başlatılmalı
         try:
             from PySide6.QtWebEngineQuick import QtWebEngineQuick
             QtWebEngineQuick.initialize()
         except ImportError:
             pass
+    kart_ortami, mesa_ortami = {}, {}
+    if kabuk:
+        from . import ekran_karti
+        kart_ortami = ekran_karti.hazirla()
+        if not kart_ortami and os.environ.get("ANGORA_MOBIL") != "1":
+            mesa_ortami = {a: d for a, d in ekran_karti.mesa_ortam().items() if a not in os.environ}
+            os.environ.update(mesa_ortami)
     uyg = QGuiApplication(sys.argv)
     if tema is not None:
         os.environ["QT_QPA_PLATFORMTHEME"] = tema
@@ -216,13 +268,13 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     oturum = QDBusConnection.sessionBus()
-    if not kabuk and oturum.isConnected():
-        servis = "org.angoraos.Uygulama." + ad
+    if not kabuk and ad not in COKLU and oturum.isConnected():
+        servis = "org.angoraos.Uygulama." + tekil_ad
         if not oturum.registerService(servis):
             QDBusInterface(servis, "/", "org.angoraos.Uygulama", oturum).call("Goster", argumanlar)
             return 0
     tekil = Tekil()
-    if not kabuk and oturum.isConnected():
+    if not kabuk and ad not in COKLU and oturum.isConnected():
         oturum.registerObject("/", tekil, QDBusConnection.ExportAllSlots)
 
     ayar = araclar.ayar_oku()
@@ -284,9 +336,18 @@ def main():
         from .tani_arka import TaniArka            # Gizlilik → Analiz ve İyileştirmeler
         ekler.append(("Tani", TaniArka()))
         from .konum_arka import KonumArka          # Gizlilik → Konum Servisleri
-        ekler.append(("Konum", KonumArka()))
+        ekler.append(("KonumArka", KonumArka()))   # "Konum" adı bolmeler/Konum.qml tipiyle çakışır
+        from .okul_arka import OkulArka            # Okul ve Eğitim (MEB sertifikası, tahta, Sınıf kipi)
+        ekler.append(("OkulArka", OkulArka()))   # "Okul" adı bolmeler/Okul.qml tipiyle çakışır
+        from .terminal_arka import TerminalArka    # Terminal (renkler, saydamlık)
+        ekler.append(("TerminalAyar", TerminalArka()))   # "Terminal" adı bolmeler/Terminal.qml tipiyle çakışır
         from .yuz_arka import YuzArka              # Hesap → Yüz Tanıma (mobil, ön kamera)
         ekler.append(("Yuz", YuzArka()))
+        try:                                       # Kuzgun Asistan (desktop/asistan; angora-asistan paketi yoksa bölme bilgi gösterir)
+            from angora_asistan.ayar_arka import AsistanAyar
+            ekler.append(("AsistanAyar", AsistanAyar()))
+        except ImportError:
+            pass
     elif ad == "kisiler":
         from .kisiler_arka import KisilerArka
         ekler.append(("Kisiler", KisilerArka()))
@@ -360,12 +421,24 @@ def main():
     elif ad == "performans":
         from .performans_arka import PerformansArka
         ekler.append(("Performans", PerformansArka()))
+    elif ad == "kalem":
+        from .kalem_arka import KalemArka          # ekranın üstüne çizim, tahta sayfaları (+ image://kalem)
+        ekler.append(("Kalem", KalemArka(motor)))
     elif ad == "ekran":
         from .ekran_arka import EkranArka
         ekler.append(("Ekran", EkranArka(motor, kalici="--arka" in argumanlar)))
     elif ad == "whatsapp":
         from .whatsapp_arka import WhatsAppArka
         ekler.append(("WhatsApp", WhatsAppArka()))
+    elif ad == "webuyg":
+        from .webuyg_arka import WebUygArka            # Mağaza'dan oluşturulan web uygulaması (ayrı profil)
+        ekler.append(("WebUyg", WebUygArka(argumanlar[0] if argumanlar else "")))
+    elif ad == "windows":
+        from .windows_arka import WindowsArka          # .exe/.msi çift tık: Proton (umu-run) ile çalıştır
+        ekler.append(("Windows", WindowsArka(araclar_yol(argumanlar))))
+    elif ad == "appimage":
+        from .appimage_arka import AppImageArka        # .AppImage çift tık: Launchpad'e ekle / yalnızca aç
+        ekler.append(("AppImage", AppImageArka(araclar_yol(argumanlar))))
     elif ad == "fotograflar":
         from .fotograflar_arka import FotograflarArka    # kitaplık, albümler, düzenleme (+ image://foto)
         ekler.append(("Fotograflar", FotograflarArka(motor)))
@@ -377,6 +450,18 @@ def main():
         from .yedek_arka import YedekArka
         hesaplar = HesaplarArka()
         ekler += [("Hesaplar", hesaplar), ("Yedek", YedekArka(hesaplar))]
+    elif ad == "tasi":
+        from .tasi_arka import TasiArka            # Windows'tan Taşı (angora/windows_tasi.py)
+        ekler.append(("Tasi", TasiArka()))
+    elif ad == "telefon-kurtarma":
+        from .telefon_kurtarma_arka import TelefonKurtarmaArka   # telefon teşhisi ve yedeği (angora/telefon_kurtarma.py)
+        ekler.append(("Telefon", TelefonKurtarmaArka()))
+    elif ad == "gorusme":
+        from .gorusme_arka import GorusmeArka      # bağlı telefondaki arama (NitroDrop)
+        ekler.append(("Gorusme", GorusmeArka()))
+    if ek:
+        import importlib
+        ekler.append((ek["nesne"], getattr(importlib.import_module(ek["modul"]), ek["sinif"])()))
     if kabuk:   # Denetim Merkezi ev karosu
         try:
             from .ev_arka import EvArka
@@ -388,6 +473,11 @@ def main():
             ekler.append(("Konum", KonumArka(kabuk=True)))
         except Exception as e:  # noqa: BLE001  (konum hiçbir koşulda kabuğun açılmasını engellemesin)
             print("angora: Konum Servisleri yüklenemedi:", e, file=sys.stderr)
+        try:            # Menü çubuğu: takılı USB bellekler, Dosyalar'da açma, güvenle çıkarma
+            from .usb_arka import UsbArka
+            ekler.append(("Usb", UsbArka(sistem)))
+        except Exception as e:  # noqa: BLE001
+            print("angora: USB göstergesi yüklenemedi:", e, file=sys.stderr)
     for isim, nesne in ekler:
         motor.rootContext().setContextProperty(isim, nesne)
     # AngoraOS Mobile: dokunmatik kabuk (kabuk/mobil). Ayarlar → "Masaüstü Modu" açıksa masaüstü kabuğu (DeX gibi).
@@ -414,16 +504,38 @@ def main():
         kabuk_cikis = KabukCikis(mobil_arka)
         motor.rootContext().setContextProperty("KabukCikis", kabuk_cikis)
     hedef = (os.path.join(KOK, "kabuk", "mobil", "MobilKabuk.qml") if mobil
-             else os.path.join(KOK, "kabuk", "Kabuk.qml") if kabuk else os.path.join(KOK, "uygulamalar", ad, "Ana.qml"))
+             else os.path.join(KOK, "kabuk", "Kabuk.qml") if kabuk else os.path.join(ek["dizin"], "Ana.qml") if ek else os.path.join(KOK, "uygulamalar", ad, "Ana.qml"))
     motor.load(QUrl.fromLocalFile(hedef))
     if not motor.rootObjects():
         print("angora: QML yüklenemedi:", hedef, file=sys.stderr)
         return 1
+    if kabuk and not mobil:
+        from . import kare_olcum
+        kare_olcum.kur(uyg)
+        from . import bellek
+        bellek.kur()
+        if kart_ortami or mesa_ortami:
+            cizildi, bagli = [], []      # frameSwapped çizim iş parçacığından gelir: yalnız işaret bırakır
+
+            def ilk_kareyi_bekle():
+                """İlk pencere çizilince ekran kartı ayarı ortamdan çıkar: açılan uygulamalar onu almaz."""
+                if cizildi:
+                    bekleyen.stop()
+                    ekran_karti.ilk_kare(kart_ortami)
+                    for a in mesa_ortami:
+                        os.environ.pop(a, None)
+                    return
+                for p in uyg.allWindows():
+                    if p not in bagli and p.isExposed() and hasattr(p, "frameSwapped"):
+                        bagli.append(p)
+                        p.frameSwapped.connect(lambda: cizildi or cizildi.append(1), Qt.ConnectionType.DirectConnection)
+                        p.requestUpdate()
+            bekleyen = QTimer(uyg)
+            bekleyen.timeout.connect(ilk_kareyi_bekle)
+            bekleyen.start(150)
     # Geliştirici testi: ANGORA_GORUNTU=/yol.png → birkaç saniye sonra pencere görüntüsünü kaydet ve çık
     goruntu = os.environ.get("ANGORA_GORUNTU")
     if goruntu:
-        from PySide6.QtCore import QTimer
-
         def kaydet():
             from PySide6.QtQuick import QQuickWindow
             pencereler = [o for o in uyg.topLevelWindows() if isinstance(o, QQuickWindow) and o.isVisible()]

@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+"""AngoraOS Proton: Windows programlarını Steam dışında Proton (umu-run, GE-Proton) ile çalıştırır.
+
+  angora-proton calistir <önek> <dosya.exe> [arg…]   Launchpad'deki Windows programları bunu kullanır
+  angora-proton hazirla                             Oturum açılışı: Steam Play varsayılanı, GE-Proton bağları
+  angora-proton liste | kur [sürüm|son] | kaldir <sürüm>
+Ayrıntılar: angora/proton.py"""
+import sys
+
+from angora import proton
+
+sys.exit(proton.main())

@@ -3,7 +3,11 @@
 
   Chromium ailesi (Chrome, Chromium, Edge, Brave, Vivaldi, Opera; .deb ya da Flatpak):
       GTK görünümü + sekmeler başlık çubuğunda → pencere düğmeleri soldaki trafik ışıkları (Firefox ile aynı;
-      düğme yeri ve renkleri sistem GTK ayarından: gtk-decoration-layout ve /usr/share/angora/gtk.css)
+      düğme yeri ve renkleri sistem GTK ayarından: gtk-decoration-layout ve /usr/share/angora/gtk.css).
+      GTK 3 ile açılır (--gtk-version=3; Flatpak'ta bayrak dosyası): Chromium GNOME'da kendiliğinden GTK 4'e geçiyor.
+  Electron (Claude vb.; başlığını kendi çizen, 44+): düğmeler angora-electron GTK modülüyle trafik ışığı olur
+      (desktop/electron; renkli simge teması + "Breeze-" önekli tema eşi). Electron 43 ve öncesi (VS Code) ile ChatGPT
+      temaya bakmaz: modül, gömülü düğme simgelerini süreç içinde değiştirir. Uygulama dosyalarına dokunulmaz.
   ONLYOFFICE: kendi mavi başlık çubuğu kapatılır (--system-title-bar), pencereyi AngoraOS çerçevesi çizer.
 
   Tüm araç takımları aynı görünüm (Ayarlar → Görünüm'deki koyu/açık ve vurgu rengi canlı yansır):
@@ -17,6 +21,7 @@
 Kullanım:
   angora-uygulama-uyum kur                  (kök) kurulu uygulamaların başlatıcılarını sarar; apt her işlemden sonra çağırır
   angora-uygulama-uyum oturum               oturum açılınca: kapalı tarayıcıların ayarları (Flatpak dahil) uydurulur
+  angora-uygulama-uyum tarayici             yalnız tarayıcılar (kabuk, tarayıcı kapanınca ve açılmadan önce çağırır)
   angora-uygulama-uyum tema                 koyu/açık + vurgu rengini GTK, Qt, Flatpak ve gsettings'e uygular
   angora-uygulama-uyum portal               xdg-desktop-portal Settings arka ucu (D-Bus ile kendiliğinden açılır)
   angora-uygulama-uyum calistir AD GERÇEK [ARG...]   sarılmış başlatıcı: ayarı uydurup gerçek programı açar
@@ -56,6 +61,16 @@ CHROMIUM_DIZINLERI = [
 ]
 GTK_TEMA = 1          # Chromium: extensions.theme.system_theme (0 klasik, 1 GTK, 2 Qt)
 PORTAL_DOSYASI = "/usr/share/xdg-desktop-portal/portals/angora.portal"
+# Chromium, masaüstü GNOME görünce (XDG_CURRENT_DESKTOP=Angora:GNOME) kendiliğinden GTK 4'ü yükler (Chrome 159'da
+# görüldü; XDG_CURRENT_DESKTOP=Angora iken GTK 3). AngoraOS görünümü (Angora renkli GTK 3 teması, trafik ışıkları)
+# GTK 3 üzerine kurulu: GTK 4'te Chrome renkleri GTK 4'ün kendi temasından alır (açıkta bej başlık çubuğu, koyuda
+# görünmeyen açık anahtar izleri, mavimsi yüzeyler). Bu yüzden Chromium ailesi GTK 3 ile açılır; kullanıcı
+# --gtk-version verdiyse ona dokunulmaz.
+CHROMIUM_GTK = "--gtk-version=3"
+# Flatpak tarayıcılarının bayrak dosyaları (~/.var/app/<kimlik>/config/<dosya>; Flathub sarmalayıcısı açılışta okur)
+FLATPAK_BAYRAK = {"com.google.Chrome": "chrome-flags.conf", "com.google.ChromeDev": "chrome-flags.conf",
+                  "org.chromium.Chromium": "chromium-flags.conf"}
+BAYRAK_ISARET = "# angora-uygulama-uyum"
 
 
 def _chrome_renk():
@@ -87,8 +102,18 @@ def chromium_uydur(dizin):
         tema = ayar.setdefault("extensions", {}).setdefault("theme", {})
         tarayici = ayar.setdefault("browser", {})
         degisti = False
+        # Google hesabı eşitlemesi, başka bir bilgisayardaki temayı her açılışta GTK görünümünün üstüne yazar (Chrome
+        # ezdiği yerel temayı saved_local_theme'e saklar, tema kimliği boş kalır). O zaman Chrome'un kendi düğmeleri
+        # GTK'ya uymaz; pencereyi AngoraOS çerçevesi çizer (trafik ışıkları). Kullanıcı Chrome'da "GTK'yı kullan"
+        # derse seçim hesabına da yazılır, sekmeler yeniden başlık çubuğuna çıkar.
+        ezildi = bool(tema.get("system_theme") != GTK_TEMA and not tema.get("id")
+                      and (tarayici.get("theme") or {}).get("saved_local_theme"))
+        if ezildi:
+            if tarayici.get("custom_chrome_frame") is not False:
+                tarayici["custom_chrome_frame"] = False
+                degisti = True
         # kullanıcı bilerek başka görünüm seçmişse ("Klasik") dokunulmaz
-        if not (os.path.exists(isaret) and tema.get("system_theme") not in (None, GTK_TEMA)):
+        elif not (os.path.exists(isaret) and tema.get("system_theme") not in (None, GTK_TEMA)):
             if not (tema.get("system_theme") == GTK_TEMA and tarayici.get("custom_chrome_frame") is True):
                 tema["system_theme"] = GTK_TEMA
                 tarayici["custom_chrome_frame"] = True     # sekmeler başlık çubuğunda, düğmeler GTK'dan (sol, trafik ışığı)
@@ -148,7 +173,8 @@ GTK_ISARET_SON = "/* angora-pencere: bitiş */"
 
 
 def _isik_css(cap):
-    return f"""windowcontrols {{ border-spacing: 0; margin: 0 4px; }}
+    # GTK 3: border-spacing ve -gtk-icon-size GTK 4'e özgü, burada yazılırsa her GTK 3 uygulaması uyarı basar
+    return f"""windowcontrols {{ margin: 0 4px; }}
 windowcontrols > button, headerbar button.titlebutton, .titlebar button.titlebutton {{
   min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0 {cap // 3}px;
   border-radius: 9999px; border: none; outline: none; background-image: none;
@@ -157,7 +183,7 @@ windowcontrols > button, headerbar button.titlebutton, .titlebar button.titlebut
 windowcontrols > button.minimize, button.titlebutton.minimize {{ background-color: #FEBC2E; }}
 windowcontrols > button.maximize, button.titlebutton.maximize {{ background-color: #28C840; }}
 windowcontrols > button > image, button.titlebutton > image {{
-  min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0; -gtk-icon-size: {cap - 4}px; color: transparent;
+  min-width: {cap}px; min-height: {cap}px; padding: 0; margin: 0; color: transparent;
   background: none; box-shadow: none;
 }}
 windowcontrols > button:hover, button.titlebutton:hover,
@@ -301,6 +327,24 @@ def _gtk_css(surum, koyu, vurgu):
 # ada yazılıp gsettings gtk-theme ona çevrilir: açık GTK 3 uygulamaları (Chrome'un GTK görünümü dahil) temayı
 # hemen yeniden yükler. Flatpak uygulamaları dizini salt okunur görür (flatpak_ayarla).
 TEMA_ADLARI = ("AngoraOS-1", "AngoraOS-2")
+# Electron, tema adı "Breeze" ile başlıyorsa pencere düğmelerinin arkasına gri yuvarlak çizmez; angora-electron GTK
+# modülü (desktop/electron) yalnız Electron süreçlerinde temanın bu önekli eşini (aynı dizine bağlantı) seçer.
+ELECTRON_ONEK = "Breeze-"
+
+
+def electron_tema_esi():
+    """Temalarımızın Electron için "Breeze-" önekli eşleri: aynı dizine göreli bağlantı (renkler hep aynı kalır)."""
+    kok = os.path.expanduser("~/.local/share/themes")
+    os.makedirs(kok, exist_ok=True)
+    for ad in TEMA_ADLARI:
+        yol = os.path.join(kok, ELECTRON_ONEK + ad)
+        if os.path.islink(yol) and os.readlink(yol) == ad:
+            continue
+        if os.path.lexists(yol) and not os.path.islink(yol):
+            continue                    # kullanıcının kendi teması: dokunulmaz
+        if os.path.islink(yol):
+            os.remove(yol)
+        os.symlink(ad, yol)
 
 
 def tema_yaz(koyu, vurgu):
@@ -434,6 +478,10 @@ def gsettings_ayarla():
     if _gget(i, "font-name") in ("", "Cantarell 11", "Adwaita Sans 11"):
         _gset(i, "font-name", "Inter 10")
     _gset("org.gnome.desktop.wm.preferences", "titlebar-font", "Inter Semi-Bold 10")
+    try:
+        electron_tema_esi()
+    except OSError as e:
+        print(f"angora-uygulama-uyum: electron teması: {e}", file=sys.stderr)
     # GTK 3 teması: aynı görünüm zaten kuruluysa dokunulmaz (her oturum açılışında tema değişmesin)
     imza = f"{int(koyu)} {vurgu}"
     simdiki = _gget(i, "gtk-theme")
@@ -554,6 +602,35 @@ FLATPAK_IZINLER = ["--filesystem=xdg-config/gtk-3.0:ro", "--filesystem=xdg-confi
                    "--filesystem=xdg-config/kdeglobals:ro", "--filesystem=xdg-data/themes:ro"]
 
 
+# Electron pencere düğmeleri modülü (desktop/electron). Flatpak uygulaması ana sistemin /usr'ını göremez: modülün
+# kullanıcı klasöründeki kopyası salt okunur açılır, GTK_MODULES tam yolunu gösterir.
+ELECTRON_MODUL = "/usr/lib/x86_64-linux-gnu/gtk-3.0/modules/libangora-electron.so"
+
+
+def flatpak_electron_izinleri(mevcut):
+    """Electron modülünü Flatpak'ların göreceği yere kopyalar, gereken izinleri döner. Kullanıcı GTK_MODULES'u
+    kendisi ayarladıysa ya da modül kurulu değilse boş liste."""
+    kok = os.path.expanduser("~/.local/share/angora-gtk")
+    hedef = os.path.join(kok, "libangora-electron.so")
+    if not os.path.exists(ELECTRON_MODUL):
+        return []
+    if any(s.startswith("GTK_MODULES=") and s != f"GTK_MODULES={hedef}" for s in mevcut.splitlines()):
+        return []
+    with open(ELECTRON_MODUL, "rb") as f:
+        yeni = f.read()
+    try:
+        with open(hedef, "rb") as f:
+            ayni = f.read() == yeni
+    except OSError:
+        ayni = False
+    if not ayni:
+        os.makedirs(kok, exist_ok=True)
+        with open(hedef + ".angora", "wb") as f:
+            f.write(yeni)
+        os.replace(hedef + ".angora", hedef)      # açık uygulamalar eski dosyayı kullanmayı sürdürür
+    return ["--filesystem=xdg-data/angora-gtk:ro", f"--env=GTK_MODULES={hedef}"]
+
+
 def flatpak_ayarla():
     """Flatpak uygulamaları (sonradan kurulanlar dahil) ana sistemin GTK CSS'ini, GTK 3 temamızı ve Qt renk
     şemasını salt okunur görür; koyu/açık ve tema adı ayar portalından gelir."""
@@ -564,8 +641,9 @@ def flatpak_ayarla():
             mevcut = f.read()
     except OSError:
         mevcut = ""
-    if not all(i.split("=", 1)[1].rsplit(":", 1)[0] in mevcut for i in FLATPAK_IZINLER):
-        subprocess.run(["flatpak", "override", "--user", *FLATPAK_IZINLER], capture_output=True, timeout=30)
+    izinler = FLATPAK_IZINLER + flatpak_electron_izinleri(mevcut)
+    if not all(i.split("=", 1)[1].rsplit(":", 1)[0] in mevcut for i in izinler):
+        subprocess.run(["flatpak", "override", "--user", *izinler], capture_output=True, timeout=30)
 
 
 def tema():
@@ -577,13 +655,27 @@ def tema():
             print(f"angora-uygulama-uyum: {ad}: {e}", file=sys.stderr)
 
 
-def oturum():
+def tarayici():
     ev = os.path.expanduser("~")
     for d in CHROMIUM_DIZINLERI:
+        # Yüklü ama hiç açılmamış Flatpak tarayıcı: profil klasörü baştan hazırlanır (ilk açılış da uyumlu olsun)
+        if d.startswith(".var/app/"):
+            kimlik = d.split("/")[2]
+            if any(os.path.isdir(os.path.join(k, "app", kimlik)) for k in
+                   ("/var/lib/flatpak", os.path.join(ev, ".local/share/flatpak"))):
+                os.makedirs(os.path.join(ev, d), exist_ok=True)
         try:
             chromium_uydur(os.path.join(ev, d))
         except Exception as e:  # noqa: BLE001  (bir tarayıcının bozuk ayarı diğerlerini engellemesin)
             print(f"angora-uygulama-uyum: {d}: {e}", file=sys.stderr)
+    try:
+        flatpak_bayraklari()
+    except Exception as e:  # noqa: BLE001
+        print(f"angora-uygulama-uyum: flatpak bayrak: {e}", file=sys.stderr)
+
+
+def oturum():
+    tarayici()
     # Ayar portalı arka ucumuz baştan açık olsun (vurgu/koyu değişiklikleri SettingChanged ile hemen yayılır)
     if os.path.exists(PORTAL_DOSYASI):
         try:
@@ -685,8 +777,10 @@ def portal():
             return False
 
     nesne = Ayarlar()
+    # Ad nesnesi saklanmalı: çöpe giderse dbus-python adı bırakır; portal her okumada yeni süreç açıyor (eskiler birikiyor)
+    # ve SettingChanged sahipsiz kaldığından açık Flatpak uygulamaları koyu/açık değişimini almıyordu
     try:
-        dbus.service.BusName(PORTAL_ADI, bus, do_not_queue=True)
+        nesne.ad = dbus.service.BusName(PORTAL_ADI, bus, do_not_queue=True)
     except dbus.exceptions.NameExistsException:
         return
     # Ayarlar dosyası yazılınca (atomik yeniden adlandırma dahil) kısa gecikmeyle yeniden okunur
@@ -702,6 +796,37 @@ def portal():
     GLib.MainLoop().run()
 
 
+def _gtk_surumu_verilmis(argumanlar):
+    return any(a == "--gtk-version" or a.startswith("--gtk-version=") for a in argumanlar)
+
+
+def flatpak_bayraklari():
+    """Flatpak Chrome/Chromium: GTK 3 bayrağı tarayıcının bayrak dosyasına (kullanıcının satırları korunur)."""
+    ev = os.path.expanduser("~")
+    for kimlik, ad in FLATPAK_BAYRAK.items():
+        yapilandirma = os.path.join(ev, ".var/app", kimlik, "config")
+        if not os.path.isdir(yapilandirma):
+            continue
+        yol = os.path.join(yapilandirma, ad)
+        if os.path.islink(yol):
+            continue
+        try:
+            with open(yol, encoding="utf-8") as f:
+                eski = [s.rstrip("\n") for s in f]
+        except OSError:
+            eski = []
+        bizim = [s for s in eski if s.rstrip().endswith(BAYRAK_ISARET)]
+        diger = [s for s in eski if not s.rstrip().endswith(BAYRAK_ISARET)]
+        # kullanıcı kendisi bir GTK sürümü yazdıysa o geçerli
+        istenen = [] if _gtk_surumu_verilmis([s.split("#", 1)[0].strip() for s in diger]) else \
+            [f"{CHROMIUM_GTK}  {BAYRAK_ISARET}"]
+        if bizim == istenen:
+            continue
+        with open(yol + ".angora", "w", encoding="utf-8") as f:
+            f.write("\n".join(diger + istenen) + "\n")
+        os.replace(yol + ".angora", yol)
+
+
 def calistir(tur, gercek, argumanlar):
     if tur == "chromium":
         ev = os.path.expanduser("~")
@@ -711,6 +836,8 @@ def calistir(tur, gercek, argumanlar):
                     chromium_uydur(os.path.join(ev, d))
                 except Exception:  # noqa: BLE001
                     pass
+        if not _gtk_surumu_verilmis(argumanlar):
+            argumanlar = [CHROMIUM_GTK, *argumanlar]
     elif tur == "onlyoffice":
         if not any(a in ("--custom-title-bar", "--system-title-bar") for a in argumanlar):
             argumanlar = ["--system-title-bar", *argumanlar]
@@ -768,6 +895,8 @@ if __name__ == "__main__":
         kur()
     elif a[:1] == ["oturum"]:
         oturum()
+    elif a[:1] == ["tarayici"]:
+        tarayici()
     elif a[:1] == ["tema"]:
         tema()
     elif a[:1] == ["portal"]:

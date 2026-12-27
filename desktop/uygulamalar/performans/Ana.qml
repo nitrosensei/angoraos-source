@@ -438,18 +438,53 @@ Pencere {
                 Satir {
                     baslik: "Fan hızı"
                     simge: 0xF0210; simgeRenk: "#5E5CE6"
-                    cizgi: false
+                    cizgi: fanElleSatir.visible
                     aciklama: p.c.fanKipi === "maks" ? "Fanlar tam hızda: bilgisayar en serin kalır, ses artar"
+                            : p.c.fanKipi === "elle" ? "Fanlar seçtiğiniz hızda sabit döner"
                             : p.c.fanKipi === "ozel" ? "Başka bir araçla elle ayarlanmış"
                             : "Bilgisayar ısındıkça fanlar kendiliğinden hızlanır"
                     Sekmeler {
                         id: fanSekme
                         ad: "Fan hızı"
-                        secenekler: ["Otomatik", "En yüksek"]
-                        secili: p.c.fanKipi === "maks" ? 1 : p.c.fanKipi === "otomatik" ? 0 : -1
+                        readonly property var kipler: p.d.fanElle === true ? ["otomatik", "elle", "maks"] : ["otomatik", "maks"]
+                        secenekler: p.d.fanElle === true ? ["Otomatik", "Elle", "En yüksek"] : ["Otomatik", "En yüksek"]
+                        secili: kipler.indexOf(p.c.fanKipi)
                         onSecildi: (i) => {
-                            Performans.fanSec(i === 1 ? "maks" : "otomatik")
-                            fanSekme.secili = Qt.binding(function () { return p.c.fanKipi === "maks" ? 1 : p.c.fanKipi === "otomatik" ? 0 : -1 })
+                            var k = kipler[i]
+                            Performans.fanSec(k === "elle" ? "elle:" + Math.max(p.d.fanEnAz, 50) : k)
+                            fanSekme.secili = Qt.binding(function () { return kipler.indexOf(p.c.fanKipi) })
+                        }
+                    }
+                }
+                Satir {
+                    id: fanElleSatir
+                    visible: p.c.fanKipi === "elle"
+                    baslik: "Sabit hız"
+                    cizgi: false
+                    aciklama: "%" + Math.round(fanKay.yuzde(fanKay.deger)) + " · oyunda ya da ağır işte Otomatik daha güvenlidir"
+                    Kaydirici {
+                        id: fanKay
+                        ad: "Sabit fan hızı"
+                        width: 220
+                        function yuzde(d) { return p.d.fanEnAz + d * (100 - p.d.fanEnAz) }
+
+                        // Canlı ölçüm, sürüklerken ve yeni hız uygulanana kadar kaydırıcıyı eski yerine çekmez
+                        function esitle() {
+                            if (basili || fanYaz.running || Performans.mesgul !== "" || p.c.fanKipi !== "elle") return
+                            deger = Math.max(0, Math.min(1, (p.c.fanYuzde - p.d.fanEnAz) / (100 - p.d.fanEnAz)))
+                        }
+                        Component.onCompleted: esitle()
+                        onBirakildi: fanYaz.restart()
+                        Connections { target: Performans; function onCanliChanged() { fanKay.esitle() } }
+                        // Tekerlek ve ok tuşları art arda gelir: yalnız son değer yazılır, süren işlem varsa beklenir
+                        Timer {
+                            id: fanYaz
+                            interval: 250
+                            onTriggered: {
+                                if (p.c.fanKipi !== "elle") return
+                                if (Performans.mesgul !== "") { restart(); return }
+                                Performans.fanSec("elle:" + Math.round(fanKay.yuzde(fanKay.deger)))
+                            }
                         }
                     }
                 }

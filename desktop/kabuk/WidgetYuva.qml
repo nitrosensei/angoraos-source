@@ -18,7 +18,7 @@ Item {
     property Item duvar: null         // malzeme "duvar" iken bulanık duvar kâğıdı
     property real duvarX: 0           // yuvanın duvar kâğıdındaki konumu
     property real duvarY: 0
-    property bool golge: malzeme === "duvar"
+    property bool golge: malzeme === "duvar" && !Tema.hafif      // Hafif kip: gölge katmanı (ayrı doku) yok
     property bool basili: false       // sürüklenirken hafif büyür
 
     readonly property bool yigin: oge.t === "yigin"

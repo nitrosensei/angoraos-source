@@ -106,7 +106,8 @@ Pencere {
     }
     function git(d, gecmiseYazma) {
         if (!d) return
-        d = String(d).replace("file://", "")
+        d = String(d)
+        if (d.indexOf("file://") === 0) d = decodeURIComponent(d.substring(7))   // xdg-open ve bildirimler adresi kodlu verir: %C4%B0ndirilenler
         if (d === "cop:///") d = copDizini
         if (d.length > 1 && d.endsWith("/") && d.indexOf("://") < 0) d = d.slice(0, -1)
         var sanalHedef = d.indexOf("son://") === 0 || d.indexOf("etiket://") === 0

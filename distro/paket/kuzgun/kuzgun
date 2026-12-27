@@ -1,0 +1,18 @@
+#!/bin/sh
+# AngoraOS: /usr/bin/kuzgun — Kuzgun sarmalayıcısı (paket: kuzgun).
+#  - Güncelleme apt ile gelir: Kuzgun'un kendi kendini güncellemesi kapalı (KUZGUN_GUNCELLEME=0).
+#  - İlk açılışta hesap yoksa ücretsiz Kuzgun hesabına giriş önerilir (kuzgun giris: tarayıcıda cihaz kodu onayı).
+export KUZGUN_GUNCELLEME=0
+KOK=/opt/kuzgun
+[ -x "$KOK/bin/python" ] || { echo "kuzgun: kurulu değil ($KOK)" >&2; exit 127; }
+EV="${KUZGUN_EV:-$HOME/.kuzgun}"
+if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && ! grep -q '"api_anahtari"' "$EV/ayarlar.json" 2>/dev/null \
+   && [ ! -e "$EV/.angora-giris-soruldu" ]; then
+  mkdir -p "$EV" && : > "$EV/.angora-giris-soruldu"
+  echo "Kuzgun ücretsiz bir hesapla NitroByte'ın Kuzgun sunucusuna bağlanır."
+  printf "Şimdi giriş yapılsın mı? (tarayıcıda onaylanır) [E/h] "
+  read -r c
+  case "$c" in h|H|hayır|Hayır) echo "Sonra: kuzgun giris  (kendi sunucunuz için: kuzgun ayarlar)";;
+    *) "$KOK/bin/python" -m kuzgun giris || true;; esac
+fi
+exec "$KOK/bin/python" -m kuzgun "$@"

@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot, Property, QFileSystemWatcher, QTimer, QUrl
 
-from .araclar import zamanlayici
+from .araclar import medya_kapagi, zamanlayici
 
 _BURASI = os.path.dirname(os.path.abspath(__file__))
 _KOK = os.environ.get("ANGORA_KOK", "/usr/share/angora")
@@ -459,7 +459,7 @@ def _muzik(o):
         p = (s.split("\t") + [""] * 8)[:8]
         if not p[0]:
             continue
-        oyuncular.append({"oyuncu": p[0], "durum": p[1], "baslik": p[2], "sanatci": p[3], "albüm": p[4], "kapak": p[5],
+        oyuncular.append({"oyuncu": p[0], "durum": p[1], "baslik": p[2], "sanatci": p[3], "albüm": p[4], "kapak": medya_kapagi(p[5]),
                           "sure": int(p[6]) / 1e6 if p[6].isdigit() else 0, "konum": int(p[7]) / 1e6 if p[7].isdigit() else 0})
     if not oyuncular:
         return {"var": False}

@@ -4,7 +4,8 @@
 NitroDrop telefon bağlantısıyla (Ayarlar → NitroDrop → Telefon; iPhone ya da Android, Bluetooth) bağlı telefon
 çalınca — Mesajlar kapalıyken de — zil çalar ve "<Kişi> arıyor" bildirimi Yanıtla / Reddet düğmeleriyle gösterilir;
 arama yanıtlanınca, bitince ya da cevapsız kalınca zil susar ve "arama bitti" sesi çalar; cevapsız aramada
-"Cevapsız arama" bildirimi kalır. Ad, Kişiler'den (kisi_veri.kisi_bul) gelir.
+"Cevapsız arama" bildirimi kalır. Görüşme sürerken kartta süre ve Kapat düğmesi durur; ses bilgisayardaysa çalan
+müzik/video duraklatılır, görüşme bitince kaldığı yerden sürer. Ad, Kişiler'den (kisi_veri.kisi_bul) gelir.
 
 angora-drop hizmeti (oturum veriyolu: org.angoraos.NitroDrop, /org/angoraos/NitroDrop) arayüzü
 org.angoraos.NitroDrop.Telefon1:
@@ -15,8 +16,12 @@ org.angoraos.NitroDrop.Telefon1:
 Telefonun kendi arama bildirimini (iPhone ANCS) hizmet masaüstüne yansıtmaz; ekranda tek kart, bizimki.
 angora-drop çalışmıyorsa başlatılmaz; NameOwnerChanged ile gelmesi beklenir.
 Rahatsız Etme açıkken zil ve ses çalınmaz (bildirimi kabuk zaten göstermez, geçmişe yazar)."""
+import json
 import os
+import signal
+import subprocess
 import sys
+import threading
 import time
 
 import dbus
@@ -28,7 +33,7 @@ _YEREL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 if os.path.isdir(os.path.join(_YEREL, "angora")):       # kaynak ağacından çalıştırma
     sys.path.insert(0, _YEREL)
 
-from angora import sesler                                # noqa: E402
+from angora import ses_aygit, sesler, ugultu                                # noqa: E402
 from angora.araclar import ayar_oku                      # noqa: E402
 
 try:
@@ -42,6 +47,8 @@ TELEFON = "org.angoraos.NitroDrop.Telefon1"
 BILDIRIM = ("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications")
 EN_UZUN_CALMA = 75          # sn: telefondan bitiş haberi hiç gelmezse zil yine de susar
 KULLANICI_KAPATTI = 2
+MPRIS = "org.mpris.MediaPlayer2."
+OYNATICI = "org.mpris.MediaPlayer2.Player"
 
 
 def gunluk(*a):
@@ -60,11 +67,213 @@ def numara_yazi(n):
     return f"+90 {r[:3]} {r[3:6]} {r[6:8]} {r[8:]}" if len(r) == 10 else (n or "")
 
 
+def sure_yazi(sn):
+    """75 → 1:15, 3675 → 1:01:15"""
+    sn = max(0, int(sn))
+    return (f"{sn // 3600}:{sn // 60 % 60:02d}" if sn >= 3600 else str(sn // 60)) + f":{sn % 60:02d}"
+
+
+def pencere_ac():
+    """Görüşme penceresi (uygulamalar/gorusme); açıksa öne gelir. Kendi biriminde: bu hizmet yenilenince kapanmasın."""
+    try:
+        subprocess.Popen(["systemd-run", "--user", "--quiet", "--collect", "--slice=app.slice", "angora-gorusme"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        gunluk("görüşme penceresi açılamadı:", e)
+
+
 def rahatsiz_etme():
     try:
         return bool(ayar_oku().get("rahatsiz_etme"))
     except Exception:
         return False
+
+
+TEMIZ_MIK = "angora_arama_mik"
+TEMIZ_YAPI = """context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert  support.* = support/libspa-support }
+context.modules = [
+  { name = libpipewire-module-rt flags = [ ifexists nofail ] }
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-filter-chain
+    args = {
+      audio.rate = 48000 audio.channels = 1 audio.position = [ MONO ]
+      filter.graph = { nodes = [
+        { type = builtin name = n0 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n1 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n2 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n3 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n4 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n5 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n6 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+        { type = builtin name = n7 label = bq_peaking control = { "Freq" = 1000.0 "Q" = 1.0 "Gain" = 0.0 } }
+      ] links = [ { output = "n0:Out" input = "n1:In" } { output = "n1:Out" input = "n2:In" } { output = "n2:Out" input = "n3:In" } { output = "n3:Out" input = "n4:In" } { output = "n4:Out" input = "n5:In" } { output = "n5:Out" input = "n6:In" } { output = "n6:Out" input = "n7:In" } ] }
+      capture.props = { node.name = angora_arama_giris node.passive = true }
+      playback.props = { node.name = angora_arama_ara media.class = Audio/Source priority.session = 0 }
+    }
+  }
+  { name = libpipewire-module-echo-cancel
+    args = {
+      library.name = aec/libspa-aec-webrtc
+      monitor.mode = true
+      audio.rate = 48000 audio.channels = 1 audio.position = [ MONO ]
+      node.latency = 480/48000
+      aec.args = { webrtc.noise_suppression = true webrtc.high_pass_filter = true webrtc.gain_control = true
+                   webrtc.extended_filter = true webrtc.delay_agnostic = true webrtc.transient_suppression = true }
+      capture.props = { node.name = angora_arama_yakala node.passive = true target.object = angora_arama_ara }
+      source.props = { node.name = angora_arama_mik node.description = "Arama mikrofonu" media.class = Audio/Source priority.session = 0 }
+      sink.props = { node.name = angora_arama_yanki }
+    }
+  }
+]
+"""
+
+
+OTO_KIP = "bluetooth.autoswitch-to-headset-profile"
+
+
+def bt_kulaklik_koru(acik):
+    """Görüşme boyunca Bluetooth kulaklık müzik kipinde kalır. Bağdaştırıcı telefonun hattı açıkken kulaklığa ikinci bir
+    ses hattı açamıyor: kulaklık kendi mikrofonuna geçince (WirePlumber bunu kendiliğinden de yapar) iki yön de susuyordu."""
+    def calis(*k):
+        try:
+            return subprocess.run(k, capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C.UTF-8"}).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    calis("wpctl", "settings", OTO_KIP, "false" if acik else "true")
+    if not acik:
+        return
+    if calis("pactl", "get-default-source").startswith("bluez_input"):
+        # Takılı olmayan jak mikrofonu seçilirse sistem yine kulaklığa döner: yalnız gerçekten kullanılabilenlerden
+        ad = next((g["dugum"] for g in ses_aygit.aygitlar()["girisler"] if not g["bt"]), "")
+        if ad:
+            calis("pactl", "set-default-source", ad)
+    try:
+        kartlar = json.loads(calis("pactl", "-f", "json", "list", "cards") or "[]")
+    except ValueError:
+        kartlar = []
+    for ad, kip in muzik_kipi(kartlar):
+        gunluk("kulaklık müzik kipine alındı")
+        calis("pactl", "set-card-profile", ad, kip)
+
+
+def kulaklik_mikrofonu_secili():
+    try:
+        return subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True, timeout=5).stdout.startswith("bluez_input")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def muzik_kipi(kartlar):
+    """Kulaklık kipinde (headset) kalmış Bluetooth kartları → [(kart, a2dp kipi)]"""
+    s = []
+    for k in kartlar:
+        if k.get("name", "").startswith("bluez_card.") and str(k.get("active_profile", "")).startswith("headset-head-unit"):
+            a2dp = [p for p, v in (k.get("profiles") or {}).items() if p.startswith("a2dp-sink") and v.get("available", True)]
+            if a2dp:
+                s.append((k["name"], min(a2dp, key=len)))
+    return s
+
+
+class Temizleyici:
+    """Görüşme boyunca telefona giden ses: seçili mikrofon → sabit uğultunun notaları (ugultu.py) → gürültü/yankı temizleme
+    (WebRTC) → telefon hattı. Uğultu 30 sn'de bir yeniden ölçülür (fan devri değişir); ölçülen ses hiçbir yere yazılmaz.
+    Fan uğultusu ve hoparlörden dönen ses karşıya gitmez. Yakalama hedefsizdir: Ayarlar'da mikrofon değişince görüşme de
+    ona geçer. Açılamazsa hat WirePlumber'ın bağladığı ham mikrofonla çalışmaya devam eder."""
+    def __init__(self):
+        self.surec = None
+        self.deneme = 0
+
+    def ac(self):
+        if self.surec and self.surec.poll() is None:
+            return
+        yol = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "angora-arama-mik.conf")
+        try:
+            with open(yol, "w", encoding="utf-8") as f:
+                f.write(TEMIZ_YAPI)
+            self.surec = subprocess.Popen(["pipewire", "-c", yol], stdin=subprocess.DEVNULL)
+        except OSError as e:
+            gunluk("gürültü temizleme açılamadı:", e)
+            return
+        self.deneme = 0
+        GLib.timeout_add(700, self._bagla)
+
+    def _bagla(self):
+        """Telefon hattı yanıtlandıktan bir süre sonra açılır: görünene kadar (en çok ~15 sn) denenir."""
+        self.deneme += 1
+        if not self.surec or self.surec.poll() is not None or self.deneme > 20:
+            return False
+        try:
+            c = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout
+            hatlar, hazir = telefon_hatlari(json.loads(c))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return True
+        if not hatlar or not hazir:
+            return True
+        for kimlik in hatlar:
+            subprocess.run(["pw-metadata", str(kimlik), "target.object", TEMIZ_MIK, "Spa:String"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+        gunluk("gürültü temizleme görüşmeye bağlandı")
+        threading.Thread(target=self._ugultu_izle, args=(self.surec,), daemon=True).start()
+        return False
+
+    @staticmethod
+    def _ugultu_izle(surec):
+        onceki = None
+        while surec.poll() is None:
+            try:
+                k = subprocess.Popen(["pw-record", "--rate", str(ugultu.HIZ), "--channels", "1", "--format", "s16", "-"],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                sinir = threading.Timer(8, k.kill)
+                sinir.start()
+                veri = k.stdout.read(ugultu.HIZ * 2 * 4)
+                sinir.cancel()
+                k.kill()
+                k.wait()
+                bulunan = ugultu.notalar(veri[44:])
+                if [round(f / 8) for f, _ in bulunan] != onceki:
+                    onceki = [round(f / 8) for f, _ in bulunan]
+                    n = dugum_bul(json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout),
+                                  "angora_arama_giris")
+                    if n:
+                        subprocess.run(["pw-cli", "s", str(n), "Props", ugultu.denetimler(bulunan)],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+                        gunluk("uğultu süzgeci:", ", ".join(f"{f:.0f} Hz" for f, _ in bulunan) or "gerek yok")
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                gunluk("uğultu ölçülemedi:", e)
+            for i in range(30):
+                if surec.poll() is not None:
+                    return
+                if i % 3 == 2 and kulaklik_mikrofonu_secili():      # görüşme sürerken Ayarlar'dan seçilmiş
+                    gunluk("kulaklık mikrofonu görüşmede kullanılamıyor, dahili mikrofona dönüldü")
+                    bt_kulaklik_koru(True)
+                time.sleep(1)
+
+    def kapat(self):
+        if self.surec:
+            self.surec.terminate()
+            try:
+                self.surec.wait(3)
+            except subprocess.TimeoutExpired:
+                self.surec.kill()
+            self.surec = None
+
+
+def dugum_bul(nesneler, ad):
+    return next((o["id"] for o in nesneler if ((o.get("info") or {}).get("props") or {}).get("node.name") == ad), None)
+
+
+def telefon_hatlari(nesneler):
+    """pw-dump → (telefona ses gönderen akışların kimlikleri, temiz mikrofon hazır mı)"""
+    hatlar, hazir = [], False
+    for o in nesneler:
+        p = (o.get("info") or {}).get("props") or {}
+        if p.get("node.name") == TEMIZ_MIK:
+            hazir = True
+        if p.get("api.bluez5.profile") == "headset-audio-gateway" and p.get("media.class") == "Stream/Input/Audio":
+            hatlar.append(o["id"])
+    return hatlar, hazir
 
 
 class Arama:
@@ -75,6 +284,9 @@ class Arama:
         self.zaman = time.monotonic()
         self.sure = 0               # GLib zamanlayıcısı
         self.yanitlandi = False
+        self.baslangic = 0.0        # görüşmenin başı (monotonic)
+        self.saat = 0               # süre yazısının GLib zamanlayıcısı
+        self.bitirilebilir = False
 
 
 class Servis:
@@ -83,6 +295,8 @@ class Servis:
         self.sahip = ""
         self.telefon_adi = ""
         self.aramalar = {}          # arama kimliği → Arama
+        self.temiz = Temizleyici()
+        self.duraklatilan = []      # görüşme için bizim duraklattığımız oynatıcılar
         self.bus.add_signal_receiver(self._sahip_degisti, "NameOwnerChanged", "org.freedesktop.DBus",
                                      "org.freedesktop.DBus", "/org/freedesktop/DBus", arg0=SERVIS)
         self.bus.add_signal_receiver(self._arama, "AramaDegisti", TELEFON, path=YOL)
@@ -99,6 +313,17 @@ class Servis:
             return
         self.bus.call_async(SERVIS, YOL, TELEFON, uye, imza, arg, sonra or (lambda *_: None),
                             lambda e: gunluk(uye, "olmadı:", e.get_dbus_message()))
+
+    def kapan(self):
+        for a in self.aramalar.values():
+            if a.nid:
+                self._kapat(a.nid)
+        sesler.zil_cal(False)
+        self.temiz.kapat()
+        if any(a.yanitlandi for a in self.aramalar.values()):
+            bt_kulaklik_koru(False)
+        self._medya_surdur()
+        self.bus.flush()
 
     # ── NitroDrop var mı ────────────────────────────────────────
     def _sahip_degisti(self, _ad, _eski, yeni):
@@ -123,9 +348,11 @@ class Servis:
         kimlik, durum = str(c.get("kimlik", "")), str(c.get("durum", ""))
         if not kimlik:
             return
-        if str(c.get("yon")) != "gelen":
-            return              # giden aramayı kullanıcı kendisi başlattı; zil yok
-        if durum == "caliyor":
+        if durum in ("suruyor", "beklemede") and kimlik not in self.aramalar:
+            # Giden arama ya da hizmet açıldığında zaten süren görüşme: zilsiz, yalnız görüşme kartı
+            self.aramalar[kimlik] = Arama(kimlik, str(c.get("numara", "")),
+                                          *self._kisi(str(c.get("numara", "")), str(c.get("ad", ""))))
+        if durum == "caliyor" and str(c.get("yon")) == "gelen":
             self._calmaya_basla(kimlik, str(c.get("numara", "")), str(c.get("ad", "")))
         elif durum in ("suruyor", "beklemede"):
             a = self.aramalar.get(kimlik)
@@ -135,9 +362,70 @@ class Servis:
                 if a.nid:
                     self._kapat(a.nid)
                     a.nid = 0
+                if a.sure:              # zil sınırı görüşmeye uygulanmaz
+                    GLib.source_remove(a.sure)
+                    a.sure = 0
                 gunluk("yanıtlandı:", a.ad)
+                self._gorusme(a, bool(c.get("ses_bilgisayarda")), bool(c.get("bitirilebilir")), int(c.get("baslangic") or 0))
         elif durum == "bitti":
             self._bitir(kimlik)
+
+    # ── Görüşme ─────────────────────────────────────────────────
+    def _gorusme(self, a, ses_burada, bitirilebilir, baslangic=0):
+        """Yanıtlanan arama: süre + Kapat kartı; ses bilgisayardaysa çalan müzik/video duraklar."""
+        if ses_burada:
+            self._medya_duraklat()
+            bt_kulaklik_koru(True)
+            self.temiz.ac()
+        elif not bitirilebilir:
+            return                      # görüşme telefonda ve buradan yönetilemiyor: kart gösterme
+        a.bitirilebilir = bitirilebilir
+        gecen = time.time() - baslangic if baslangic else 0      # hizmet görüşmenin ortasında açılmış olabilir
+        a.baslangic = time.monotonic() - (gecen if 0 < gecen < 86400 else 0)
+        self._gorusme_karti(a)
+        a.saat = GLib.timeout_add_seconds(1, self._gorusme_karti, a)
+
+    def _gorusme_karti(self, a):
+        if self._pencere_acik():            # görüşme penceresi açıkken kart fazlalık
+            if a.nid:
+                self._kapat(a.nid)
+                a.nid = 0
+            return True
+        a.nid = self._bildir(a.ad, "Görüşme " + sure_yazi(time.monotonic() - a.baslangic), a.nid,
+                             ["bitir", "Kapat"] if a.bitirilebilir else [], kalici=True, kategori="x-kde.call.active",
+                             simge=a.foto, sessizce=a.nid != 0)
+        return True
+
+    def _pencere_acik(self):
+        try:
+            return bool(self.bus.name_has_owner("org.angoraos.Uygulama.gorusme"))
+        except dbus.DBusException:
+            return False
+
+    def _medya_duraklat(self):
+        try:
+            adlar = [str(n) for n in self.bus.list_names() if n.startswith(MPRIS) and not n.endswith(".playerctld")]
+        except dbus.DBusException:
+            return
+        for ad in adlar:
+            try:
+                o = self.bus.get_object(ad, "/org/mpris/MediaPlayer2", introspect=False)
+                if str(o.Get(OYNATICI, "PlaybackStatus", dbus_interface=dbus.PROPERTIES_IFACE, timeout=1)) == "Playing":
+                    o.Pause(dbus_interface=OYNATICI, timeout=1)
+                    self.duraklatilan.append(ad)
+            except dbus.DBusException:
+                pass
+        if self.duraklatilan:
+            gunluk("duraklatıldı:", len(self.duraklatilan), "oynatıcı")
+
+    def _medya_surdur(self):
+        adlar, self.duraklatilan = self.duraklatilan, []
+        for ad in adlar:
+            try:
+                o = self.bus.get_object(ad, "/org/mpris/MediaPlayer2", introspect=False)
+                o.Play(dbus_interface=OYNATICI, reply_handler=lambda: None, error_handler=lambda _e: None)
+            except dbus.DBusException:
+                pass
 
     def _kayit(self, r):
         r = {str(k): v for k, v in r.items()}
@@ -189,6 +477,13 @@ class Servis:
             return
         if a.sure:
             GLib.source_remove(a.sure)
+        if a.saat:
+            GLib.source_remove(a.saat)
+        if not any(x.yanitlandi for x in self.aramalar.values()):
+            self.temiz.kapat()
+            if a.yanitlandi:
+                bt_kulaklik_koru(False)
+            self._medya_surdur()
         gunluk("arama bitti:", a.ad, "(sessiz)" if sessiz else "")
         if not any(not x.yanitlandi for x in self.aramalar.values()):
             sesler.zil_cal(False)
@@ -198,7 +493,7 @@ class Servis:
             self._kapat(a.nid)
 
     # ── Bildirimler ─────────────────────────────────────────────
-    def _bildir(self, baslik, govde, yerine, eylemler, kalici=False, kategori="", simge="", baslik_on=""):
+    def _bildir(self, baslik, govde, yerine, eylemler, kalici=False, kategori="", simge="", baslik_on="", sessizce=False):
         ipucu = {"desktop-entry": "angora-mesajlar", "suppress-sound": dbus.Boolean(True),
                  "urgency": dbus.Byte(2 if kalici else 1)}
         if kategori:
@@ -207,7 +502,8 @@ class Servis:
             govde = baslik_on + " · " + govde
         try:
             o = self.bus.get_object(*BILDIRIM[:2], introspect=False)
-            gunluk("bildirim:", baslik, "|", govde)
+            if not sessizce:            # her saniye yenilenen süre günlüğü doldurmasın
+                gunluk("bildirim:", baslik, "|", govde)
             return int(o.Notify("Telefon", dbus.UInt32(yerine or 0), simge or "call-start", baslik, govde,
                                 dbus.Array(["default", "Göster"] + eylemler, signature="s"),
                                 dbus.Dictionary(ipucu, signature="sv"), dbus.Int32(0 if kalici else -1),
@@ -228,19 +524,28 @@ class Servis:
         a = next((x for x in self.aramalar.values() if nid and x.nid == nid), None)
         if not a:
             return
-        sesler.zil_cal(False)
+        if anahtar != "default":
+            sesler.zil_cal(False)
         if anahtar == "yanitla":
             gunluk("yanıtla:", a.ad)
             self._cagir("AramaYanitla", "s", (a.kimlik,))
         elif anahtar == "reddet":
             gunluk("reddet:", a.ad)
             self._cagir("AramaReddet", "s", (a.kimlik,))
+        elif anahtar == "bitir":
+            gunluk("kapat:", a.ad)
+            self._cagir("AramaBitir", "s", (a.kimlik,))
+        elif anahtar == "default":
+            self._kapat(a.nid)
+            a.nid = 0                       # kabuk tıklanan kartı kaldırır; pencere kapanırsa süre kartı geri gelir
+            pencere_ac()
 
     def _kapandi(self, nid, neden):
         a = next((x for x in self.aramalar.values() if x.nid == int(nid)), None)
         if a and int(neden) == KULLANICI_KAPATTI:
             a.nid = 0
-            sesler.zil_cal(False)           # kullanıcı kartı kapattı: zil sussun (arama telefonda sürer)
+            # Çalarken: zil sussun (arama telefonda sürer). Görüşmede: Kapat düğmesi başka yerde yok, kart geri gelir.
+            sesler.zil_cal(False)
 
 
 def main():
@@ -253,8 +558,12 @@ def main():
     except dbus.DBusException as e:
         gunluk("oturum veriyolu yok:", e.get_dbus_message())
         return 1
-    _servis = Servis()      # noqa: F841
-    GLib.MainLoop().run()
+    servis = Servis()
+    dongu = GLib.MainLoop()
+    for s in (signal.SIGTERM, signal.SIGINT):       # güncellemede donmuş kart ve açık temizleyici kalmasın
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, s, dongu.quit)
+    dongu.run()
+    servis.kapan()
     return 0
 
 

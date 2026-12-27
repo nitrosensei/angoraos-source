@@ -32,6 +32,19 @@ cat > "$R/usr/share/dbus-1/services/org.angoraos.Erisim.service" <<'EOF'
 Name=org.angoraos.Erisim
 Exec=/usr/lib/angora/angora-erisim hizmet
 EOF
+# Doğal konuşma sesi hizmeti (bin/angora-ses; modeli angora-ses-modeli paketi getirir). İstek gelince açılır, boşta kapanır.
+mkdir -p "$R/usr/lib/systemd/user"
+cat > "$R/usr/lib/systemd/user/angora-ses.service" <<'EOF'
+[Unit]
+Description=Angora doğal konuşma sesi
+ConditionPathExists=/usr/share/angora/ses/onnx/vector_estimator.onnx
+
+[Service]
+ExecStart=/usr/lib/angora/angora-ses hizmet
+StandardError=null
+MemoryMax=2G
+NoNewPrivileges=yes
+EOF
 # Konuşma sesi: speech-dispatcher, varsayılan dil Türkçe, çıkış PipeWire (pulse). Doğal Türkçe ses (Piper,
 # distro/modeller/kur.sh kurar) varsa varsayılan odur (seçili metni okuma, giriş ekranı, uygulamalar); Sesli Anlatım
 # (Orca) ve yazarken seslendirme anında tepki için espeak-ng kullanır (angora/erisim.py). Piper yoksa her şey espeak-ng.
@@ -132,11 +145,62 @@ RestartSec=3
 WantedBy=graphical-session.target
 EOF2
 ln -sf ../angora-arama.service "$R/usr/lib/systemd/user/graphical-session.target.wants/angora-arama.service"
-for a in kabuk ayarlar dosyalar magaza kurulum yardimci kilit emoji memoji gorev performans yedek ekran muzik ev uzak kisiler mesajlar anahtar takvim hatirlatici notlar metin whatsapp saat hesap kamera fotograflar; do
+# Dahili hoparlör gürlüğü (bin/angora-ses-gur): Windows'ta üreticinin ses yazılımının yaptığı iş; swh-plugins kullanır
+cat > "$R/usr/lib/systemd/user/angora-ses-gur.service" <<'EOF2'
+[Unit]
+Description=AngoraOS hoparlör iyileştirme (dahili hoparlörde gürlük ve netlik)
+After=pipewire.service wireplumber.service pipewire-pulse.service
+PartOf=graphical-session.target
+ConditionPathExists=/usr/lib/ladspa/fast_lookahead_limiter_1913.so
+
+[Service]
+ExecStart=/usr/lib/angora/angora-ses-gur
+Restart=on-failure
+RestartSec=5
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target
+EOF2
+ln -sf ../angora-ses-gur.service "$R/usr/lib/systemd/user/graphical-session.target.wants/angora-ses-gur.service"
+for a in kabuk ayarlar dosyalar magaza kurulum yardimci kilit emoji memoji gorev performans yedek ekran muzik ev uzak kisiler mesajlar anahtar takvim hatirlatici notlar metin whatsapp saat hesap kamera fotograflar kalem webuyg windows appimage tasi gorusme telefon-kurtarma; do
   printf '#!/bin/sh\nexec /usr/bin/python3 -m angora.calistir %s "$@"\n' "$a" > "$R/usr/bin/angora-$a"
   chmod 755 "$R/usr/bin/angora-$a"
 done
+# Kabuk kendi çalıştırılabilir dosyasıyla açılır (kwin/baslatici): KWin, pencere yönetimi iznini (küçültme efektinin
+# Dock'taki hedefi) yalnız ona verir. Dosya yoksa ya da bu Python sürümüyle açılmıyorsa python3 kullanılır.
+cat > "$R/usr/bin/angora-kabuk" <<'EOF'
+#!/bin/sh
+K=/usr/lib/angora/angora-kabuk
+[ -x "$K" ] && "$K" -c 'import PySide6.QtCore' 2>/dev/null && exec "$K" -m angora.calistir kabuk "$@"
+exec /usr/bin/python3 -m angora.calistir kabuk "$@"
+EOF
+cat > "$R/usr/share/applications/org.angoraos.kabuk.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Angora Kabuk
+Exec=/usr/lib/angora/angora-kabuk
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+EOF
+# KDE'nin uygulama dizini (ksycoca) yalnız bir menü dosyasında geçen .desktop'ları içerir; Plasma kurulu olmadığı için bu
+# dosya yoktu, dizin boştu ve KWin yukarıdaki izni (krdp'ninkini de) göremiyordu.
+if [ ! -e "$R/etc/xdg/menus/applications.menu" ]; then
+  mkdir -p "$R/etc/xdg/menus"
+  cat > "$R/etc/xdg/menus/applications.menu" <<'EOF'
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN" "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Applications</Name>
+  <DefaultAppDirs/>
+  <DefaultDirectoryDirs/>
+  <Include><All/></Include>
+</Menu>
+EOF
+  chmod 644 "$R/etc/xdg/menus/applications.menu"
+fi
 mkdir -p "$R/usr/share/icons/hicolor/scalable/apps"; cp "$D"/simgeler/scalable/apps/*.svg "$R/usr/share/icons/hicolor/scalable/apps/"
+# Koyu sürümler: image://simge "koyu" seçeneğiyle buradan okur (Ayarlar → Görünüm → Simge görünümü)
+mkdir -p "$R/usr/share/angora/koyu"; cp "$D"/simgeler/koyu/*.svg "$R/usr/share/angora/koyu/"
 command -v chroot >/dev/null && chroot "$R" gtk-update-icon-cache -qf /usr/share/icons/hicolor 2>/dev/null || true
 # Uygulama simgesi: siyah yuvarlak kare üstünde beyaz Angora logosu
 LOGO="$D/../branding/logo/angoraos-logo-beyaz.svg"
@@ -170,14 +234,33 @@ echo "MimeType=inode/directory;" >> "$R/usr/share/applications/angora-dosyalar.d
 uyg angora-ayarlar "Sistem Ayarları" "Bilgisayarınızı kişiselleştirin" "angora-ayarlar" "angora-ayarlar" "Settings;System;"
 echo "Keywords=ayar;tercih;wifi;bluetooth;ses;ekran;duvar;klavye;" >> "$R/usr/share/applications/angora-ayarlar.desktop"
 uyg angora-magaza "Mağaza" "Uygulama bulun ve yükleyin" "angora-magaza" "angora-magaza %f" "System;PackageManager;"
-echo "Keywords=uygulama;yükle;indir;app;store;flatpak;deb;paket;" >> "$R/usr/share/applications/angora-magaza.desktop"
+echo "Keywords=uygulama;yükle;indir;app;store;flatpak;oyun;steam;proton;windows;exe;web uygulaması;appimage;deb;paket;" >> "$R/usr/share/applications/angora-magaza.desktop"
 # Harici .deb paketleri Mağaza ile açılır (onay penceresi + bağımlılıklarıyla kurulum)
 echo "MimeType=application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;" >> "$R/usr/share/applications/angora-magaza.desktop"
+echo "Actions=oyun;web;" >> "$R/usr/share/applications/angora-magaza.desktop"
+printf '\n[Desktop Action oyun]\nName=Oyun ve Windows\nExec=angora-magaza --oyun\n\n[Desktop Action web]\nName=Web Uygulamaları\nExec=angora-magaza --web\n' >> "$R/usr/share/applications/angora-magaza.desktop"
+# Oyun ve Windows Merkezi: Launchpad'de ayrı giriş (Mağaza'nın sayfası; Dock'ta Mağaza penceresiyle birleşir)
+uyg angora-oyun-merkezi "Oyun ve Windows" "Steam, Proton, Heroic, Lutris; Windows programları ve oyun ayarları" "applications-games" "angora-magaza --oyun" "Game;"
+echo "Keywords=oyun;steam;proton;heroic;lutris;epic;gog;windows;exe;wine;mangohud;gamemode;gaming;" >> "$R/usr/share/applications/angora-oyun-merkezi.desktop"
+sed -i 's/^StartupWMClass=angora-oyun-merkezi$/StartupWMClass=angora-magaza/' "$R/usr/share/applications/angora-oyun-merkezi.desktop"
+# Windows programları (.exe/.msi) Dosyalar'da çift tıklanınca Proton ile (bin/angora-proton, angora/windows_arka.py);
+# AppImage'lar ad/simge gösterilip Launchpad'e eklenir (angora/appimage_arka.py). Web uygulamaları: angora-webuyg <kimlik>.
+uyg angora-windows "Windows Programı" "Windows programlarını Proton ile çalıştırın" "wine" "angora-windows %f" "System;Emulator;"
+echo "NoDisplay=true" >> "$R/usr/share/applications/angora-windows.desktop"
+echo "MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-ms-ne-executable;application/x-msi;application/x-ms-installer;application/x-bat;" >> "$R/usr/share/applications/angora-windows.desktop"
+uyg angora-appimage "AppImage" "AppImage uygulamalarını açın ve Uygulamalar'a ekleyin" "application-x-executable" "angora-appimage %f" "System;"
+echo "NoDisplay=true" >> "$R/usr/share/applications/angora-appimage.desktop"
+echo "MimeType=application/vnd.appimage;application/x-iso9660-appimage;" >> "$R/usr/share/applications/angora-appimage.desktop"
+uyg angora-webuyg "Web Uygulaması" "Mağaza'dan eklenen web uygulamaları" "applications-internet" "angora-webuyg" "Network;"
+echo "NoDisplay=true" >> "$R/usr/share/applications/angora-webuyg.desktop"
 uyg angora-kurulum "AngoraOS'u Yükle" "AngoraOS'u bu bilgisayara kurun" "angora-kurulum" "angora-kurulum" "System;"
 rm -f "$R/usr/share/applications/angora-hosgeldin.desktop" "$R/usr/bin/angora-hosgeldin"
 uyg angora-yardimci "Kurulum Yardımcısı" "AngoraOS ilk açılış" "angora-yardimci" "angora-yardimci" "System;"
 echo "NoDisplay=true" >> "$R/usr/share/applications/angora-yardimci.desktop"
 uyg angora-memoji "Memoji Stüdyosu" "Kendi Memoji'nizi oluşturun; çıkartma ve profil resmi olarak kullanın" "angora-memoji" "angora-memoji" "Graphics;Utility;"
+# Bağlı telefondaki arama (bildirimden açılır; Launchpad'de görünmez)
+uyg angora-gorusme "Görüşme" "Telefon görüşmesi" "call-start" "angora-gorusme" "Network;"
+echo "NoDisplay=true" >> "$R/usr/share/applications/angora-gorusme.desktop"
 uyg angora-gorev "Görev Yöneticisi" "İşlemleri, performansı, başlangıç uygulamalarını ve hizmetleri yönetin" "angora-gorev" "angora-gorev" "System;Monitor;"
 echo "Keywords=görev;işlem;süreç;performans;cpu;bellek;disk;hizmet;task;manager;process;" >> "$R/usr/share/applications/angora-gorev.desktop"
 uyg angora-performans "Performans" "Sıcaklık, fanlar, güç modu ve oyun hızlandırıcı" "angora-performans" "angora-performans" "System;Monitor;Settings;"
@@ -218,8 +301,16 @@ AVEOF
 mkdir -p "$R/usr/share/angora/ev" && cp "$D"/simgeler/ev/* "$R/usr/share/angora/ev/"
 uyg angora-donanim-testi "Donanım Testi" "Ekranı, dokunmatiği, tuşları, sesi, algılayıcıları ve pili deneyin" "/usr/share/angora/uygulamalar/donanim-testi/simge.svg" "python3 /usr/share/angora/uygulamalar/donanim-testi/calistir.py" "System;Monitor;"
 echo "Keywords=donanım;test;tanı;ekran;dokunmatik;ölü piksel;hoparlör;mikrofon;titreşim;algılayıcı;sensör;pil;hardware;" >> "$R/usr/share/applications/angora-donanim-testi.desktop"
+# Masaüstünde Launchpad'de görünmez (Emre, 2026-12-22); program yerinde durur. Tablette görünür: Angora Kurtarma'daki
+# "Kurtarmada Test Et" bu uygulamadan açılır (mobil kabuk-kur.sh ">>" sonrası boşluksuz bu satırı almaz).
+echo "NoDisplay=true" >>"$R/usr/share/applications/angora-donanim-testi.desktop"
 uyg angora-yedek "Yedekleme" "Dosyalarınızı buluta, NAS'a veya harici diske yedekleyin" "angora-yedek" "angora-yedek" "Utility;Archiving;"
 echo "Keywords=yedek;yedekleme;bulut;google drive;onedrive;dropbox;rclone;backup;sync;" >> "$R/usr/share/applications/angora-yedek.desktop"
+uyg angora-tasi "Windows'tan Taşı" "Windows'taki dosyalarınızı, yer imlerinizi ve duvar kâğıdınızı getirin" "angora-tasi" "angora-tasi" "Utility;"
+echo "Keywords=windows;taşı;aktar;geçiş;belgeler;yer imleri;chrome;edge;migrate;import;" >> "$R/usr/share/applications/angora-tasi.desktop"
+# Telefon Kurtarma: iPhone/Android durumu ve yedeği
+uyg angora-telefon-kurtarma "Telefon Kurtarma" "iPhone ve Android telefonunuzun durumuna bakın, bilgisayara yedekleyin" "angora-telefon-kurtarma" "angora-telefon-kurtarma" "Utility;System;"
+echo "Keywords=telefon;iphone;android;yedek;kurtarma;fastboot;recovery;pil sağlığı;usb;adb;samsung;xiaomi;phone;backup;" >> "$R/usr/share/applications/angora-telefon-kurtarma.desktop"
 # Papirus'ta olmayan servis logoları (İnternet Hesapları ve Yedekleme)
 mkdir -p "$R/usr/share/angora/servis" && cp "$D"/simgeler/servis/*.svg "$R/usr/share/angora/servis/"
 # Aygıt simgeleri (disk, telefon) ve hiçbir simge bulunamadığında kullanılan genel simgeler (uygulama/dosya/klasör)
@@ -229,6 +320,11 @@ cp "$D"/simgeler/aygit/*.svg "$R/usr/share/angora/aygit/"; cp "$D"/simgeler/gene
 mkdir -p "$R/usr/share/angora/kurtarma" && cp "$D"/simgeler/kurtarma/*.svg "$R/usr/share/angora/kurtarma/"
 uyg angora-ekran "Ekran Alıntısı" "Ekran görüntüsü ve ekran kaydı (Meta+Shift+S)" "angora-ekran" "angora-ekran" "Utility;Graphics;"
 echo "Keywords=ekran;görüntü;alıntı;screenshot;kayıt;video;snipping;" >> "$R/usr/share/applications/angora-ekran.desktop"
+# Okul: Angora Kalem (ekranın üstüne çizim; Meta+Shift+P gizler/gösterir) ve EBA bağlantısı (Ayarlar → Okul ve Eğitim)
+uyg angora-kalem "Angora Kalem" "Ekranın üstüne çizin, beyaz ya da kara tahta açın (Meta+Shift+P)" "angora-kalem" "angora-kalem" "Education;Graphics;"
+echo "Keywords=kalem;fatih kalem;çizim;tahta;akıllı tahta;etkileşimli tahta;beyaz tahta;kara tahta;işaretle;sunum;ders;öğretmen;annotate;pen;whiteboard;" >> "$R/usr/share/applications/angora-kalem.desktop"
+uyg angora-eba "EBA" "Eğitim Bilişim Ağı (www.eba.gov.tr)" "applications-education" "xdg-open https://www.eba.gov.tr" "Education;Network;"
+echo "Keywords=eba;eğitim bilişim ağı;meb;ders;okul;canlı ders;öğrenci;öğretmen;" >> "$R/usr/share/applications/angora-eba.desktop"
 uyg angora-muzik "Müzik" "Müziğinizi dinleyin, düzenleyin ve aygıtlarınızla eşzamanlayın" "angora-muzik" "angora-muzik %U" "AudioVideo;Audio;Player;Music;"
 echo "Keywords=müzik;şarkı;albüm;çalma listesi;itunes;spotify;youtube music;mp3;flac;telefon;eşzamanla;" >> "$R/usr/share/applications/angora-muzik.desktop"
 echo "MimeType=audio/mpeg;audio/mp4;audio/x-m4a;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-wav;audio/wav;audio/aac;audio/x-aiff;audio/x-ms-wma;audio/x-mpegurl;audio/mpegurl;audio/x-scpls;" >> "$R/usr/share/applications/angora-muzik.desktop"
@@ -361,6 +457,14 @@ x-scheme-handler/matrix=angora-mesajlar.desktop
 x-scheme-handler/sms=angora-mesajlar.desktop
 x-scheme-handler/smsto=angora-mesajlar.desktop
 x-scheme-handler/whatsapp=angora-whatsapp.desktop
+application/x-ms-dos-executable=angora-windows.desktop
+application/x-msdownload=angora-windows.desktop
+application/x-ms-ne-executable=angora-windows.desktop
+application/x-msi=angora-windows.desktop
+application/x-ms-installer=angora-windows.desktop
+application/x-bat=angora-windows.desktop
+application/vnd.appimage=angora-appimage.desktop
+application/x-iso9660-appimage=angora-appimage.desktop
 text/calendar=angora-takvim.desktop
 x-scheme-handler/https=firefox-esr.desktop
 text/html=firefox-esr.desktop
@@ -377,6 +481,8 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Angora:GNOME XDG_SESSION_DES
 export XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 QT_QPA_PLATFORM="wayland;xcb" QT_QPA_PLATFORMTHEME=kde MOZ_ENABLE_WAYLAND=1
 # Erişilebilirlik: Qt uygulamaları Sesli Anlatım (Orca, AT-SPI) tarafından her zaman okunabilsin
 export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QT_ACCESSIBILITY=1
+# Electron uygulamalarının (Claude vb.) pencere düğmeleri trafik ışığı: GTK 3 modülü, başka süreçte etkisiz
+[ -f /usr/lib/x86_64-linux-gnu/gtk-3.0/modules/libangora-electron.so ] && export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}angora-electron"
 [ -n "$LANG" ] || export LANG=tr_TR.UTF-8
 ICI=/usr/lib/angora/oturum-ici
 [ "$1" = ilk ] && ICI=/usr/lib/angora/ilk-ici
@@ -393,8 +499,18 @@ EOF
 cat > "$R/usr/lib/angora/oturum-ici" <<'EOF'
 #!/bin/sh
 # KWin açıldıktan sonra: yardımcı servisler, (canlı sistemde) kurulum ortamı, kabuk
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME QT_QPA_PLATFORMTHEME 2>/dev/null
-for a in /usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1; do [ -x "$a" ] && "$a" & done
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME QT_QPA_PLATFORMTHEME ${GTK_MODULES:+GTK_MODULES} 2>/dev/null
+# Ayar/ekran paylaşımı portalı girişte, bu ortam yazılmadan önce D-Bus'tan uyanıyor (wireplumber çağırıyor) ve
+# XDG_CURRENT_DESKTOP'u boş gördüğü için angora-portals.conf'u okumuyordu: ekran paylaşımı ve ekran görüntüsü arayüzleri
+# hiç yoktu (Chrome günlüğünde "Properties.Get InvalidArgs"). Ortam yokken başlaması koşulla engellenir
+# (xdg-desktop-portal*.service.d/angora.conf); burada doğru ortamla başlatılır.
+# NVIDIA kartı olmayan bilgisayarda GLVND yine de NVIDIA kitaplıklarını yükler. Hep açık duran iki pencere hizmeti
+# (yönetici şifresi, ekran paylaşımı) yalnız Mesa'yı kullanır. Oturumun tamamına verilmez: Flatpak uygulamaları bozulur.
+EGL=""; M=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+[ -f "$M" ] && ! grep -qsx 0x10de /sys/bus/pci/devices/*/vendor && EGL="__EGL_VENDOR_LIBRARY_FILENAMES=$M"
+[ -n "$XDG_RUNTIME_DIR" ] && printf '%s\n' "$EGL" > "$XDG_RUNTIME_DIR/angora-egl.env"
+systemctl --user --no-block restart xdg-desktop-portal.service 2>/dev/null
+for a in /usr/lib/x86_64-linux-gnu/libexec/polkit-kde-authentication-agent-1; do [ -x "$a" ] && env $EGL "$a" & done
 xdg-user-dirs-update 2>/dev/null
 # Ekranın piksel yoğunluğuna göre ölçek (yalnız ilk girişte; sonra Ayarlar → Ekranlar)
 /usr/lib/angora/angora-donanim olcek 2>/dev/null &
@@ -406,12 +522,19 @@ xdg-user-dirs-update 2>/dev/null
 [ -d /run/live/medium ] && python3 -m angora.gizli canli 2>/dev/null &
 # NitroDrop (AirDrop benzeri paylaşım) oturum hizmeti
 systemctl --user start angora-drop.service 2>/dev/null &
+# graphical-session.target bu oturumda etkinleşmez (oturumu systemd açmıyor); ona bağlı kendi hizmetlerimiz burada başlar:
+# gelen arama zili (telefon çalınca) ve dahili hoparlör iyileştirme
+systemctl --user --no-block start angora-arama.service angora-ses-gur.service 2>/dev/null
+# MEB sertifikası açıldı/kapandıysa bu hesabın tarayıcı (NSS) veritabanları eşitlenir (angora/okul.py)
+python3 -m angora.okul esitle >>"$HOME/.cache/angora-okul.log" 2>&1 &
 # Telefon izleyici (iPhone/Android takılınca bildirim, Dosyalar'da Aygıtlar, telefondan internet)
 /usr/lib/angora/angora-telefon >>"$HOME/.cache/angora-telefon.log" 2>&1 &
 # Önceki açılışta çekirdek paniği ya da önceki oturumda KWin çökmesi olduysa, masaüstü açılınca bir kez sade pencere
 /usr/lib/angora/angora-panik bildir >>"$HOME/.cache/angora-panik.log" 2>&1 &
 # Kendi çerçevesini çizen uygulamalar (Chrome ailesi, Flatpak dahil) AngoraOS pencere tasarımına uydurulur
 /usr/lib/angora/angora-uygulama-uyum oturum >>"$HOME/.cache/angora-uyum.log" 2>&1 &
+# Oyun: Steam Play (Proton) tüm oyunlar için açık (bir kez, Steam kapalıyken) ve GE-Proton sürümleri Steam'e bağlı
+/usr/lib/angora/angora-proton hazirla >>"$HOME/.cache/angora-proton.log" 2>&1 &
 # KWin giriş aygıtlarını (fare/klavye) hazırlamadan açılan istemci girdi alamıyor: kısa bekleme
 sleep 2
 # Kurulum ortamı (ISO): masaüstü yerine doğrudan kurulum açılır; "Kurmadan Dene" (çıkış kodu 3) masaüstüne geçer
@@ -421,6 +544,11 @@ if [ -d /run/live/medium ] && [ ! -e "${XDG_RUNTIME_DIR:-/tmp}/angora-dene" ]; t
     [ $? -eq 3 ] && { touch "${XDG_RUNTIME_DIR:-/tmp}/angora-dene"; break; }
     sleep 1
   done
+fi
+# Kurulum Yardımcısı'nda "Windows'tan Taşı'yı aç" seçildiyse ilk girişte bir kez (kabuk açıldıktan sonra)
+if [ -e "$HOME/.config/angora/windows-tasi-ac" ]; then
+  rm -f "$HOME/.config/angora/windows-tasi-ac"
+  (sleep 8; exec /usr/bin/angora-tasi) >>"$HOME/.cache/angora-tasi.log" 2>&1 &
 fi
 # Kabuk çökerse sessizce yeniden başlat (oturum kapanmasın). İki dakikada üç kez çökerse kullanıcıya bir kez
 # sade uyarı (angora-panik kabuk) çıkar ve yeniden başlatmalar arası bekleme uzar (döngü işlemciyi yormasın).
@@ -443,7 +571,7 @@ EOF
 cat > "$R/usr/lib/angora/ilk-ici" <<'EOF'
 #!/bin/sh
 # İlk açılış: Kurulum Yardımcısı (Merhaba → dil → bölge → ağ → hesap → görünüm)
-dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME QT_QPA_PLATFORMTHEME 2>/dev/null
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME QT_QPA_PLATFORMTHEME ${GTK_MODULES:+GTK_MODULES} 2>/dev/null
 /usr/lib/angora/angora-donanim olcek 2>/dev/null &
 # Sanal makinede pencere boyutlanınca ekran çözünürlüğü ona uyar (gerçek bilgisayarda hemen çıkar)
 /usr/lib/angora/angora-vm-ekran 2>/dev/null &
@@ -479,12 +607,15 @@ EOF
 # tüm uygulamalar (Qt/KDE, Electron, Java, Wine, X11) trafik ışıklarıyla açılır.
 # Derleme ortamı kök dosya sistemiyle aynı Debian sürümü olmalı (ABI). Araçlar yoksa kurulur.
 DEKOR_DIZIN="$R/usr/lib/x86_64-linux-gnu/qt6/plugins/org.kde.kdecoration3"
+GTK3_MODUL="$R/usr/lib/x86_64-linux-gnu/gtk-3.0/modules"
 # Paketle güncellemede (angora-masaustu postinst) derleyici yok: aşağıdaki üç parça paketle hazır gelir
 # (distro/paket/paketle.sh aynı cmake adımlarıyla derler). Olmayan parça ISO'daki gibi atlanır.
 if [ -n "${ANGORA_DERLENMIS:-}" ]; then
   H="$ANGORA_DERLENMIS"
   if [ -f "$H/org.angoraos.decoration.so" ]; then install -Dm644 "$H/org.angoraos.decoration.so" "$DEKOR_DIZIN/org.angoraos.decoration.so"; fi
   if [ -f "$H/angora-ekran-ayna" ]; then install -Dm755 "$H/angora-ekran-ayna" "$R/usr/bin/angora-ekran-ayna"; fi
+  if [ -f "$H/angora-kabuk" ]; then install -Dm755 "$H/angora-kabuk" "$R/usr/lib/angora/angora-kabuk"; fi
+  if [ -f "$H/libangora-electron.so" ]; then install -Dm644 "$H/libangora-electron.so" "$GTK3_MODUL/libangora-electron.so"; fi
   if [ -f "$H/bulanik/libangorabulanik.so" ]; then
     mkdir -p "$R/usr/share/angora/qml/org/angoraos/bulanik"; install -m644 "$H"/bulanik/* "$R/usr/share/angora/qml/org/angoraos/bulanik/"
   fi
@@ -508,7 +639,7 @@ else
 fi
 # Buzlu cam: KWin gerçek bulanıklık ipucu için QML eklentisi (kwin/bulanik → import org.angoraos.bulanik).
 # Derlenemezse Angora/Bulanik.qml sessizce hiçbir şey yapmaz, paneller opak kalır.
-[ -f /usr/include/KF6/KWindowSystem/KWindowEffects ] || DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libkf6windowsystem-dev qt6-declarative-dev >/dev/null 2>&1 || true
+{ [ -f /usr/include/KF6/KWindowSystem/KWindowEffects ] && [ -d /usr/lib/x86_64-linux-gnu/cmake/KWayland ]; } || DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libkf6windowsystem-dev qt6-declarative-dev kwayland-dev >/dev/null 2>&1 || true
 rm -rf /tmp/angora-bulanik
 if cmake -S "$D/kwin/bulanik" -B /tmp/angora-bulanik -DCMAKE_BUILD_TYPE=Release >/tmp/angora-bulanik.log 2>&1 && make -C /tmp/angora-bulanik >>/tmp/angora-bulanik.log 2>&1; then
   mkdir -p "$R/usr/share/angora/qml/org/angoraos/bulanik"
@@ -517,6 +648,15 @@ if cmake -S "$D/kwin/bulanik" -B /tmp/angora-bulanik -DCMAKE_BUILD_TYPE=Release 
 else
   echo "UYARI: bulanıklık eklentisi derlenemedi (/tmp/angora-bulanik.log); paneller bulanıksız"
 fi
+# Kabuk başlatıcısı (kwin/baslatici)
+command -v python3-config >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-dev gcc >/dev/null 2>&1 || true
+gcc -O2 $(python3-config --includes) "$D/kwin/baslatici/angora-kabuk.c" -o /tmp/angora-kabuk-ikili $(python3-config --ldflags --embed) 2>/tmp/angora-kabuk.log \
+  && install -Dm755 /tmp/angora-kabuk-ikili "$R/usr/lib/angora/angora-kabuk" \
+  || echo "UYARI: kabuk başlatıcısı derlenemedi (/tmp/angora-kabuk.log); küçültme efekti Dock simgesini hedeflemez"
+# Electron uygulamalarının pencere düğmeleri (electron/angora-electron.c; geliştirme paketi gerekmez)
+gcc -shared -fPIC -O2 -o /tmp/libangora-electron.so "$D/electron/angora-electron.c" 2>/tmp/angora-electron.log \
+  && install -Dm644 /tmp/libangora-electron.so "$GTK3_MODUL/libangora-electron.so" \
+  || echo "UYARI: Electron modülü derlenemedi (/tmp/angora-electron.log); Claude gibi uygulamaların düğmeleri gri kalır"
 fi   # ANGORA_DERLENMIS
 # Kapak kapanınca: harici ekran takılıysa (ya da yuvadaysa) uyumaz, iş harici ekranda sürer (KWin dahili ekranı kapatır)
 mkdir -p "$R/etc/systemd/logind.conf.d"
@@ -525,15 +665,39 @@ printf '[Login]\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\n
 # klavyesi ve güç düğmesi zaten uyandırır.
 mkdir -p "$R/etc/udev/rules.d"
 cat > "$R/etc/udev/rules.d/90-angora-uyandirma.rules" <<'EOF'
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="03", ATTR{bInterfaceProtocol}=="01|02", RUN+="/bin/sh -c 'w=/sys$env{DEVPATH}/../power/wakeup; [ -w $w ] && echo enabled > $w'"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="03", ATTR{bInterfaceProtocol}=="01|02", RUN+="/bin/sh -c 'w=/sys$env{DEVPATH}/../power/wakeup; [ -w $$w ] && echo enabled > $$w'"
 EOF
 # Parmak izi okuyucu uyutulmaz: libfprint okuyucular için USB otomatik uykuyu açar (hwdb: ID_AUTOSUSPEND=1 +
 # ID_PERSIST=0, yalnız onun dosyası ikisini birlikte yazar). Dizüstü okuyucuların (Goodix, Elan…) bir kısmı bu
 # uykudan düzgün uyanmaz: fprintd "okuyucu çıkarıldı" (verify-disconnected) der, okuma yarıda kalır. Windows
 # sürücüsü okuyucuyu uyutmaz; burada da 60-autosuspend.rules'tan sonra güç yönetimi "on" yapılır.
+# iPhone kablo hizmeti bekçisi (bin/angora-usbmuxd-bekci): usbmuxd takılan telefonu kaybederse yeniden başlatır; telefon
+# takılıyken çalışır, çıkınca biter.
+cat > "$R/etc/udev/rules.d/90-angora-usbmuxd.rules" <<'EOF'
+ACTION=="add|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}=="5ac/12[9a]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="angora-usbmuxd-bekci.service"
+EOF
+cat > "$R/etc/systemd/system/angora-usbmuxd-bekci.service" <<'EOF'
+[Unit]
+Description=iPhone kablo hizmeti bekçisi (usbmuxd)
+ConditionPathExists=/usr/sbin/usbmuxd
+ConditionPathExists=/usr/bin/idevice_id
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/angora/angora-usbmuxd-bekci
+Nice=10
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+EOF
 cat > "$R/etc/udev/rules.d/90-angora-parmak-izi.rules" <<'EOF'
 ACTION=="add|change|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_AUTOSUSPEND}=="1", ENV{ID_PERSIST}=="0", TEST=="power/control", ATTR{power/control}="on"
 EOF
+# Eski libfprint'in kaydettiği, hiç tanınamayacak parmak izleri: kayıtları yalnız kök okur, fprintd başlarken taranır ve
+# Ayarlar "yeniden kaydedin" der. "+-": fprintd'nin kısıtlarından bağımsız; başarısızlığı hizmeti engellemez.
+mkdir -p "$R/etc/systemd/system/fprintd.service.d"
+printf '[Service]\nExecStartPre=+-/usr/bin/timeout 5 /usr/lib/angora/angora-parmak tara\n' > "$R/etc/systemd/system/fprintd.service.d/angora.conf"
 if [ "$R" = / ] && command -v udevadm >/dev/null; then
   udevadm control --reload 2>/dev/null || true
   udevadm trigger --subsystem-match=usb --action=change 2>/dev/null || true
@@ -707,6 +871,10 @@ gtk-sound-theme-name=angora
 gtk-enable-event-sounds=true
 EOF
 done
+# Electron pencere düğmelerinin renkli yuvarlakları (yalnız angora-electron modülü kullanır; electron/angora-electron.c)
+install -Dm644 "$D/electron/index.theme" "$R/usr/share/icons/AngoraElectron/index.theme"
+mkdir -p "$R/usr/share/icons/AngoraElectron/simge"
+install -m644 "$D"/electron/simge/*.svg "$R/usr/share/icons/AngoraElectron/simge/"
 mkdir -p "$R/etc/dconf/profile" "$R/etc/dconf/db/local.d"
 printf 'user-db:user\nsystem-db:local\n' > "$R/etc/dconf/profile/user"
 cat > "$R/etc/dconf/db/local.d/00-angora" <<'EOF'
@@ -742,6 +910,24 @@ org.freedesktop.impl.portal.Settings=angora;gtk
 org.freedesktop.impl.portal.Screenshot=kde
 org.freedesktop.impl.portal.ScreenCast=kde
 org.freedesktop.impl.portal.RemoteDesktop=kde
+org.freedesktop.impl.portal.Secret=gnome-keyring
+EOF
+# Portal, oturum ortamı (WAYLAND_DISPLAY) yazılmadan D-Bus'tan uyanırsa GTK arka ucu ekransız açılıp düşüyor; D-Bus o
+# başarısız başlatmayı bekletirken sonraki istekler 25'er saniye takılıyordu. Ortam gelene kadar hiç başlamaz.
+for h in xdg-desktop-portal xdg-desktop-portal-gtk plasma-xdg-desktop-portal-kde; do
+  mkdir -p "$R/usr/lib/systemd/user/$h.service.d"
+  printf '[Unit]\nConditionEnvironment=|WAYLAND_DISPLAY\nConditionEnvironment=|DISPLAY\n' > "$R/usr/lib/systemd/user/$h.service.d/angora.conf"
+done
+# KDE arka ucu ekran paylaşımı/görüntüsü arayüzlerini yalnız masaüstü adı "KDE" ise açar; pencerelerinin istediği QML
+# parçaları plasma-workspace'tedir (kurulu değil), küçük karşılıkları desktop/qml/portal'da ve yalnız bu hizmet görür.
+mkdir -p "$R/usr/lib/systemd/user/plasma-xdg-desktop-portal-kde.service.d"
+cat > "$R/usr/lib/systemd/user/plasma-xdg-desktop-portal-kde.service.d/angora.conf" <<'EOF'
+[Unit]
+ConditionEnvironment=|WAYLAND_DISPLAY
+ConditionEnvironment=|DISPLAY
+[Service]
+Environment=XDG_CURRENT_DESKTOP=KDE QML_IMPORT_PATH=/usr/share/angora/qml/portal
+EnvironmentFile=-%t/angora-egl.env
 EOF
 # Pencere düğmeleri: macOS trafik ışıkları (GTK3, GTK4/libadwaita; Firefox da GTK3 stilini kullanır)
 cat > "$R/usr/share/angora/gtk.css" <<'EOF'
@@ -765,7 +951,10 @@ windowcontrols > button:hover, windowcontrols > button:active,
 button.titlebutton:hover, button.titlebutton:active { background: none; box-shadow: none; }
 window:backdrop windowcontrols > button > image, window:backdrop button.titlebutton > image { background-color: rgba(128,128,128,0.45); }
 EOF
-for v in 3.0 4.0; do mkdir -p "$R/etc/skel/.config/gtk-$v"; rm -f "$R/etc/skel/.config/gtk-$v/gtk.css"; ln -s /usr/share/angora/gtk.css "$R/etc/skel/.config/gtk-$v/gtk.css"; done
+# GTK 3 border-spacing ve -gtk-icon-size özelliklerini tanımaz (her uygulama günlüğe uyarı yazıyordu): ona ayrı kopya
+sed 's/border-spacing: 0; //; s/-gtk-icon-size: 10px; //' "$R/usr/share/angora/gtk.css" > "$R/usr/share/angora/gtk3.css"
+for v in 3 4; do mkdir -p "$R/etc/skel/.config/gtk-$v.0"; rm -f "$R/etc/skel/.config/gtk-$v.0/gtk.css"; done
+ln -s /usr/share/angora/gtk3.css "$R/etc/skel/.config/gtk-3.0/gtk.css"; ln -s /usr/share/angora/gtk.css "$R/etc/skel/.config/gtk-4.0/gtk.css"
 # Firefox: koyu, sol trafik ışıkları, sekmeler başlık çubuğunda
 FFD="$R/usr/lib/firefox-esr"
 mkdir -p "$R/etc/firefox-esr" "$FFD/browser/defaults/profile/chrome"
@@ -977,9 +1166,9 @@ echo uinput > "$R/etc/modules-load.d/angora.conf"
 # pam_gnome_keyring: ekran kilidi ya da Anahtar Zinciri şifreyle açılınca giriş anahtarlığı da açılır (otomatik girişte
 # anahtarlık kilitli başlar; yoksa hesap şifresiyle kurulur). "-" modül yoksa sessizce atlanır.
 printf '#%%PAM-1.0\n@include common-auth\n-auth optional pam_gnome_keyring.so\n@include common-account\n' > "$R/etc/pam.d/angora-kilit"
-# Parmak izi (fprintd + libpam-fprintd). common-auth'a GİRMEZ: giriş ekranı (SDDM) her zaman şifreyle açılır ki
-# anahtarlık (kayıtlı şifreler) açılsın (macOS: yeniden başlatınca önce parola); kilit ekranı parmak izini
-# angora-parmak ile şifreyle aynı anda bekler. Parmak izi yalnız yönetici onayında (sudo, sudo -i, polkit) PAM'den
+# Parmak izi (fprintd + libpam-fprintd). common-auth'a GİRMEZ: PAM konuşması sıralıdır, parola alanı parmak beklerken
+# kilitlenirdi. Kilit ekranı angora-parmak ile, giriş ekranı (SDDM) angora-giris-parmak hizmetiyle parmağı parolayla
+# aynı anda bekler. Parmak iziyle açılan oturumda anahtarlık kilitli kalır, gerekince şifre bir kez sorulur. Parmak izi yalnız yönetici onayında (sudo, sudo -i, polkit) PAM'den
 # sorulur ve yalnız Ayarlar → Parmak İzi ve Şifre'de "Yönetici onayı"nı açan kullanıcıya (liste:
 # /etc/angora/parmak-izi-yonetici). Parmak izi tanınmaz, zaman aşımına uğrar, okuyucu/modül yoksa ya da liste
 # okunamazsa common-auth (şifre) çalışır: parmak izi hiçbir koşulda girişi engellemez.
@@ -998,6 +1187,29 @@ for f in sudo sudo-i polkit-1; do
     sed -i '0,/^@include common-auth/s//@include angora-parmak-izi\n@include common-auth/' "$P"
   fi
 done
+# Giriş ekranı: hizmeti SDDM'nin giriş ekranı oturumu başlatır; tanınan parmağın tek kullanımlık onayını sddm yığını tüketir
+cat > "$R/usr/lib/systemd/system/angora-giris-parmak.service" <<'EOF'
+[Unit]
+Description=AngoraOS giriş ekranında parmak izi
+
+[Service]
+ExecStart=/usr/lib/angora/angora-giris-parmak izle
+RuntimeDirectory=angora-giris
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateNetwork=yes
+EOF
+mkdir -p "$R/etc/sddm.conf.d"
+printf '[General]\n# Tema parmak izi durumunu /run/angora-giris/durum.json dosyasindan okur\nGreeterEnvironment=QML_XHR_ALLOW_FILE_READ=1\n' > "$R/etc/sddm.conf.d/20-angora-parmak.conf"
+P="$R/etc/pam.d/sddm"
+if [ -f "$P" ] && ! grep -q angora-giris-parmak "$P"; then
+  sed -i '0,/^@include common-auth/s//auth    [success=done default=ignore] pam_exec.so quiet \/usr\/lib\/angora\/angora-giris-parmak onay\n@include common-auth/' "$P"
+fi
+P="$R/etc/pam.d/sddm-greeter"
+if [ -f "$P" ] && ! grep -q angora-giris-parmak "$P"; then
+  printf '\n# AngoraOS: parmak izi giriş ekranı açılınca beklenmeye başlar\nsession optional        pam_exec.so quiet type=open_session /usr/bin/systemctl start --no-block angora-giris-parmak.service\n' >> "$P"
+fi
 # libpam-fprintd'nin pam-auth-update profili kapalı kalsın (açılırsa giriş ve kilit ekranı parmak izi bekleyip takılır)
 if command -v chroot >/dev/null && [ -x "$R/usr/sbin/pam-auth-update" ] && grep -q pam_fprintd "$R/etc/pam.d/common-auth" 2>/dev/null; then
   chroot "$R" pam-auth-update --package --remove fprintd || true
@@ -1025,6 +1237,28 @@ cat > "$R/usr/share/polkit-1/actions/org.angoraos.yonetici.policy" <<'POL'
     <message>Authentication is required to install AngoraOS</message>
     <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/angora/angora-kur</annotate>
+  </action>
+</policyconfig>
+POL
+
+# ── Okul ve Eğitim (bin/angora-okul): MEB sertifikası, Sınıf kipi ──
+# Sertifika dosyası SHA-256 ile sabitlenmiştir (angora/okul.py); yardımcı değişmiş dosyayı kurmaz. Varsayılan kapalı.
+mkdir -p "$R/usr/share/angora/okul"
+install -m644 "$D/okul/meb-fatihca.crt" "$R/usr/share/angora/okul/meb-fatihca.crt"
+cat > "$R/usr/share/polkit-1/actions/org.angoraos.okul.policy" <<'POL'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>AngoraOS</vendor>
+  <vendor_url>https://angora.org.tr</vendor_url>
+  <action id="org.angoraos.okul">
+    <description>Change school settings (MEB certificate, classroom mode)</description>
+    <description xml:lang="tr">Okul ayarlarını değiştir (MEB sertifikası, Sınıf kipi)</description>
+    <message>Authentication is required to change school settings</message>
+    <message xml:lang="tr">Okul ayarlarını değiştirmek için yönetici parolasını girin</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/angora/angora-okul</annotate>
   </action>
 </policyconfig>
 POL
@@ -1064,9 +1298,13 @@ ExecStartPre=/bin/sleep 1
 ExecStart=/usr/lib/angora/angora-performans oto
 
 [Install]
-WantedBy=multi-user.target
+# graphical.target: power-profiles-daemon multi-user.target'tan SONRA başlıyor; multi-user'a bağlıyken
+# (Before=multi-user + After=ppd) açılışta döngü oluşuyor, systemd ikisinden birini atıyordu
+WantedBy=graphical.target
 EOF
-ln -sf ../angora-performans.service "$R/etc/systemd/system/multi-user.target.wants/angora-performans.service"
+rm -f "$R/etc/systemd/system/multi-user.target.wants/angora-performans.service"
+mkdir -p "$R/etc/systemd/system/graphical.target.wants"
+ln -sf ../angora-performans.service "$R/etc/systemd/system/graphical.target.wants/angora-performans.service"
 cat > "$R/etc/udev/rules.d/90-angora-performans.rules" <<'EOF'
 # AngoraOS Performans: adaptör takılınca/çıkarılınca otomatik güç kuralı yeniden uygulanır (elle seçim varsa o kalır)
 SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains|USB", RUN+="/usr/bin/systemctl --no-block start angora-performans.service"
@@ -1137,6 +1375,22 @@ mkdir -p "$R/var/lib/angora/giris" && chmod 1777 "$R/var/lib/angora/giris"
 cp -r "$D/sddm/angora" "$R/usr/share/sddm/themes/angora"
 # İşletim sistemi ayarları (paket kaynakları, güç, zram, ağ, güncelleme, güvenlik duvarı, GRUB teması…)
 if [ -f "$D/../distro/sistem/kur-sistem.sh" ]; then bash "$D/../distro/sistem/kur-sistem.sh" "$R" || echo "UYARI: sistem ayarları tam uygulanamadı"; fi
+# NVIDIA modüllerinin Güvenli Önyükleme imzası (angora-sistem paketiyle gelir; ISO'da modüller dene.sh'ta imzalanır)
+if [ -d "$D/../distro/nvidia-imza" ]; then
+  rm -rf "$R/usr/share/angora/nvidia-imza"; cp -r "$D/../distro/nvidia-imza" "$R/usr/share/angora/nvidia-imza"
+  python3 "$R/usr/lib/angora/angora-donanim" nvidia-imza --kok "${R%/}/" || echo "UYARI: NVIDIA modülleri imzalanamadı"
+fi
 # Gizlilik: Analiz ve İyileştirmeler + Konum Servisleri (ikisi de varsayılan kapalı)
 bash "$D/gizlilik/kur.sh" "$R" || echo "UYARI: gizlilik altyapısı tam kurulamadı"
+# Mikrofon: ALSA UCM tanımındaki sabit giriş adı (bin/angora-ses-duzelt; paket güncellenince tetikleyici yeniden uygular)
+sh "$D/bin/angora-ses-duzelt" "${R%/}" || echo "UYARI: mikrofon tanımı düzeltilemedi"
+# FluidSynth'in MIDI hizmeti (Lutris bağımlılığı olarak gelir) her oturumda kendiliğinden başlıyor, çalan bir şey yokken
+# hoparlörü sürekli açık tutuyordu: PipeWire "snd_pcm_avail after recover" hataları, boşa pil ve bellek. Kendiliğinden
+# başlamaz; isteyen "systemctl --user enable --now fluidsynth" der (kullanıcının kendi seçimi burada değişmez).
+rm -f "$R/etc/systemd/user/default.target.wants/fluidsynth.service"
+# Kalıpta /usr/share/doc dışlanır (mmdebstrap); Angora'nın dağıttığı model ve seslerin lisans metinleri yine de kurulsun
+mkdir -p "$R/etc/dpkg/dpkg.cfg.d"
+printf 'path-include=/usr/share/doc/angora/*\n' > "$R/etc/dpkg/dpkg.cfg.d/zz-angora"
+# Kuzgun Asistan (Süper+K; isteğe bağlı açılan kullanıcı hizmeti, model ISO'ya girmez): desktop/asistan/README.md
+bash "$D/asistan/kur.sh" "$R" || echo "UYARI: Kuzgun Asistan kurulamadı"
 echo "Angora masaüstü kuruldu: $R"

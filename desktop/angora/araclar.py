@@ -6,6 +6,7 @@ import locale
 import os
 import shlex
 import subprocess
+import urllib.parse
 
 AYAR_DIZINI = os.path.expanduser("~/.config/angora")
 AYAR_DOSYASI = os.path.join(AYAR_DIZINI, "ayarlar.json")
@@ -133,35 +134,29 @@ GIZLI_UYGULAMALAR = {
     "org.qt.linguist", "org.qt.qdbusviewer", "designer-qt6", "assistant-qt6", "linguist-qt6",
     "qdbusviewer-qt6", "org.qt.designer6", "org.qt.assistant6", "org.qt.linguist6", "org.qt.qdbusviewer6",
     "electron", "android-studio",
+    # Sistemle ya da oyun paketiyle gelen teknik araçlar (Lutris'in önerdiği MIDI denetçisi ve winetricks, terminalde
+    # çalışan GPU izleyici): komut olarak dururlar; GPU Görev Yöneticisi'nde ve Performans'ta zaten var
+    "nvtop", "org.rncbc.qsynth", "winetricks",
 }
 GIZLI_ONEKLER = ("python3.", "org.freedesktop.IBus.", "ibus-", "openjdk-", "electron")
 
-# Yalnız ilgili donanım varken görünen girdiler: NVIDIA ayarları NVIDIA ekran kartı yoksa (ör. sanal makine) anlamsız.
+# Yalnız ilgili donanım varken görünen girdiler: NVIDIA ayarları NVIDIA sürücüsü çalışmıyorsa (ör. sanal makine) anlamsız.
+# "AngoraOS'u Yükle" yalnız kurulum belleğinde görünür: kurucu kaydı siliyordu ama ilk güncellemede kur.sh geri getiriyordu.
 NVIDIA_UYGULAMALARI = {"nvidia-settings", "com.nvidia.nvidia-settings"}
 _nvidia_var = None
 
 
-def nvidia_kart_var():
-    """PCI'da NVIDIA (10de) satıcılı bir ekran denetleyicisi (sınıf 0x03xxxx) var mı. Bir kez okunur."""
+def nvidia_calisiyor():
+    """NVIDIA sürücüsü çalışıyor mu (kart varken sürücü yüklenmemişse NVIDIA ayarları boş pencere açar). Bir kez okunur."""
     global _nvidia_var
     if _nvidia_var is None:
-        _nvidia_var = False
-        kok = "/sys/bus/pci/devices"
-        try:
-            for a in os.listdir(kok):
-                try:
-                    with open(os.path.join(kok, a, "vendor")) as f:
-                        satici = f.read().strip().lower()
-                    with open(os.path.join(kok, a, "class")) as f:
-                        sinif = f.read().strip().lower()
-                except OSError:
-                    continue
-                if satici == "0x10de" and sinif.startswith("0x03"):
-                    _nvidia_var = True
-                    break
-        except OSError:
-            pass
+        _nvidia_var = os.path.exists("/proc/driver/nvidia/version")
     return _nvidia_var
+
+
+def canli_ortam():
+    """Kurulum belleğinden (ISO) mi çalışılıyor."""
+    return os.path.isdir("/run/live/medium")
 
 # Türkçe adı olmayan ya da yanlış çevrilmiş girdilerin Launchpad'deki adı (eski ad aramada bulunmaya devam eder)
 TR_ADLAR = {
@@ -170,6 +165,15 @@ TR_ADLAR = {
     "onlyoffice-desktopeditors": "ONLYOFFICE",
     "org.gnome.FileRoller": "Arşiv Yöneticisi",
     "org.gnome.Console": "Terminal",
+    "steam": "Steam",                       # paketin adı "Install Steam"
+    "com.usebottles.bottles": "Bottles",    # çevirisi "şişeler"
+}
+
+
+# Başka projelerin sistem uygulamalarında Angora takımının simgesi (Dock, Launchpad, arama, pencere değiştirici).
+# Paketin .desktop dosyasına dokunulmaz: güncellemede geri gelmez, uygulamanın kendi simgesi GTK içinde aynı kalır.
+SIMGELER = {
+    "org.gnome.Console": "angora-terminal",
 }
 
 
@@ -213,11 +217,15 @@ def masaustu_oku(yol):
     kimlik = os.path.basename(yol)[:-8]
     ad = _yerel(b, "Name") or kimlik
     anahtar = _yerel(b, "Keywords")
+    simge = b.get("Icon", "application-x-executable")
     if not yol.startswith(os.path.expanduser("~/.local/share/applications")):
         if kimlik in GIZLI_UYGULAMALAR or kimlik.startswith(GIZLI_ONEKLER):
             gizli = True
-        if kimlik in NVIDIA_UYGULAMALARI and not nvidia_kart_var():
+        if kimlik in NVIDIA_UYGULAMALARI and not nvidia_calisiyor():
             gizli = True
+        if kimlik == "angora-kurulum" and not canli_ortam():
+            gizli = True
+        simge = SIMGELER.get(kimlik, simge)
         if kimlik in TR_ADLAR and (os.environ.get("LANG") or "tr_TR").startswith("tr"):
             anahtar = ";".join(x for x in (anahtar.rstrip(";"), b.get("Name", ""), ad) if x) + ";"
             ad = TR_ADLAR[kimlik]
@@ -225,7 +233,7 @@ def masaustu_oku(yol):
         "id": kimlik,
         "ad": ad,
         "aciklama": _yerel(b, "Comment") or _yerel(b, "GenericName"),
-        "simge": b.get("Icon", "application-x-executable"),
+        "simge": simge,
         "exec": b.get("Exec", ""),
         "terminal": b.get("Terminal", "false") == "true",
         "kategori": b.get("Categories", ""),
@@ -239,6 +247,7 @@ def masaustu_oku(yol):
 
 def uygulamalar(gizlileri_de=False):
     sonuc = {}
+    sabit = set(ayar_oku().get("dock") or [])     # Dock'a sabitlenen uygulama hiçbir zaman gizlenmez (Dock'tan düşerdi)
     for d in uygulama_dizinleri():
         for yol in glob.glob(os.path.join(d, "*.desktop")):
             k = os.path.basename(yol)[:-8]
@@ -246,6 +255,8 @@ def uygulamalar(gizlileri_de=False):
                 continue
             u = masaustu_oku(yol)
             if u:
+                if k in sabit:
+                    u["gizli"] = False
                 sonuc[k] = u
     liste = [u for u in sonuc.values() if gizlileri_de or not u["gizli"]]
     try:
@@ -276,3 +287,20 @@ def zamanlayici(ebeveyn, aralik, tek=False):
     z.setInterval(aralik)
     z.setSingleShot(tek)
     return z
+
+
+def medya_kapagi(adres):
+    """Oynatıcının bildirdiği kapak adresi (mpris:artUrl), masaüstünün okuyabileceği biçimde.
+    Flatpak uygulamaları (Chrome…) kapağı kendi yalıtılmış /tmp'sine yazar; orası dışarıdan
+    $XDG_RUNTIME_DIR/.flatpak/<uygulama>/tmp altındadır."""
+    if not adres.startswith("file:///tmp/"):
+        return adres
+    yol = os.path.normpath(urllib.parse.unquote(adres[7:]))
+    if os.path.exists(yol) or not yol.startswith("/tmp/"):
+        return adres
+    kok = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", ".flatpak")
+    for tmp in glob.glob(os.path.join(glob.escape(kok), "*", "tmp")):
+        aday = os.path.join(tmp, yol[5:])
+        if os.path.isfile(aday):
+            return "file://" + urllib.parse.quote(aday)
+    return ""

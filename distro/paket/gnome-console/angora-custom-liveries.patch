@@ -1,0 +1,14 @@
+Description: Read custom liveries (a{sv} entries are dict entries, not tuples)
+Author: NitroByte
+
+--- a/src/kgx-livery-manager.c
++++ b/src/kgx-livery-manager.c
+@@ -304,7 +304,7 @@
+ 
+   g_hash_table_remove_all (self->custom_liveries);
+ 
+-  while (g_variant_iter_next (iter, "(&sv)", &uuid, &value)) {
++  while (g_variant_iter_next (iter, "{&sv}", &uuid, &value)) {
+     g_autoptr (KgxLivery) livery = kgx_livery_deserialise (value);
+ 
+     if (g_strcmp0 (kgx_livery_get_uuid (livery), uuid) != 0) {

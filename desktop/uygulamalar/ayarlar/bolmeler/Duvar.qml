@@ -103,6 +103,6 @@ Kaydirma {
         id: secici
         title: "Duvar kâğıdı seçin"
         nameFilters: ["Resimler (*.jpg *.jpeg *.png *.webp)"]
-        onAccepted: k.sec(String(selectedFile).replace("file://", ""))
+        onAccepted: k.sec(decodeURIComponent(String(selectedFile).replace("file://", "")))
     }
 }

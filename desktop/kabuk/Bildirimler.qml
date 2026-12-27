@@ -242,11 +242,14 @@ Window {
                                 required property var modelData
                                 width: (icerik.width - 8 * (Math.min(3, b.eylemler.length) - 1)) / Math.min(3, b.eylemler.length)
                                 height: 28; radius: 8
-                                color: ea.pressed ? Tema.cizgi : (ea.containsMouse ? Tema.yuzey2 : (Tema.koyu ? "#33FFFFFF" : "#CCFFFFFF"))
+                                // Telefon araması: Yanıtla yeşil, Reddet/Kapat kırmızı (bir bakışta ayırt edilsin)
+                                readonly property bool aramaDugmesi: b.uygulama === "Telefon" && ["yanitla", "reddet", "bitir"].indexOf(modelData.anahtar) >= 0
+                                color: aramaDugmesi ? Qt.darker(modelData.anahtar === "yanitla" ? "#1E8E3E" : "#D92D20", ea.pressed ? 1.25 : ea.containsMouse ? 1.1 : 1)
+                                     : ea.pressed ? Tema.cizgi : (ea.containsMouse ? Tema.yuzey2 : (Tema.koyu ? "#33FFFFFF" : "#CCFFFFFF"))
                                 Text {
                                     anchors.centerIn: parent; width: parent.width - 12
                                     horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
-                                    text: modelData.ad; color: Tema.metin
+                                    text: modelData.ad; color: parent.aramaDugmesi ? "white" : Tema.metin
                                     font.family: Tema.yazi; font.pixelSize: 12; font.weight: Font.Medium
                                 }
                                 MouseArea {

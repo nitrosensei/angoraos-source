@@ -5,15 +5,30 @@ import QtQuick
 QtObject {
     readonly property var ayar: typeof Sistem !== "undefined" ? Sistem.ayarlar : ({})
     readonly property bool koyu: ayar.koyu !== false
+    // Ayarlar → Pil/Güç → Hafif kip (angora/hafif.py): düşük donanımda buzlu cam, gölge katmanları ve uzun hareketler
+    // kapalı, panel penceresi kapanınca grafik belleğini bırakır. Hareketi azalt ve Saydamlığı azalt'ı da kapsar.
+    readonly property bool hafif: ayar.hafif_kip === true
+    // Ayarlar → Görünüm → Simge görünümü: 0 Otomatik (temayı izler), 1 Açık, 2 Koyu.
+    readonly property bool simgeKoyu: ayar.simge_gorunumu === 2 || (ayar.simge_gorunumu !== 1 && koyu)
+    // image://simge adresi. Koyu sürüm adresin içindedir: tema değişince bağlı her Image kendiliğinden yenilenir;
+    // öbür uygulamaların simgesi değişmez ama plakası koyulaşır. Plakasız istenen üçüncü taraf simgenin adresi aynı kalır.
+    function simgeAdresi(ad, plaka) {
+        if (!ad) return ""
+        var ek = []
+        var plakali = plaka && ad.charAt(0) !== "/"
+        if (plakali) ek.push("plaka")
+        if (simgeKoyu && (plakali || /(^|\|)angora-|^application-x-executable/.test(ad))) ek.push("koyu")
+        return "image://simge/" + ad + (ek.length ? "?" + ek.join("&") : "")
+    }
     // Erişilebilirlik → Hareketi azalt: kayma/ölçek animasyonları kısalır (yalnız saydamlık geçişi kalır)
-    readonly property bool azHareket: ayar.hareket_azalt === true
+    readonly property bool azHareket: ayar.hareket_azalt === true || hafif
     // Kabuk: KWin gerçek bulanıklığı çalışıyorsa (Angora.Bulanik) paneller daha saydam çizilir; uygulamalarda false
     property bool bulanik: false
     function sure(ms) { return azHareket ? Math.min(ms, 90) : ms }
     // Erişilebilirlik → Ekran: yüksek karşıtlık (daha belirgin yazı ve çizgiler), saydamlığı azalt (opak paneller),
     // odak vurgusu (Tab ile gelinen denetimin kalın çerçevesi her zaman görünür), metin boyutu (yz: ortak bileşenler)
     readonly property bool yuksekKarsitlik: ayar.yuksek_karsitlik === true
-    readonly property bool saydamlikAzalt: ayar.saydamlik_azalt === true || yuksekKarsitlik
+    readonly property bool saydamlikAzalt: ayar.saydamlik_azalt === true || yuksekKarsitlik || hafif
     readonly property bool odakVurgu: ayar.odak_vurgu === true
     readonly property real olcek: [0.9, 1.0, 1.15, 1.3][ayar.yazi_boyutu >= 0 && ayar.yazi_boyutu < 4 ? ayar.yazi_boyutu : 1]
     function yz(n) { return Math.round(n * olcek) }
@@ -69,6 +84,6 @@ QtObject {
         zip: 0xF05C4, gozat: 0xF0208, gizle: 0xF0209, sirala: 0xF04BA, bulut: 0xF015F, takvim: 0xF00ED,
         hesap: 0xF00EC, enerji: 0xF140B, kalkan: 0xF0565, ucak: 0xF001D, yansit: 0xF0C85, fareKablosuz: 0xF0F3D,
         klavyeKablosuz: 0xF0F3E, oyun: 0xF0297, pencere: 0xF05AF, pilYok: 0xF0091, odak: 0xF0F32, ekranGoruntusu: 0xF0100,
-        parmakIzi: 0xF0237, parmakIziYok: 0xF0EB1
+        parmakIzi: 0xF0237, parmakIziYok: 0xF0EB1, dokunmatik: 0xF07F8, buyukHarf: 0xF0632
     })
 }

@@ -1,0 +1,11 @@
+# Kuzgun Asistan ve yerel modeli (llama-server alt süreci) için kaynak dilimi. Buradaki değerler güvenli
+# başlangıçtır; hizmet açılışta çekirdek sayısı ve belleğe göre --runtime günceller (angora_asistan/kaynak.py).
+[Unit]
+Description=Kuzgun Asistan kaynak dilimi
+
+[Slice]
+CPUWeight=20
+IOWeight=20
+CPUQuota=200%
+MemoryHigh=3G
+MemoryMax=5G

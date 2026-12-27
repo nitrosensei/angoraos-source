@@ -653,6 +653,9 @@ def yamalari_uygula():
     o yollar önce silinir, katman açılır, açılan işaretler yeniden silinir. Katman yoksa hiçbir şey yapılmaz
     (eski ve yeni ISO ikisiyle de çalışır). (yüzde 78)"""
     katmanlar = yama_katmanlari()
+    # unsquashfs -f katmanın kök klasör özniteliklerini hedefin köküne yazar: kök hep katmandan önceki gibi kalır
+    # (0.10.3 sınaması: 0700 köklü bir katman kurulan sistemde dbus/sddm'i açılamaz bırakmıştı)
+    kok = os.stat(HEDEF)
     for i, k in enumerate(katmanlar, 1):
         bildir(78, "Güncellemeler ekleniyor…" if len(katmanlar) == 1 else f"Güncellemeler ekleniyor… ({i}/{len(katmanlar)})")
         print(f"angora-kur: yama katmanı açılıyor: {os.path.basename(k)}", file=sys.stderr, flush=True)
@@ -667,6 +670,8 @@ def yamalari_uygula():
         if not liste:
             liste = satirlar(os.path.join(HEDEF, YAMA_SILINEN))
         silinen = _yama_sil(liste)
+        os.chmod(HEDEF, kok.st_mode & 0o7777)
+        os.chown(HEDEF, kok.st_uid, kok.st_gid)
         print(f"angora-kur: {os.path.basename(k)} uygulandı ({len(liste)} silinecek yol, {silinen} işaret kaldırıldı)",
               file=sys.stderr, flush=True)
 

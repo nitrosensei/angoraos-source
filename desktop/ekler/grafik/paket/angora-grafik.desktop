@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ekran Kartı
+GenericName=Ekran Kartı Ayarları
+Comment=AMD ve NVIDIA ekran kartınızı izleyin ve ayarlayın
+Exec=angora-grafik
+Icon=angora-grafik
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=ekran kartı;gpu;amd;radeon;nvidia;geforce;adrenalin;fan;fps;freesync;gsync;overclock;hız aşırtma;
+StartupWMClass=angora-grafik
+StartupNotify=true

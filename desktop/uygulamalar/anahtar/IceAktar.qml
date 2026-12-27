@@ -17,6 +17,7 @@ Tabaka {
     width: Math.min(parent ? parent.width - 60 : 560, 560)
 
     function ac() { profiller = AnahtarZinciri.firefoxProfilleri(); bekleyen = ""; birincilProfil = ""; csvYolu = ""; csv = ({}); open() }
+    function csvAc(url) { ac(); csvYolu = url; csv = AnahtarZinciri.csvOnizle(url) }
     function dosyaAdi(y) { var s = decodeURIComponent(y.toString()); return s.substring(s.lastIndexOf("/") + 1) }
 
     Connections {
@@ -95,6 +96,17 @@ Tabaka {
             aciklama: "Bu dosyada parolalarınız şifresiz duruyor"
             cizgi: false
             Anahtar { acik: t.csvSil; onDegisti: (a) => t.csvSil = a }
+        }
+    }
+
+    // Doğrulama uygulamaları
+    Grup {
+        baslik: "Doğrulama kodları"
+        altyazi: "Proton Authenticator, Aegis, 2FAS, Bitwarden ya da Google Authenticator'dan dışa aktardığınız dosya. Dosyayı pencereye sürükleyip bırakabilirsiniz."
+        Satir {
+            simge: 0xF09AF; simgeRenk: "#30B0C7"; cizgi: false
+            baslik: "Doğrulama kodlarını içe aktar"
+            Dugme { yazi: "Dosya Seç…"; onTiklandi: { t.close(); kodDosya.sec() } }
         }
     }
 

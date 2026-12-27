@@ -6,6 +6,7 @@
                                    çağrılır; açılışta angora-donanim.service donanım değiştiyse yeniden çalıştırır.
   angora-donanim olcek [--zorla]   (oturum) Ekranın piksel yoğunluğuna göre ölçeği ayarlar (ilk girişte bir kez).
   angora-donanim rapor             Ayarlar → Hakkında için sade donanım listesi (JSON: [{etiket, deger}]).
+  angora-donanim nvidia-imza       (root) NVIDIA modüllerine Güvenli Önyükleme imzası ekler (bkz. nvidia_imza).
 
 Ekran kartı:
   AMD    amdgpu + Mesa (RADV Vulkan, VA-API). Firmware ISO'da.
@@ -23,6 +24,7 @@ Mac (Apple):
 import glob
 import hashlib
 import json
+import lzma
 import os
 import re
 import subprocess
@@ -683,6 +685,56 @@ def initramfs_yenile(kok):
     calis(["update-initramfs", "-u", "-k", "all"], kok, zaman=900)
 
 
+NVIDIA_IMZA = "/usr/share/angora/nvidia-imza"
+MODUL_SONU = b"~Module signature appended~\n"
+
+
+def guvenli_onyukleme():
+    """Güvenli Önyükleme (Secure Boot) açık mı; UEFI değilse False."""
+    try:
+        with open("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c", "rb") as f:
+            return f.read()[-1:] == b"\x01"
+    except OSError:
+        return False
+
+
+def nvidia_imza(kok="/"):
+    """DKMS modülleri kalıp derlenirken imzasız kalıyordu (DKMS chroot içinde imzalamaz): Güvenli Önyükleme açık
+    bilgisayarda "Loading of unsigned module is rejected", nouveau da kara listede olduğundan kart sürücüsüz kalır.
+    Paketle gelen imza eki (guvenli-acilis.sh imza-ekleri), içeriği birebir aynı olan modülün sonuna eklenir; imza
+    AngoraOS anahtarıyladır, o anahtar kurulum belleğinin ilk açılışında zaten kaydedilmiştir. Gizli anahtar pakette
+    YOK; içeriği farklı modüle dokunulmaz. (imzalanan, imzasız kalan) sayılarını döner."""
+    eklenen, kalan = {}, 0
+    for yol in sorted(glob.glob(os.path.join(kok, "lib/modules/*/updates/dkms/nvidia*.ko.xz"))):
+        try:
+            with lzma.open(yol, "rb") as f:
+                icerik = f.read()
+            if icerik.endswith(MODUL_SONU):
+                continue
+            ek = os.path.join(kok, NVIDIA_IMZA.lstrip("/"), hashlib.sha256(icerik).hexdigest() + ".imza")
+            if not os.path.isfile(ek):
+                kalan += 1
+                continue
+            with open(ek, "rb") as f:
+                icerik += f.read()
+            gecici = yol + ".angora"
+            with open(gecici, "wb") as f:       # çekirdek yalnız CRC32'li xz açar
+                f.write(lzma.compress(icerik, check=lzma.CHECK_CRC32, filters=[
+                    {"id": lzma.FILTER_LZMA2, "preset": 6, "dict_size": 1 << 20}]))   # DKMS ile aynı sözlük
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(gecici, 0o644)
+            os.replace(gecici, yol)
+            kver = yol.split("/lib/modules/" if "/lib/modules/" in yol else "lib/modules/")[1].split("/")[0]
+            eklenen[kver] = eklenen.get(kver, 0) + 1
+        except (OSError, lzma.LZMAError, EOFError) as e:
+            print(f"angora-donanim: {yol}: {e}", file=sys.stderr)
+            kalan += 1
+    for kver in eklenen:
+        calis(["depmod", "-a", kver], kok)
+    return sum(eklenen.values()), kalan
+
+
 def her_acilis(kok):
     """Donanım değişmese de her açılışta: bellek bilgisini (dmidecode, root) Hakkında için önbelleğe yaz,
     AMD işlemcide çekirdeğin enerji/performans tercihli (EPP) frekans sürücüsünü aç."""
@@ -709,6 +761,38 @@ def acer_bilgisi():
     return {"model": urun, "oyun": bool(re.search(r"nitro|predator|\bAN[V]?\d|\bPH[NT]?\d|\bPHN", urun, re.I))}
 
 
+def acer_ayar(kok, acer):
+    """Acer güç profili ve fan denetimi sürücü ayarı; ayarlandıysa True."""
+    # Acer Nitro / Predator: oyun WMI arayüzü (GUID4) varsa güç profili (Sessiz/Dengeli/Performans) ve fan
+    # denetimi predator_v4 kipiyle açılır. Çekirdeğin model listesinde olmayan Nitro'larda (ör. ANV15-51) bu
+    # olmadan Ayarlar → Pil → Güç modu yalnız işlemciyi etkiler, fan/TDP değişmez.
+    oyun_wmi = bool(glob.glob("/sys/bus/wmi/devices/7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*"))
+    # Çekirdek 7.x bu modelleri kendisi tanır (fan hızı denetimi dahil); predator_v4=1 zorlanırsa o tanıma ezilir ve
+    # fan denetimi kaybolur: bu modellerde ayar yazılmaz, eskiden yazılmışsa silinir.
+    acer_model = oku("/sys/class/dmi/id/product_name")
+    if acer and acer_model in ("Nitro AN515-58", "Predator PH315-53", "Predator PHN16-71", "Predator PH16-71",
+                               "Predator PH16-72", "Predator PHN16-72", "Predator PH18-71", "Predator PT14-51"):
+        eski_ayar = kok.rstrip("/") + "/etc/modprobe.d/angora-acer.conf"
+        if os.path.exists(eski_ayar):
+            os.remove(eski_ayar)
+    elif acer and acer["oyun"] and oyun_wmi:
+        # Fan hızı denetimi (hwmon pwm1/pwm2) yalnız gerçek donanımda denenmiş modellerde açılır. force_caps, sürücünün
+        # bu modelde kendi bulduğu yeteneklere (kablosuz, Bluetooth, tuş kipi, güç profili, sensörler: 0xC26) PWM'yi
+        # (0x1000) ekler. ANV15-51: tam hız, elle ve otomatik kip denendi (2026-12-22).
+        ek = " force_caps=0x1c26" if acer_model == "Nitro ANV15-51" else ""
+        degisti = yaz_degisirse(kok, "/etc/modprobe.d/angora-acer.conf",
+            "# AngoraOS: Acer Nitro/Predator — güç profili ve fan denetimi (angora-donanim yazar)\n"
+            f"options acer_wmi predator_v4=1{ek}\n")
+        if kok == "/" and degisti and (ek or not os.path.exists("/sys/firmware/acpi/platform_profile")):
+            calis(["modprobe", "-r", "acer_wmi"], zaman=30)
+            calis(["modprobe", "acer_wmi"], zaman=30)
+            calis(["systemctl", "try-restart", "power-profiles-daemon"], zaman=30)
+            # Sürücü yeniden yüklenince güç modu ve fan seçimi sıfırlanır: kayıtlı seçimler geri uygulanır
+            calis(["/usr/lib/angora/angora-performans", "oto"], zaman=60)
+        return True
+    return False
+
+
 def uygula(kok, zorla=False):
     her_acilis(kok)
     bilgi = tara()
@@ -719,6 +803,7 @@ def uygula(kok, zorla=False):
     except (OSError, ValueError):
         pass
     if not zorla and eski.get("parmak") == parmak(bilgi):
+        acer_ayar(kok, bilgi.get("acer"))      # donanım aynı, ama yeni sürüm sürücü ayarını değiştirmiş olabilir
         return eski
     yapilan, notlar = [], []
     saticilar = {g["satici"] for g in bilgi["ekran_kartlari"]}
@@ -823,18 +908,7 @@ def uygula(kok, zorla=False):
             notlar.append("Bu Mac'te T2 çipi var. Dahili klavye, dokunmatik yüzey ve ses için apple-bce sürücüsü "
                           "gerekiyor; bu sürücü henüz AngoraOS'a eklenmedi. Şimdilik USB klavye ve fare kullanılabilir.")
     acer = bilgi.get("acer")
-    # Acer Nitro / Predator: oyun WMI arayüzü (GUID4) varsa güç profili (Sessiz/Dengeli/Performans) ve fan
-    # denetimi predator_v4 kipiyle açılır. Çekirdeğin model listesinde olmayan Nitro'larda (ör. ANV15-51) bu
-    # olmadan Ayarlar → Pil → Güç modu yalnız işlemciyi etkiler, fan/TDP değişmez.
-    oyun_wmi = bool(glob.glob("/sys/bus/wmi/devices/7A4DDFE7-5B5D-40B4-8595-4408E0CC7F56*"))
-    if acer and acer["oyun"] and oyun_wmi:
-        degisti = yaz_degisirse(kok, "/etc/modprobe.d/angora-acer.conf",
-            "# AngoraOS: Acer Nitro/Predator — güç profili ve fan denetimi (angora-donanim yazar)\n"
-            "options acer_wmi predator_v4=1\n")
-        if kok == "/" and degisti and not os.path.exists("/sys/firmware/acpi/platform_profile"):
-            calis(["modprobe", "-r", "acer_wmi"], zaman=30)
-            calis(["modprobe", "acer_wmi"], zaman=30)
-            calis(["systemctl", "try-restart", "power-profiles-daemon"], zaman=30)
+    if acer_ayar(kok, acer):
         yapilan.append(f"Acer {acer['model']}: güç modları (Sessiz/Dengeli/Performans) ve fan denetimi açıldı")
     if bilgi["vmd"] and not bilgi["nvme_disk"]:
         notlar.append("Disk denetleyicisi Intel RST/VMD kipinde ve disk görünmüyor. BIOS'ta depolama kipini "
@@ -886,6 +960,12 @@ def main():
             print(s)
     elif komut == "olcek":
         olcek(zorla="--zorla" in a)
+    elif komut == "nvidia-imza":
+        eklenen, kalan = nvidia_imza(a[a.index("--kok") + 1] if "--kok" in a else "/")
+        if eklenen:
+            print(f"NVIDIA: {eklenen} modül imzalandı; sürücü yeniden başlatınca yüklenir")
+        if kalan and guvenli_onyukleme():
+            print(f"NVIDIA: {kalan} modül imzasız, Güvenli Önyükleme açıkken yüklenmez")
     elif komut == "rapor":
         print(json.dumps(rapor(), ensure_ascii=False))
     else:

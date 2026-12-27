@@ -31,7 +31,7 @@ Kaydirma {
         Grup {
             // Konum Servisleri ve Analiz: ikisi de varsayılan kapalı; alt sayfalarda ayrıntı ve uygulama izinleri
             Satir { simge: 0xF0390; simgeRenk: "#0A84FF"; baslik: "Konum Servisleri"; ok: true; onTiklandi: p.git("konum")
-                    aciklama: Konum.durum.acik ? "Açık: yalnız izin verdiğiniz uygulamalar konumunuzu alabilir" : "Kapalı: hiçbir uygulama konumunuzu alamaz" }
+                    aciklama: KonumArka.durum.acik ? "Açık: yalnız izin verdiğiniz uygulamalar konumunuzu alabilir" : "Kapalı: hiçbir uygulama konumunuzu alamaz" }
             Satir { simge: 0xF0128; simgeRenk: "#5E5CE6"; baslik: "Analiz ve İyileştirmeler"; ok: true; cizgi: false; onTiklandi: p.git("analiz")
                     aciklama: Tani.durum.acik ? "Çökme ve uyumsuzluk raporları anonim olarak paylaşılıyor" : "Paylaşılmıyor: hiçbir rapor toplanmaz ya da gönderilmez" }
         }

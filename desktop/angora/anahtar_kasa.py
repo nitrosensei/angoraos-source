@@ -221,8 +221,9 @@ def totp_coz(metin, ad="", veren=""):
 def _totp_bilgi(uri):
     import pyotp
     o = pyotp.parse_uri(uri)
+    hane = 5 if isinstance(o, pyotp.contrib.Steam) else o.digits      # pyotp Steam nesnesi 10 der, kod 5 karakterdir
     return {"uri": uri, "ad": getattr(o, "name", "") or "", "veren": getattr(o, "issuer", "") or "",
-            "hane": o.digits, "periyot": getattr(o, "interval", 30)}
+            "hane": hane, "periyot": getattr(o, "interval", 30)}
 
 
 def totp_kod(uri, simdi=None):

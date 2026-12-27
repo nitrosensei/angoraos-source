@@ -23,7 +23,17 @@ QtObject {
     readonly property int ustYukseklik: 30
     property real panelAlt: 0          // açık sağ panelin (Denetim/Bildirim Merkezi) alt kenarı
     // Tablette (dokunmatik) Dock simgeleri parmak hedefi olarak en az 50 px (Apple: en az 44)
-    readonly property int dockBoyut: Math.max(a.dock_boyut || 54, typeof KabukCikis !== "undefined" && KabukCikis !== null ? 50 : 0)
+    // Dock boyutu ekranın yüksekliğiyle sınırlı (en kısa ekrana göre, mantıksal piksel): 1440 → 75, 1080 → 56,
+    // 900 → 47, 768 → 40. Küçük ve ölçekli ekranlarda (1366×768, %125'lik 1080p dizüstü) Dock pencerelere ayrılan
+    // alanı daraltmasın (forum #49). Büyük ekranlarda kullanıcının seçtiği boyut olduğu gibi kalır.
+    readonly property int enKisaEkran: {
+        var l = ekranlar, h = 0
+        for (var i = 0; i < l.length; i++) if (l[i].height > 0 && (h === 0 || l[i].height < h)) h = l[i].height
+        return h
+    }
+    readonly property int dockTavan: enKisaEkran > 0 ? Math.max(36, Math.round(enKisaEkran * 0.052)) : 80
+    readonly property int dockBoyut: Math.max(Math.min(a.dock_boyut || 54, dockTavan),
+                                              typeof KabukCikis !== "undefined" && KabukCikis !== null ? 50 : 0)
     readonly property bool dockGizle: a.dock_gizle === true
     readonly property string dockKonum: a.dock_konum || "alt"
     // Tablette Masaüstü Modu: Dock, tablet ana ekranının Dock'u ile aynı (ikisinde de aynı uygulamalar)
@@ -32,11 +42,40 @@ QtObject {
         ? (a.mobil_dock || ["angora-dosyalar", "angora-mesajlar", "angora-notlar", "angora-takvim", "angora-muzik", "angora-ayarlar"])
         : (a.dock || [])
 
-    readonly property var etkinPencere: {
+    // Açılan katman (menü, Denetim Merkezi…) klavye odağını alır ve KWin'e göre hiçbir pencere etkin kalmaz. Menü
+    // çubuğu o sırada da öndeki uygulamayı bilir: katman açıkken ve kapandıktan hemen sonra son etkin pencere geçerlidir
+    // (yoksa Dosya / Düzen menüleri açılır açılmaz boşalıyor, Pencere menüsü pasif kalıyordu — forum #60).
+    readonly property var odaktakiPencere: {
         var l = Sistem.pencereler
         for (var i = 0; i < l.length; i++) if (l[i].etkin) return l[i]
         return null
     }
+    property string _sonEtkin: ""
+    property bool _katmanOdakta: false
+    readonly property var etkinPencere: {
+        if (odaktakiPencere) return odaktakiPencere
+        if (!_katmanOdakta || !_sonEtkin) return null
+        var l = Sistem.pencereler
+        for (var i = 0; i < l.length; i++) if (l[i].id === _sonEtkin && !l[i].kucuk) return l[i]
+        return null
+    }
+    onOdaktakiPencereChanged: {
+        if (odaktakiPencere) _sonEtkin = odaktakiPencere.id
+        else if (!_katmanOdakta) _sonEtkin = ""
+        if (odaktakiPencere && _odakBekleyen && panel === "") _odakCalistir()
+    }
+    onPanelChanged: {
+        if (panel !== "") { _odakBirak.stop(); _katmanOdakta = true }
+        else _odakBirak.restart()
+    }
+    property Timer _odakBirak: Timer {
+        interval: 400
+        onTriggered: { kabuk._katmanOdakta = false; if (!kabuk.odaktakiPencere) kabuk._sonEtkin = ""; kabuk._odakCalistir() }
+    }
+    // Uygulama menüsündeki iş, odak uygulamaya dönünce yapılır: Wayland'da panoya yalnız odaktaki pencere yazabilir (Kopyala)
+    property var _odakBekleyen: null
+    function odakDonunce(f) { _odakCalistir(); _odakBekleyen = f; if (!_odakBirak.running) _odakBirak.restart() }
+    function _odakCalistir() { var f = _odakBekleyen; _odakBekleyen = null; if (f) f() }
     readonly property string etkinId: etkinPencere ? Sistem.pencereUygulamasi(etkinPencere) : ""
     readonly property string etkinAd: {
         if (!etkinPencere) return "Masaüstü"     // menüsü masaüstü eylemlerini sunar (Yeni Dosyalar Penceresi, Masaüstünü Göster)
@@ -51,6 +90,8 @@ QtObject {
     // ek: paneli açan ekranın adı (menü çubuğu, Dock, masaüstü); verilmezse etkin ekran
     function ac(p, x, ek) { katmanEkrani(ek); panelX = x === undefined ? panelX : x; panel = (panel === p ? "" : p) }
     function kapat() { panel = ""; menuDock = false }
+    // Menü çubuğunun soldaki menüleri (logo, uygulama, Dosya / Düzen…, Pencere)
+    function cubukMenusuMu(p) { return ["logo", "uygulama", "pencere"].indexOf(p) >= 0 || String(p).indexOf("amenu:") === 0 }
     function menuGoster(x, y, ogeler, ek, hiza) { katmanEkrani(ek); menuOgeleri = ogeler; menuHiza = hiza || null; menuYeri = Qt.point(x, y); panel = "menu" }
 
     // ── Ekranlar ──────────────────────────────────────────────
@@ -84,7 +125,7 @@ QtObject {
         if (panel !== "" && h !== panelEkrani) { panel = ""; menuDock = false }
         if (panel === "") panelEkrani = h
     }
-    onEtkinPencereChanged: if (etkinPencere && etkinPencere.ekran) etkinEkran = etkinPencere.ekran
+    onEtkinPencereChanged: if (etkinPencere && etkinPencere.etkin && etkinPencere.ekran) etkinEkran = etkinPencere.ekran
 
     property ListModel ekranModel: ListModel { }     // { ad } — her ekranda menü çubuğu + masaüstü
     property ListModel dockModel: ListModel { }      // { ad } — Dock'un gösterildiği ekranlar
@@ -244,6 +285,7 @@ QtObject {
             else if (ne === "dikte") Sistem.dikte()
             else if (ne === "ekrangoruntusu") Sistem.ekranResmi("tam")
             else if (ne === "emoji") Sistem.calistir(["angora-emoji"])
+            else if (ne === "kalem") Sistem.calistir(["angora-kalem", "--degistir"])
             else if (ne === "ekranbolge") Sistem.ekranResmi("bolge")
             else if (ne === "ekranpencere") Sistem.ekranResmi("pencere")
             else if (ne === "ekranvideo") Sistem.ekranResmi("video")

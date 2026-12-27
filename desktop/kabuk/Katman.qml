@@ -4,9 +4,10 @@ import QtQuick.Controls.Basic as C
 import org.kde.layershell as LS
 import Angora
 import "../uygulamalar/ev" as EvUyg
+import "klasor.js" as Klasor
 
 // Açılır katman: menüler, Denetim Merkezi, Wi‑Fi/Ses/Pil panelleri, Bildirim Merkezi, Bugün, widget galerisi,
-// Launchpad, Spotlight.
+// Uygulamalar (launchpad), Spotlight.
 // Yalnız bir panel açıkken görünür; boş yere tıklamak paneli kapatır. Panelin açıldığı ekranda çizilir
 // (kabuk.panelEkrani; ekran değişirken Kabuk katmanı önce kapatır, layer-shell yüzeyi yeni ekranda kurulur).
 Window {
@@ -51,6 +52,13 @@ Window {
     }
     function sagaHizala(gen) { return Math.max(8, Math.min(kabuk.panelX, w.width - gen - 8)) }
 
+    // Menü çubuğu menüsü açıkken çubuk fareye açık kalır: yandaki başlığa geçince ya da tıklayınca o menü açılır
+    readonly property bool cubukMenusu: kabuk.cubukMenusuMu(p)
+    function _maskele() { if (cubukMenusu) Sistem.maske(w, 0, kabuk.ustYukseklik, w.width, w.height - kabuk.ustYukseklik); else Sistem.maskeKaldir(w) }
+    onCubukMenusuChanged: _maskele()
+    onWidthChanged: _maskele()
+    onHeightChanged: _maskele()
+
     onPChanged: {
         if (p === "menu") Qt.callLater(function () { menu.goster(kabuk.menuYeri.x, kabuk.menuYeri.y, kabuk.menuOgeleri, kabuk.menuHiza) })
         else if (menu.opened) menu.close()
@@ -91,6 +99,8 @@ Window {
         property var ogeler: []
         property var yan: null            // açık yan menü: { ogeler, y }
         onVisibleChanged: yan = null
+        // İş önce alınır: kapanınca uygulama menüsünün öğeleri (modelData) silinir, sonra okunursa iş hiç yapılmaz
+        function calistir(eylem) { kabuk.kapat(); if (eylem) eylem() }
         radius: 9
         x: w.sagaHizala(width); y: w.ust
         width: 270; height: col.height + 10
@@ -121,7 +131,7 @@ Window {
                                color: cmo.secili ? "white" : Tema.metin3; font.family: modelData.alt ? Tema.mdi : Tema.yazi; font.pixelSize: modelData.alt ? 15 : 12 }
                         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; enabled: !modelData.baslik
                                     onContainsMouseChanged: if (containsMouse) cm.yan = modelData.alt ? { ogeler: modelData.alt, y: cmo.y, kaynak: cmo } : null
-                                    onClicked: if (!modelData.devre && !modelData.alt) { kabuk.kapat(); if (modelData.eylem) modelData.eylem() } }
+                                    onClicked: if (!modelData.devre && !modelData.alt) cm.calistir(modelData.eylem) }
                     }
                 }
             }
@@ -154,7 +164,7 @@ Window {
                                        color: modelData.baslik || modelData.devre ? Tema.metin2 : parent.parent.parent.secili ? "white" : Tema.metin
                                        font.family: Tema.yazi; font.pixelSize: modelData.baslik ? 11 : 13; font.weight: modelData.baslik ? Font.DemiBold : Font.Normal } }
                             MouseArea { id: ym; anchors.fill: parent; hoverEnabled: true; enabled: !modelData.baslik
-                                        onClicked: if (!modelData.devre) { kabuk.kapat(); if (modelData.eylem) modelData.eylem() } }
+                                        onClicked: if (!modelData.devre) cm.calistir(modelData.eylem) }
                         }
                     }
                 }
@@ -172,7 +182,7 @@ Window {
             if (o.ayrac) return { ayrac: true }
             var id = kabuk.etkinId, yol = uygMenu.belirtec + ":" + sira + "/" + j
             return { yazi: o.yazi, kisayol: o.kisayol, devre: o.devre, tik: o.tik,
-                     eylem: function () { Sistem.menuEylem(id, yol) } }
+                     eylem: function () { kabuk.odakDonunce(function () { Sistem.menuEylem(id, yol) }) } }
         })
     }
 
@@ -249,7 +259,7 @@ Window {
             if (p) {
                 var pen = Sistem.uygulamaPencereleri(kabuk.etkinId)
                 if (pen.length) l.push({ ayrac: true })
-                pen.forEach(function (x) { l.push({ yazi: x.ad || kabuk.etkinAd, tik: x.etkin, eylem: function () { Sistem.pencereEtkinlestir(x.id) } }) })
+                pen.forEach(function (x) { l.push({ yazi: x.ad || kabuk.etkinAd, tik: x.id === p.id, eylem: function () { Sistem.pencereEtkinlestir(x.id) } }) })
             }
             return l
         }
@@ -313,8 +323,8 @@ Window {
             Text { text: "Ses"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 14; font.weight: Font.Bold }
             Kaydirici { width: parent.width; kalin: true; solSimge: Tema.i.ses
                         visible: Sistem.durum.sesVar === true
-                        deger: Sistem.durum.sessiz ? 0 : Sistem.durum.ses / 100
-                        onSurukleniyor: (d) => Sistem.sesAyarla(Math.round(d * 100)) }
+                        id: pSes; onSurukleniyor: (d) => Sistem.sesAyarla(Math.round(d * 100))
+                        Binding on deger { when: !pSes.basili; value: Sistem.durum.sessiz ? 0 : Sistem.durum.ses / 100 } }
             Text { visible: Sistem.durum.sesVar === false; text: "Ses aygıtı bulunamadı"; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 12 }
             // Çıkış aygıtı seçimi (macOS: hoparlör / kulaklık listesi)
             Text { visible: (w.sesAygit.cikislar || []).length > 1; text: "Çıkış"; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 11; font.weight: Font.DemiBold }
@@ -711,7 +721,8 @@ Window {
                 width: parent.width; height: 70; radius: 12; color: Tema.koyu ? "#40FFFFFF" : "#B3FFFFFF"
                 Text { x: 12; y: 10; text: "Ekran"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Kaydirici { x: 12; y: 32; width: parent.width - 24; kalin: true; solSimge: Tema.i.parlak
-                            deger: Sistem.durum.parlaklik / 100; onSurukleniyor: (d) => Sistem.parlaklikAyarla(Math.round(d * 100)) }
+                            id: kParlak; onSurukleniyor: (d) => Sistem.parlaklikAyarla(Math.round(d * 100))
+                            Binding on deger { when: !kParlak.basili; value: Sistem.durum.parlaklik / 100 } }
             }
             // Ses: yalnız bir çıkış aygıtı (hoparlör, kulaklık, HDMI ses) varken
             Rectangle {
@@ -720,7 +731,8 @@ Window {
                 Text { x: 12; y: 10; text: "Ses"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Kaydirici { x: 12; y: 32; width: parent.width - 54; kalin: true; solSimge: Tema.i.ses
                             visible: Sistem.durum.sesVar === true
-                            deger: Sistem.durum.sessiz ? 0 : Sistem.durum.ses / 100; onSurukleniyor: (d) => Sistem.sesAyarla(Math.round(d * 100)) }
+                            id: kSes; onSurukleniyor: (d) => Sistem.sesAyarla(Math.round(d * 100))
+                            Binding on deger { when: !kSes.basili; value: Sistem.durum.sessiz ? 0 : Sistem.durum.ses / 100 } }
                 // Çıkış aygıtı ve ses ayrıntıları
                 Rectangle { visible: Sistem.durum.sesVar === true; anchors.right: parent.right; anchors.rightMargin: 10; y: 32
                             width: 26; height: 26; radius: 13; color: sok.containsMouse ? Tema.uzerinde : "transparent"
@@ -733,7 +745,8 @@ Window {
                 width: parent.width; height: 70; radius: 12; color: Tema.koyu ? "#40FFFFFF" : "#B3FFFFFF"
                 Text { x: 12; y: 10; text: "Klavye Işığı"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 12; font.weight: Font.DemiBold }
                 Kaydirici { x: 12; y: 32; width: parent.width - 24; kalin: true; solSimge: Tema.i.klavye
-                            deger: Math.max(0, Sistem.durum.klavyeIsigi || 0) / 100; onSurukleniyor: (d) => Sistem.klavyeIsigiAyarla(Math.round(d * 100)) }
+                            id: kKlavye; onSurukleniyor: (d) => Sistem.klavyeIsigiAyarla(Math.round(d * 100))
+                            Binding on deger { when: !kKlavye.basili; value: Math.max(0, Sistem.durum.klavyeIsigi || 0) / 100 } }
             }
             // Şimdi Çalıyor (MPRIS / playerctl): yalnız bir oynatıcı varsa
             Rectangle {
@@ -1027,35 +1040,227 @@ Window {
         }
     }
 
-    // ── Launchpad ─────────────────────────────────────────────
-    // Sayfalar (yatay kaydırma, alttaki noktalar, ←/→ ve tekerlek), arama, sağ tık menüsü; simgeye basılı tutunca
-    // düzenleme kipi (sallanma): sürükleyip başka simgenin üstüne getirince sıralama değişir (ayar: launchpad_sira).
-    // Esc, "Bitti" ya da boş yere tık düzenlemeden çıkar.
+    // ── Uygulamalar (eski adı Launchpad; iç adlar ve ayar anahtarları "launchpad" kaldı) ──────────────
+    // Sayfalar (yatay kaydırma, alttaki noktalar, ←/→ ve tekerlek), arama, sağ tık menüsü. Simge fareyle doğrudan,
+    // parmakla basılı tutunca (düzenleme kipi, sallanma) sürüklenir: simgelerin arasına bırakılınca sıra değişir, başka
+    // bir simgenin üstüne bırakılınca saydam klasör olur, klasörden dışarı sürüklenince çıkar. Sıra ve klasör kuralları
+    // klasor.js'te. Esc, "Bitti" ya da boş yere tık düzenlemeden çıkar.
     property bool lpDuzen: false
-    property string lpSurukId: ""
-    readonly property var lpSirali: {
-        var sira = kabuk.a.launchpad_sira || [], u = Sistem.uygulamalar.slice(), sonuc = [], var_ = {}, harita = {}
-        u.forEach(function (x) { harita[x.id] = x })
-        sira.forEach(function (id) { if (harita[id] && !var_[id]) { sonuc.push(harita[id]); var_[id] = true } })
-        u.filter(function (x) { return !var_[x.id] })
-         .sort(function (a, b) { return a.ad.localeCompare(b.ad, "tr") })
-         .forEach(function (x) { sonuc.push(x) })
-        return sonuc
+    readonly property var lpKlasorler: kabuk.a.mobil_klasorler || ({})      // tablet ana ekranıyla ortak
+    readonly property var lpIzgara: Klasor.izgara(Sistem.uygulamalar, kabuk.a.launchpad_sira || [], lpKlasorler)
+    readonly property var lpSirali: {                                       // arama için: klasördekiler dahil hepsi
+        var l = []
+        lpIzgara.forEach(function (x) { if (x.klasor) l = l.concat(x.uygulamalar); else l.push(x) })
+        return l
     }
-    function lpTasi(kaynak, hedef) {
-        if (!kaynak || kaynak === hedef) return
-        var l = w.lpSirali.map(function (x) { return x.id })
-        var i = l.indexOf(kaynak), j = l.indexOf(hedef)
-        if (i < 0 || j < 0) return
-        l.splice(i, 1); l.splice(j, 0, kaynak)
-        Sistem.ayarla("launchpad_sira", l)
+    readonly property var lpKlasorListesi: lpIzgara.filter(function (x) { return x.klasor === true })
+    function lpKimlikler() { return lpIzgara.map(function (x) { return x.id }) }
+    function lpYaz(s) {
+        var sf = lpSayfalar.currentIndex
+        Sistem.ayarla("mobil_klasorler", s.klasorler)
+        Sistem.ayarla("launchpad_sira", s.sira)
+        lpSayfalar.sayfayaDon(sf)            // liste yenilenince ilk sayfaya dönmesin
     }
-    onLpDuzenChanged: if (!lpDuzen) lpSurukId = ""
+    function lpBirlestir(kaynak, hedef) {
+        var yeni = "klasor:" + Date.now().toString(36), eski = lpKlasorler[hedef] !== undefined
+        lpYaz(Klasor.birlestir(lpKimlikler(), lpKlasorler, kaynak, hedef, yeni,
+                               Klasor.klasorAdi(Sistem.uygulama(hedef), Sistem.uygulama(kaynak))))
+        if (!eski) lpKlasorAc(yeni, true)
+    }
+    function lpKlasordenCikar(id, k) { lpYaz(Klasor.birak(lpKimlikler(), lpKlasorler, id, lpKimlikler().indexOf(k) + 1)) }
+
+    // Açık klasör
+    property string lpAcik: ""
+    readonly property var lpAcikOge: { for (var i = 0; i < lpKlasorListesi.length; i++) if (lpKlasorListesi[i].id === lpAcik) return lpKlasorListesi[i]; return null }
+    function lpKlasorAc(k, adlandir) {
+        lpAcik = k
+        if (adlandir) Qt.callLater(function () { lpAd.forceActiveFocus(); lpAd.selectAll() })
+    }
+    function lpKlasorKapat() { if (lpAd.activeFocus) lpAd.kaydet(); lpAcik = ""; lpAra.forceActiveFocus() }
+
+    // Sürükleme
+    property var lpSuruk: null               // sürüklenen öğe (uygulama ya da klasör)
+    property int lpKaynak: -1                // ızgaradaki sırası (-1: klasörün içinden geliyor)
+    property int lpHedef: -1                 // bırakılacak sıra (kaynak çıkarıldıktan sonra); -1 = yok
+    property string lpAday: ""               // üstünde durulan simge: bırakınca klasör olur
+    property int lpBekleyen: -1              // kısa süre durulursa lpHedef olur (simgenin ortasına giderken kaçmasın)
+    property point lpParmak: Qt.point(0, 0)
+    function lpSurukBasla(oge, x, y) {
+        lpKaynak = lpKimlikler().indexOf(oge.id)
+        lpHedef = lpKaynak; lpAday = ""; lpBekleyen = -1
+        lpParmak = Qt.point(x, y)
+        lpSuruk = oge
+    }
+    function lpSurukTasi(x, y) {
+        lpParmak = Qt.point(x, y)
+        var s = lpSayfalar.currentIndex, sol = (launchpad.width - launchpad.sutun * 150) / 2
+        var c = Math.floor((x - sol) / 150), r = Math.floor((y - lpSayfalar.y) / 140)
+        if (c < 0 || c >= launchpad.sutun || r < 0 || r >= launchpad.satir) { lpAday = ""; lpBekle.stop(); return }
+        var g = s * launchpad.sayfaBoyu + r * launchpad.sutun + c
+        var dx = x - (sol + c * 150 + 75), dy = y - (lpSayfalar.y + r * 140 + 50)
+        if (!lpSuruk.klasor && Math.abs(dx) < 32 && Math.abs(dy) < 32) {
+            for (var i = 0; i < lpIzgara.length; i++)
+                if (i !== lpKaynak && lpGorunen(i) === g) { lpAday = lpIzgara[i].id; lpBekle.stop(); return }
+        }
+        lpAday = ""
+        g = Math.min(g, lpIzgara.length - (lpKaynak >= 0 ? 1 : 0))
+        if (g === lpHedef) lpBekle.stop()
+        else if (g !== lpBekleyen || !lpBekle.running) { lpBekleyen = g; lpBekle.restart() }
+    }
+    Timer { id: lpBekle; interval: 180; onTriggered: w.lpHedef = w.lpBekleyen }
+    // Sürüklerken öğenin görünen yeri: kaynağın yeri kapanır, hedefte boşluk açılır
+    function lpGorunen(g) {
+        if (!lpSuruk) return g
+        var gg = lpKaynak >= 0 && g > lpKaynak ? g - 1 : g
+        return lpHedef >= 0 && gg >= lpHedef ? gg + 1 : gg
+    }
+    function lpSurukSifirla() { lpBekle.stop(); lpSuruk = null; lpKaynak = -1; lpHedef = -1; lpAday = ""; lpBekleyen = -1 }
+    // Fare bırakılınca (olay bittikten sonra: sıra değişince simgeler yeniden kurulur)
+    function lpBirak() {
+        if (!lpSuruk) return
+        var o = lpSuruk, aday = lpAday, hedef = lpBekle.running ? lpBekleyen : lpHedef, kaynak = lpKaynak
+        lpSurukSifirla()
+        lpAcik = ""                          // klasörden dışarı sürüklendiyse klasör kapanır
+        if (aday) lpBirlestir(o.id, aday)
+        else if (hedef >= 0 && hedef !== kaynak) lpYaz(Klasor.birak(lpKimlikler(), lpKlasorler, o.id, hedef))
+    }
+    // Kenarda bekleyince sayfa çevrilir
+    Timer {
+        interval: 650; repeat: true
+        running: w.lpSuruk !== null && (w.lpParmak.x < 60 || w.lpParmak.x > w.width - 60)
+        onTriggered: if (w.lpParmak.x < 60) lpSayfalar.decrementCurrentIndex(); else lpSayfalar.incrementCurrentIndex()
+    }
+
+    function lpMenu(oge, klasorde, x, y) {
+        var id = oge.id
+        if (oge.klasor) {
+            menu.goster(x, y, [{ yazi: "Aç", eylem: function () { w.lpKlasorAc(id, false) } },
+                               { yazi: "Yeniden Adlandır", eylem: function () { w.lpKlasorAc(id, true) } },
+                               { ayrac: true },
+                               { yazi: "Klasörü Dağıt", eylem: function () { w.lpYaz(Klasor.dagit(w.lpKimlikler(), w.lpKlasorler, id)) } }])
+            return
+        }
+        var sabit = kabuk.dockListe.slice(), var_ = sabit.indexOf(id) >= 0
+        var hedefler = lpKlasorListesi.filter(function (k) { return k.id !== klasorde })
+            .map(function (k) { return { yazi: k.ad, eylem: function () { w.lpBirlestir(id, k.id) } } })
+        var l = [{ yazi: "Aç", eylem: function () { Sistem.baslat(id); kabuk.kapat() } },
+                 { yazi: var_ ? "Dock'tan Kaldır" : "Dock'a Ekle", eylem: function () { if (var_) sabit.splice(sabit.indexOf(id), 1); else sabit.push(id); Sistem.ayarla(kabuk.dockAnahtar, sabit) } },
+                 { yazi: "Masaüstüne Ekle", eylem: function () { Sistem.masaustuneEkle(id) } },
+                 { yazi: "Uygulama Ayrıntıları", eylem: function () { Sistem.uygulamaAyrintisi(id); kabuk.kapat() } },
+                 { ayrac: true }]
+        if (hedefler.length) l.push({ yazi: "Klasöre Taşı", alt: hedefler })
+        if (klasorde) l.push({ yazi: "Klasörden Çıkar", eylem: function () { w.lpKlasordenCikar(id, klasorde) } })
+        else l.push({ yazi: "Simgeleri Düzenle", eylem: function () { w.lpDuzen = true } },
+                    { yazi: "Alfabetik Sırala", devre: !(kabuk.a.launchpad_sira || []).length, eylem: function () { Sistem.ayarla("launchpad_sira", []) } })
+        menu.goster(x, y, l)
+    }
+
+    // Izgaradaki öğe: uygulama ya da saydam klasör. klasorde: açık klasörün içindeyse onun kimliği
+    component LpOge: Item {
+        id: lpo
+        property var oge: ({})
+        property int sira: 0
+        property string klasorde: ""
+        width: 150; height: 140
+        Accessible.role: Accessible.Button
+        Accessible.name: (oge.klasor ? "Klasör: " : "") + (oge.ad || "")
+        Accessible.onPressAction: ac()
+        function ac() { if (oge.klasor) w.lpKlasorAc(oge.id, false); else { Sistem.baslat(oge.id); kabuk.kapat() } }
+        Item {
+            width: parent.width; height: parent.height
+            opacity: w.lpSuruk && w.lpSuruk.id === lpo.oge.id ? 0 : 1
+            // Sallanma (düzenleme kipi)
+            SequentialAnimation on rotation {
+                running: w.lpDuzen && !Tema.azHareket
+                loops: Animation.Infinite
+                alwaysRunToEnd: true
+                NumberAnimation { to: -2; duration: 110 + (lpo.sira % 3) * 15; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 2; duration: 110 + (lpo.sira % 3) * 15; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0; duration: 60 }
+            }
+            LpSimge { id: lps; anchors.horizontalCenter: parent.horizontalCenter; y: 10; oge: lpo.oge
+                      aday: w.lpAday !== "" && w.lpAday === lpo.oge.id && lpo.klasorde === ""
+                      scale: aday ? 1.12 : lpm.pressed && !w.lpDuzen ? 0.9 : 1
+                      Behavior on scale { NumberAnimation { duration: Tema.sure(90) } } }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.top: lps.bottom; anchors.topMargin: 8; width: parent.width - 16
+                   text: lpo.oge.ad || ""; textFormat: Text.PlainText; color: "white"; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                   font.family: Tema.yazi; font.pixelSize: 13; style: Text.Raised; styleColor: "#80000000" }
+            // Rozet (okunmamış, güncelleme…): Dock'takiyle aynı — sağ üstte kırmızı yuvarlak, 99+; klasörde toplam
+            Rectangle {
+                readonly property int sayi: {
+                    var r = Sistem.rozetler || {}, t = 0
+                    ;(lpo.oge.klasor ? lpo.oge.uygulamalar : [lpo.oge]).forEach(function (u) { if (r[u.id] && r[u.id].sayi > 0) t += r[u.id].sayi })
+                    return t
+                }
+                visible: sayi > 0
+                x: lps.x + lps.width - width * 0.75; y: lps.y - 6
+                width: Math.max(height, lpRozet.implicitWidth + 12); height: 28; radius: height / 2
+                color: "#FF3B30"; border.width: 1; border.color: "#33000000"
+                Text { id: lpRozet; anchors.centerIn: parent; text: parent.sayi > 99 ? "99+" : String(parent.sayi)
+                       color: "white"; font.family: Tema.yazi; font.pixelSize: 16; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+            }
+        }
+        MouseArea {
+            id: lpm
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: w.lpDuzen ? Qt.OpenHandCursor : Qt.PointingHandCursor
+            pressAndHoldInterval: 550
+            // Fareyle doğrudan sürüklenir; parmakla kaydırma sayfa çevirir, sürükleme basılı tutunca başlar
+            property bool fare: false
+            property bool suruklendi: false
+            property point bas: Qt.point(0, 0)
+            preventStealing: fare || w.lpDuzen
+            onPressed: (m) => { fare = m.source === Qt.MouseEventNotSynthesized; suruklendi = false; bas = Qt.point(m.x, m.y) }
+            onPressAndHold: if (!launchpad.aramada && !suruklendi) w.lpDuzen = true
+            onPositionChanged: (m) => {
+                if (!(m.buttons & Qt.LeftButton) || launchpad.aramada) return
+                var q = mapToItem(launchpad, m.x, m.y)
+                if (!suruklendi) {
+                    if (!(fare || w.lpDuzen) || Math.abs(m.x - bas.x) + Math.abs(m.y - bas.y) < 12) return
+                    suruklendi = true
+                    w.lpSurukBasla(lpo.oge, q.x, q.y)
+                }
+                w.lpSurukTasi(q.x, q.y)
+            }
+            onReleased: if (suruklendi) Qt.callLater(w.lpBirak)
+            onCanceled: if (suruklendi) w.lpSurukSifirla()
+            onClicked: (m) => {
+                if (suruklendi) return
+                if (m.button === Qt.RightButton) { var p = mapToItem(null, m.x, m.y); w.lpMenu(lpo.oge, lpo.klasorde, p.x, p.y); return }
+                if (w.lpDuzen && !lpo.oge.klasor) return
+                lpo.ac()
+            }
+        }
+    }
+    // Simge: uygulama ya da içindekilerin küçük simgeleriyle saydam klasör; aday: üstüne bırakılınca klasör olacak
+    component LpSimge: Item {
+        id: lpi
+        property var oge: ({})
+        property bool aday: false
+        width: 80; height: 80
+        Rectangle {
+            anchors.fill: parent; anchors.margins: lpi.aday && !lpi.oge.klasor ? -8 : 0
+            visible: lpi.oge.klasor === true || lpi.aday
+            radius: 19; color: lpi.aday ? "#66FFFFFF" : "#38FFFFFF"; border.color: "#40FFFFFF"
+        }
+        Grid {
+            visible: lpi.oge.klasor === true
+            readonly property bool az: !!lpi.oge.uygulamalar && lpi.oge.uygulamalar.length <= 4
+            x: 11; y: 11; columns: az ? 2 : 3; spacing: az ? 4 : 5
+            Repeater {
+                model: lpi.oge.klasor ? lpi.oge.uygulamalar.slice(0, 9) : []
+                delegate: UygSimge { required property var modelData; plaka: true; boyut: lpi.oge.uygulamalar.length <= 4 ? 27 : 16; ad: modelData.simge }
+            }
+        }
+        UygSimge { visible: lpi.oge.klasor !== true; anchors.fill: parent; plaka: true; boyut: 80; ad: lpi.oge.simge || "" }
+    }
+
     Rectangle {
         id: launchpad
         visible: opacity > 0
         opacity: w.p === "launchpad" ? 1 : 0
-        onVisibleChanged: if (!visible) { w.lpDuzen = false; lpSayfalar.currentIndex = 0 }
+        onVisibleChanged: if (!visible) { w.lpDuzen = false; w.lpAcik = ""; w.lpSurukSifirla(); lpSayfalar.currentIndex = 0 }
         Behavior on opacity { NumberAnimation { duration: Tema.sure(220); easing.type: Easing.OutCubic } }
         anchors.fill: parent
         color: "#B3101012"
@@ -1066,174 +1271,180 @@ Window {
         readonly property var bulunan: {
             var q = lpAra.text.trim().toLocaleLowerCase("tr")
             if (!q) return []
-            return w.lpSirali.filter(function (u) {
-                return u.ad.toLocaleLowerCase("tr").indexOf(q) >= 0 || (u.anahtar || "").toLocaleLowerCase("tr").indexOf(q) >= 0
-            })
+            return w.uygAra(w.lpSirali, q)
         }
         // Izgara: ekrana göre sütun / satır; bir sayfaya sığan simge sayısı
         readonly property int sutun: Math.max(4, Math.min(8, Math.floor((width - 160) / 150)))
         readonly property int satir: Math.max(2, Math.min(5, Math.floor((height - 260 - kabuk.dockBoyut) / 140)))
         readonly property int sayfaBoyu: sutun * satir
         readonly property var sayfalar: {
-            var l = aramada ? bulunan : w.lpSirali, s = []
+            var l = aramada ? bulunan : w.lpIzgara, s = []
             for (var i = 0; i < l.length; i += sayfaBoyu) s.push(l.slice(i, i + sayfaBoyu))
             return s.length ? s : [[]]
         }
-        Alan {
-            id: lpAra
-            anchors.horizontalCenter: parent.horizontalCenter; y: 60
-            width: 260; simge: Tema.i.ara; placeholderText: "Ara"
-            color: "white"
-            background: Rectangle { radius: 8; color: "#33FFFFFF"; border.color: lpAra.activeFocus ? "#80FFFFFF" : "#40FFFFFF"
-                Simge { kod: Tema.i.ara; x: 9; anchors.verticalCenter: parent.verticalCenter; boyut: 15; color: "#C0FFFFFF" } }
-            placeholderTextColor: "#A0FFFFFF"
-            onTextChanged: { lpSayfalar.currentIndex = 0; w.lpDuzen = false }
-            Keys.onEscapePressed: { if (w.lpDuzen) w.lpDuzen = false; else if (text) text = ""; else kabuk.kapat() }
-            Keys.onLeftPressed: (e) => { if (!text) lpSayfalar.decrementCurrentIndex(); else e.accepted = false }
-            Keys.onRightPressed: (e) => { if (!text) lpSayfalar.incrementCurrentIndex(); else e.accepted = false }
-            onAccepted: if (launchpad.bulunan.length > 0) { Sistem.baslat(launchpad.bulunan[0].id); kabuk.kapat() }
-        }
-        // Düzenleme kipinde "Bitti"
-        Rectangle {
-            visible: w.lpDuzen
-            anchors.right: parent.right; anchors.rightMargin: 40; y: 60
-            width: bty.implicitWidth + 28; height: 30; radius: 15; color: btm.containsMouse ? "#59FFFFFF" : "#40FFFFFF"
-            Text { id: bty; anchors.centerIn: parent; text: "Bitti"; color: "white"; font.family: Tema.yazi; font.pixelSize: 13; font.weight: Font.DemiBold }
-            MouseArea { id: btm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: w.lpDuzen = false }
-        }
-        Text {
-            visible: launchpad.aramada && launchpad.bulunan.length === 0
-            anchors.centerIn: parent; text: "Sonuç yok"; color: "#C0FFFFFF"; font.family: Tema.yazi; font.pixelSize: 18
-        }
-        ListView {
-            id: lpSayfalar
-            anchors.top: lpAra.bottom; anchors.topMargin: 40
-            anchors.bottom: lpNoktalar.top; anchors.bottomMargin: 20
-            anchors.left: parent.left; anchors.right: parent.right
-            orientation: ListView.Horizontal
-            snapMode: ListView.SnapOneItem
-            highlightRangeMode: ListView.StrictlyEnforceRange
-            highlightMoveDuration: Tema.sure(320)
-            boundsBehavior: Flickable.StopAtBounds
-            interactive: !w.lpSurukId
-            clip: true
-            model: launchpad.sayfalar
-            // Fare tekerleği / dokunmatik yüzey: sayfa değiştir
-            WheelHandler {
-                property real birikim: 0
-                onWheel: (e) => {
-                    birikim += (Math.abs(e.angleDelta.x) > Math.abs(e.angleDelta.y) ? -e.angleDelta.x : -e.angleDelta.y)
-                    if (birikim > 120) { lpSayfalar.incrementCurrentIndex(); birikim = 0 }
-                    else if (birikim < -120) { lpSayfalar.decrementCurrentIndex(); birikim = 0 }
-                }
+        Item {
+            id: lpIcerik
+            anchors.fill: parent
+            // Açık klasörün arkasında soluklaşır (klasörden dışarı sürüklerken geri gelir)
+            opacity: w.lpAcikOge && !w.lpSuruk ? 0.25 : 1
+            Behavior on opacity { NumberAnimation { duration: Tema.sure(150) } }
+            Alan {
+                id: lpAra
+                anchors.horizontalCenter: parent.horizontalCenter; y: 60
+                width: 260; simge: Tema.i.ara; placeholderText: "Ara"
+                color: "white"
+                background: Rectangle { radius: 8; color: "#33FFFFFF"; border.color: lpAra.activeFocus ? "#80FFFFFF" : "#40FFFFFF"
+                    Simge { kod: Tema.i.ara; x: 9; anchors.verticalCenter: parent.verticalCenter; boyut: 15; color: "#C0FFFFFF" } }
+                placeholderTextColor: "#A0FFFFFF"
+                onTextChanged: { lpSayfalar.currentIndex = 0; w.lpDuzen = false; w.lpAcik = "" }
+                Keys.onEscapePressed: { if (w.lpAcik) w.lpKlasorKapat(); else if (w.lpDuzen) w.lpDuzen = false; else if (text) text = ""; else kabuk.kapat() }
+                Keys.onLeftPressed: (e) => { if (!text) lpSayfalar.decrementCurrentIndex(); else e.accepted = false }
+                Keys.onRightPressed: (e) => { if (!text) lpSayfalar.incrementCurrentIndex(); else e.accepted = false }
+                onAccepted: if (launchpad.bulunan.length > 0) { Sistem.baslat(launchpad.bulunan[0].id); kabuk.kapat() }
             }
-            delegate: Item {
-                id: sayfa
-                required property var modelData
-                width: lpSayfalar.width; height: lpSayfalar.height
-                Grid {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    columns: launchpad.sutun
+            // Düzenleme kipinde "Bitti"
+            Rectangle {
+                visible: w.lpDuzen
+                anchors.right: parent.right; anchors.rightMargin: 40; y: 60
+                width: bty.implicitWidth + 28; height: 30; radius: 15; color: btm.containsMouse ? "#59FFFFFF" : "#40FFFFFF"
+                Text { id: bty; anchors.centerIn: parent; text: "Bitti"; color: "white"; font.family: Tema.yazi; font.pixelSize: 13; font.weight: Font.DemiBold }
+                MouseArea { id: btm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: w.lpDuzen = false }
+            }
+            Text {
+                visible: launchpad.aramada && launchpad.bulunan.length === 0
+                anchors.centerIn: parent; text: "Sonuç yok"; color: "#C0FFFFFF"; font.family: Tema.yazi; font.pixelSize: 18
+            }
+            ListView {
+                id: lpSayfalar
+                anchors.top: lpAra.bottom; anchors.topMargin: 40
+                anchors.bottom: lpNoktalar.top; anchors.bottomMargin: 20
+                anchors.left: parent.left; anchors.right: parent.right
+                orientation: ListView.Horizontal
+                snapMode: ListView.SnapOneItem
+                highlightRangeMode: ListView.StrictlyEnforceRange
+                highlightMoveDuration: Tema.sure(320)
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: !w.lpSuruk
+                cacheBuffer: Math.max(0, width * launchpad.sayfalar.length)      // sürüklenen simgenin sayfası silinmesin
+                clip: true
+                model: launchpad.sayfalar
+                function sayfayaDon(s) {
+                    forceLayout()
+                    s = Math.max(0, Math.min(s, count - 1))
+                    currentIndex = s
+                    positionViewAtIndex(s, ListView.SnapPosition)
+                }
+                // Fare tekerleği / dokunmatik yüzey: sayfa değiştir
+                WheelHandler {
+                    property real birikim: 0
+                    onWheel: (e) => {
+                        birikim += (Math.abs(e.angleDelta.x) > Math.abs(e.angleDelta.y) ? -e.angleDelta.x : -e.angleDelta.y)
+                        if (birikim > 120) { lpSayfalar.incrementCurrentIndex(); birikim = 0 }
+                        else if (birikim < -120) { lpSayfalar.decrementCurrentIndex(); birikim = 0 }
+                    }
+                }
+                delegate: Item {
+                    id: sayfa
+                    required property var modelData
+                    required property int index
+                    width: lpSayfalar.width; height: lpSayfalar.height
+                    // Arama sonucu az olunca ortalanır
+                    readonly property int sut: launchpad.aramada ? Math.max(1, Math.min(launchpad.sutun, modelData.length)) : launchpad.sutun
+                    readonly property real sol: (width - sut * 150) / 2
                     Repeater {
                         model: sayfa.modelData
-                        delegate: Item {
-                            id: lpo
+                        delegate: LpOge {
                             required property var modelData
                             required property int index
-                            width: 150; height: 140
-                            readonly property bool surukleniyor: w.lpSurukId === modelData.id
-                            DropArea {
-                                anchors.fill: parent
-                                keys: ["angora-launchpad"]
-                                onEntered: if (w.lpSurukId) w.lpTasi(w.lpSurukId, lpo.modelData.id)
-                            }
-                            Item {
-                                width: parent.width; height: parent.height
-                                opacity: lpo.surukleniyor ? 0.35 : 1
-                                // Sallanma (düzenleme kipi)
-                                SequentialAnimation on rotation {
-                                    running: w.lpDuzen && !Tema.azHareket
-                                    loops: Animation.Infinite
-                                    alwaysRunToEnd: true
-                                    NumberAnimation { to: -2; duration: 110 + (lpo.index % 3) * 15; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 2; duration: 110 + (lpo.index % 3) * 15; easing.type: Easing.InOutSine }
-                                    NumberAnimation { to: 0; duration: 60 }
-                                }
-                                UygSimge { id: lps; plaka: true; anchors.horizontalCenter: parent.horizontalCenter; y: 10; boyut: 80; ad: lpo.modelData.simge
-                                           scale: lpm.pressed && !w.lpDuzen ? 0.9 : 1; Behavior on scale { NumberAnimation { duration: Tema.sure(90) } } }
-                                Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.top: lps.bottom; anchors.topMargin: 8; width: parent.width - 16
-                                       text: lpo.modelData.ad; color: "white"; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
-                                       font.family: Tema.yazi; font.pixelSize: 13; style: Text.Raised; styleColor: "#80000000" }
-                                // Rozet (okunmamış, güncelleme…): Dock'takiyle aynı — sağ üstte kırmızı yuvarlak, 99+
-                                Rectangle {
-                                    readonly property var r: (Sistem.rozetler || {})[lpo.modelData.id]
-                                    visible: !!r && r.sayi > 0
-                                    x: lps.x + lps.width - width * 0.75; y: lps.y - 6
-                                    width: Math.max(height, lpRozet.implicitWidth + 12); height: 28; radius: height / 2
-                                    color: "#FF3B30"; border.width: 1; border.color: "#33000000"
-                                    Text { id: lpRozet; anchors.centerIn: parent; text: parent.r ? (parent.r.sayi > 99 ? "99+" : String(parent.r.sayi)) : ""
-                                           color: "white"; font.family: Tema.yazi; font.pixelSize: 16; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
-                                }
-                            }
-                            // Sürüklenen kopya
-                            Item {
-                                id: lpTasinan
-                                x: 35; y: 10; width: 80; height: 80
-                                visible: lpo.surukleniyor
-                                Drag.active: lpm.drag.active
-                                Drag.keys: ["angora-launchpad"]
-                                Drag.hotSpot.x: 40; Drag.hotSpot.y: 40
-                                UygSimge { anchors.fill: parent; plaka: true; boyut: 80; ad: lpo.modelData.simge }
-                            }
-                            MouseArea {
-                                id: lpm
-                                anchors.fill: parent
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: w.lpDuzen ? Qt.OpenHandCursor : Qt.PointingHandCursor
-                                pressAndHoldInterval: 550
-                                drag.target: w.lpDuzen && !launchpad.aramada ? lpTasinan : null
-                                onPressAndHold: if (!launchpad.aramada) w.lpDuzen = true
-                                onPressed: { if (w.lpDuzen && !launchpad.aramada) w.lpSurukId = lpo.modelData.id }
-                                onReleased: { w.lpSurukId = ""; lpTasinan.x = 35; lpTasinan.y = 10 }
-                                onClicked: (m) => {
-                                    if (w.lpDuzen) return
-                                    if (m.button === Qt.RightButton) {
-                                        var sabit = kabuk.dockListe.slice(), id = lpo.modelData.id, var_ = sabit.indexOf(id) >= 0
-                                        var p = mapToItem(null, m.x, m.y)
-                                        menu.goster(p.x, p.y, [{ yazi: "Aç", eylem: function () { Sistem.baslat(id); kabuk.kapat() } },
-                                                                { yazi: var_ ? "Dock'tan Kaldır" : "Dock'a Ekle", eylem: function () { if (var_) sabit.splice(sabit.indexOf(id), 1); else sabit.push(id); Sistem.ayarla(kabuk.dockAnahtar, sabit) } },
-                                                                { yazi: "Masaüstüne Ekle", eylem: function () { Sistem.masaustuneEkle(id) } },
-                                                                { ayrac: true },
-                                                                { yazi: "Simgeleri Düzenle", eylem: function () { w.lpDuzen = true } },
-                                                                { yazi: "Alfabetik Sırala", devre: !(kabuk.a.launchpad_sira || []).length, eylem: function () { Sistem.ayarla("launchpad_sira", []) } }])
-                                        return
-                                    }
-                                    Sistem.baslat(lpo.modelData.id); kabuk.kapat()
-                                }
-                            }
+                            oge: modelData; sira: index
+                            // Sürüklerken yer açılır; başka sayfaya kayan öğe o sayfanın yerinde çizilir
+                            readonly property int yer: launchpad.aramada ? index : w.lpGorunen(sayfa.index * launchpad.sayfaBoyu + index) - sayfa.index * launchpad.sayfaBoyu
+                            readonly property int sf: Math.floor(yer / launchpad.sayfaBoyu)
+                            readonly property int ic: yer - sf * launchpad.sayfaBoyu
+                            x: sf * sayfa.width + sayfa.sol + (ic % sayfa.sut) * 150
+                            y: Math.floor(ic / sayfa.sut) * 140
+                            Behavior on x { enabled: w.lpSuruk !== null; NumberAnimation { duration: Tema.sure(180); easing.type: Easing.OutCubic } }
+                            Behavior on y { enabled: w.lpSuruk !== null; NumberAnimation { duration: Tema.sure(180); easing.type: Easing.OutCubic } }
                         }
                     }
                 }
             }
-        }
-        // Sayfa noktaları
-        Row {
-            id: lpNoktalar
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom; anchors.bottomMargin: kabuk.dockBoyut + 40
-            spacing: 10
-            opacity: launchpad.sayfalar.length > 1 ? 1 : 0
-            height: 10
-            Repeater {
-                model: launchpad.sayfalar.length
-                delegate: Rectangle {
-                    required property int index
-                    width: 8; height: 8; radius: 4
-                    color: index === lpSayfalar.currentIndex ? "white" : "#66FFFFFF"
-                    Behavior on color { ColorAnimation { duration: Tema.sure(150) } }
-                    MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: lpSayfalar.currentIndex = index }
+            // Sayfa noktaları
+            Row {
+                id: lpNoktalar
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom; anchors.bottomMargin: kabuk.dockBoyut + 40
+                spacing: 10
+                opacity: launchpad.sayfalar.length > 1 ? 1 : 0
+                height: 10
+                Repeater {
+                    model: launchpad.sayfalar.length
+                    delegate: Rectangle {
+                        required property int index
+                        width: 8; height: 8; radius: 4
+                        color: index === lpSayfalar.currentIndex ? "white" : "#66FFFFFF"
+                        Behavior on color { ColorAnimation { duration: Tema.sure(150) } }
+                        MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: lpSayfalar.currentIndex = index }
+                    }
                 }
             }
+        }
+        // Açık klasör: dışarı sürüklenirken görünmez olur ama yerinde durur (fareyi içindeki simge tutuyor)
+        Item {
+            anchors.fill: parent
+            visible: w.lpAcikOge !== null
+            opacity: w.lpSuruk ? 0 : 1
+            MouseArea { anchors.fill: parent; onClicked: w.lpKlasorKapat(); onWheel: (e) => { e.accepted = true } }
+            Rectangle {
+                id: lpPanel
+                readonly property int adet: w.lpAcikOge ? w.lpAcikOge.uygulamalar.length : 0
+                readonly property int sut: Math.max(2, Math.min(4, launchpad.sutun, adet))
+                readonly property int sat: Math.ceil(adet / sut)
+                width: sut * 150 + 40; height: Math.min(sat * 140 + 30, launchpad.height - 320)
+                anchors.centerIn: parent
+                radius: 28; color: "#38FFFFFF"; border.color: "#40FFFFFF"
+                MouseArea { anchors.fill: parent }
+                Flickable {
+                    anchors.fill: parent; anchors.margins: 20; anchors.bottomMargin: 10
+                    contentHeight: lpPanel.sat * 140; clip: contentHeight > height
+                    interactive: contentHeight > height && !w.lpSuruk
+                    Grid {
+                        columns: lpPanel.sut
+                        Repeater {
+                            model: w.lpAcikOge ? w.lpAcikOge.uygulamalar : []
+                            delegate: LpOge { required property var modelData; required property int index
+                                              oge: modelData; sira: index; klasorde: w.lpAcik }
+                        }
+                    }
+                }
+            }
+            C.TextField {
+                id: lpAd
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: lpPanel.y - height - 14; width: 360
+                horizontalAlignment: TextInput.AlignHCenter
+                text: w.lpAcikOge ? w.lpAcikOge.ad : ""
+                maximumLength: 40; selectByMouse: true
+                color: "white"; selectionColor: Tema.secim; font.family: Tema.yazi; font.pixelSize: 24; font.weight: Font.DemiBold
+                Accessible.name: "Klasör adı"
+                background: Rectangle { radius: 9; color: lpAd.activeFocus ? "#40FFFFFF" : lpAd.hovered ? "#22FFFFFF" : "transparent" }
+                function kaydet() {
+                    var ad = text.trim(), o = w.lpAcikOge
+                    if (o && ad && ad !== o.ad) Sistem.ayarla("mobil_klasorler", Klasor.adlandir(w.lpKlasorler, o.id, ad))
+                    text = Qt.binding(function () { return w.lpAcikOge ? w.lpAcikOge.ad : "" })
+                }
+                onAccepted: { kaydet(); lpAra.forceActiveFocus() }
+                onActiveFocusChanged: if (!activeFocus) kaydet()
+                Keys.onEscapePressed: w.lpKlasorKapat()
+            }
+        }
+        // Sürüklenen simge
+        LpSimge {
+            visible: w.lpSuruk !== null
+            oge: w.lpSuruk || ({})
+            x: w.lpParmak.x - 40; y: w.lpParmak.y - 40
+            scale: w.lpAday ? 0.7 : 1.05
+            Behavior on scale { NumberAnimation { duration: Tema.sure(120) } }
         }
     }
 
@@ -1250,10 +1461,10 @@ Window {
         var bd = w.birimCevir(q)
         if (bd) l.push(bd)
         var k = q.toLocaleLowerCase("tr")
-        var u = Sistem.uygulamalar
+        var u = w.uygAra(Sistem.uygulamalar, k)
+        u = u.concat(Sistem.uygulamalar.filter(function (x) { return w.uygPuan(x, k) < 0 && x.id.toLowerCase().indexOf(k) >= 0 }))
         for (var i = 0; i < u.length && l.length < 8; i++)
-            if (u[i].ad.toLocaleLowerCase("tr").indexOf(k) >= 0 || (u[i].anahtar || "").toLocaleLowerCase("tr").indexOf(k) >= 0 || u[i].id.toLowerCase().indexOf(k) >= 0)
-                l.push({ tur: "uyg", ad: u[i].ad, alt: "Uygulama", simge: u[i].simge, id: u[i].id })
+            l.push({ tur: "uyg", ad: u[i].ad, alt: "Uygulama", simge: u[i].simge, id: u[i].id })
         var ayarlar = [["Wi‑Fi", "wifi"], ["Bluetooth", "bluetooth"], ["Ses", "ses"], ["Ekran", "ekran"], ["Duvar Kâğıdı", "duvar"],
                        ["Görünüm", "gorunum"], ["Dock", "dock"], ["Klavye", "klavye"], ["Tarih ve Saat", "saat"], ["Kullanıcılar", "kullanici"],
                        ["Pil", "pil"], ["Bildirimler", "bildirim"], ["Gizlilik ve Güvenlik", "gizlilik"], ["Yazılım Güncelleme", "guncelleme"],
@@ -1292,6 +1503,16 @@ Window {
         hiz: { "km/sa": 1 / 3.6, "kmh": 1 / 3.6, "km/h": 1 / 3.6, "m/s": 1, "mph": 0.44704, "knot": 0.514444, "deniz_mili/sa": 0.514444 },
         alan: { m2: 1, km2: 1e6, cm2: 1e-4, ha: 1e4, hektar: 1e4, dekar: 1000, donum: 1000, dönüm: 1000, acre: 4046.8564224, ft2: 0.09290304 }
     })
+    // Uygulama araması: adı aranan sözle başlayan önce, sonra sözcük başı, ad içi, anahtar sözcük (-1: eşleşmez)
+    function uygPuan(u, k) {
+        var ad = u.ad.toLocaleLowerCase("tr")
+        return ad.indexOf(k) === 0 ? 0 : ad.indexOf(" " + k) >= 0 ? 1 : ad.indexOf(k) >= 0 ? 2
+             : (u.anahtar || "").toLocaleLowerCase("tr").indexOf(k) >= 0 ? 3 : -1
+    }
+    function uygAra(liste, k) {
+        return liste.map(function (u, i) { return { u: u, i: i, p: uygPuan(u, k) } }).filter(function (x) { return x.p >= 0 })
+            .sort(function (a, b) { return a.p - b.p || a.i - b.i }).map(function (x) { return x.u })
+    }
     function birimCevir(q) {
         var m = q.toLocaleLowerCase("tr").replace(/\s+(?:to|in|ise|kaç|kac|=|->|→)\s+/, " ").replace(/\s+/g, " ")
                  .match(/^(-?[\d.,]+)\s*([a-zçğıöşü°\/0-9_]+?)\s+([a-zçğıöşü°\/0-9_']+)$/)

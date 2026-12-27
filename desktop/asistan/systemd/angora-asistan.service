@@ -1,0 +1,22 @@
+# Kuzgun Asistan (AngoraOS). Oturumla açılmaz: ilk çağrıda D-Bus etkinleştirir (org.angoraos.Asistan.service),
+# boşta kalınca kendini kapatır. Düşük öncelikli; CPU/bellek sınırı angora-asistan.slice'ta (hizmet açılışta
+# makineye göre --runtime ayarlar, bkz. angora_asistan/kaynak.py).
+[Unit]
+Description=Kuzgun Asistan
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.angoraos.Asistan
+ExecStart=/usr/bin/angora-asistan hizmet
+Slice=angora-asistan.slice
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+OOMScoreAdjust=500
+# whisper-server SIGTERM'i dinlemiyor: asistan kapanınca alt süreçler beklenmeden kapatılır (oturum kapatma 10 sn takılıyordu)
+KillMode=mixed
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=3

@@ -12,13 +12,15 @@ servis_ac() { for s in "$@"; do ch systemctl enable "$s" >/dev/null 2>&1 || true
 
 # ── Paket kaynakları: güvenlik ve kararlı güncellemeler ──────────
 # mmdebstrap yalnız "trixie" ekliyordu: güvenlik yamaları hiç gelmiyordu.
-rm -f "$R/etc/apt/sources.list.d/debian.list"
+# trixie-backports: yalnız orada olan paketler (gamescope) için; öncelik 100 olduğundan başka hiçbir paket kendiliğinden
+# backports sürümüne geçmez. angora-oyun-paketi ISO derlemesinin başında ayrı dosya yazmış olabilir: burada birleşir.
+rm -f "$R/etc/apt/sources.list.d/debian.list" "$R/etc/apt/sources.list.d/angora-backports.sources"
 [ -s "$R/etc/apt/sources.list" ] && : > "$R/etc/apt/sources.list"
 cat > "$R/etc/apt/sources.list.d/debian.sources" <<'EOF'
 # AngoraOS: Debian 13 (trixie) paket tabanı
 Types: deb
 URIs: http://deb.debian.org/debian
-Suites: trixie trixie-updates
+Suites: trixie trixie-updates trixie-backports
 Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
@@ -64,10 +66,14 @@ fi
 
 # ── Bellek: zram (sıkıştırılmış RAM takası) ──────────────────────
 # Disk takası kurulumda (angora-kur) hazırda bekletme için ayrıca açılır; zram her zaman önce kullanılır.
+# Boyut: 4 GB'a kadar RAM kadar, 4-8 GB arası 4 GB, üstünde RAM'in yarısı (en çok 8 GB). zram-generator ifadeleri
+# karşılaştırma desteklemez; min/max ile: 2 GB → 2 GB, 4 GB → 4 GB, 6 GB → 4 GB, 16 GB → 8 GB, 32 GB → 8 GB.
+# Sıkışma oranı ~3:1 olduğundan düşük bellekte büyük zram, diske takastan çok daha hızlı "ek bellek" demektir.
+# Hafif kip (Ayarlar → Pil/Güç) zram-generator.conf.d/90-angora-hafif.conf ile RAM kadar (en çok 8 GB) yapar.
 cat > "$R/etc/systemd/zram-generator.conf" <<'EOF'
-# AngoraOS: RAM'in yarısı kadar (en çok 8 GB) sıkıştırılmış takas
+# AngoraOS: düşük bellekte RAM kadar, çok bellekte yarısı (en çok 8 GB) sıkıştırılmış takas
 [zram0]
-zram-size = min(ram / 2, 8192)
+zram-size = min(max(ram / 2, min(ram, 4096)), 8192)
 compression-algorithm = zstd
 swap-priority = 100
 EOF
@@ -79,6 +85,44 @@ vm.watermark_boost_factor = 0
 vm.watermark_scale_factor = 125
 vm.page-cluster = 0
 EOF
+
+# ── 8 GB ve altı: büyük bellek sayfaları (THP) yalnız isteyen programa ──
+# Çekirdeğin varsayılanı (always) boş kalan yeri de 2 MB'lık sayfalarla doldurur: boşta 60-70 MB fazla bellek (VM'de
+# ölçüldü, 27 Ara 2026). Çok bellekli bilgisayarda varsayılan kalır; oyunlar büyük sayfadan hız kazanır.
+cat > "$R/usr/lib/systemd/system/angora-bellek.service" <<'EOF'
+[Unit]
+Description=AngoraOS az bellek ayarı (büyük sayfalar isteğe bağlı)
+DefaultDependencies=no
+After=sysinit.target
+Before=basic.target
+ConditionMemory=<=8800M
+ConditionPathIsReadWrite=/sys/kernel/mm/transparent_hugepage/enabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo madvise > /sys/kernel/mm/transparent_hugepage/enabled'
+ExecStop=/bin/sh -c 'echo always > /sys/kernel/mm/transparent_hugepage/enabled'
+
+[Install]
+WantedBy=basic.target
+EOF
+servis_ac angora-bellek.service
+
+# ── Bellek bitince masaüstü donmasın: earlyoom ───────────────────
+# Çekirdeğin kendi OOM öldürücüsü ancak bellek ve takas tamamen bitince, çoğu zaman uzun bir donmadan sonra devreye
+# girer. earlyoom kullanılabilir bellek %8'in ve boş takas %10'un altına inince en çok bellek tutan işlemi kapatır
+# (önce SIGTERM, yarı eşikte SIGKILL). Tarayıcı sekmeleri önce gider; pencere yöneticisi, ses ve giriş ekranı korunur.
+# Debian birimi zaten Nice=-20, OOMScoreAdjust=-100 ve DynamicUser ile sıkılaştırılmış çalışır (bu yüzden -N ile
+# oturuma bildirim gönderilemez: kapatılan uygulama yalnız sistem günlüğüne yazılır).
+# EARLYOOM_ARGS systemd tarafından boşluktan bölünür, tırnak işlenmez: düzenli ifadelerde boşluk yerine "." var.
+if var earlyoom; then
+  cat > "$R/etc/default/earlyoom" <<'EOF'
+# AngoraOS: bellek tükenince donma yerine en çok bellek tutan uygulama kapanır (distro/sistem/kur-sistem.sh)
+EARLYOOM_ARGS="-m 8 -s 10 -r 3600 --prefer ^(Web.Content|Isolated.Web.Co|WebExtensions|chrome|chromium|electron)$ --avoid ^(kwin_wayland|Xwayland|sddm|sddm-helper|systemd|systemd-.*|pipewire|pipewire-pulse|wireplumber|dbus-daemon|dbus-broker)$"
+EOF
+  servis_ac earlyoom.service
+fi
 
 # ── Açılış hızı: masaüstünde gereksiz bekleyen hizmetler ─────────
 # Ağ bağlanana kadar açılışı bekletme; NVMe-oF (sunucu diskleri) yok; yazıcı hizmeti ilk yazdırmada başlar.
@@ -410,6 +454,10 @@ fi
 printf 'Defaults pwfeedback\n' > "$R/etc/sudoers.d/angora-ayar"; chmod 440 "$R/etc/sudoers.d/angora-ayar"
 # AppArmor hizmeti açık (çekirdek LSM listesinde etkin)
 servis_ac apparmor.service
+# İlk kalıplarda evince'in yerel AppArmor eki yanlışlıkla tek bir dosya yolu içeriyordu (izin harfi yok): profil
+# okunamıyor, apparmor.service her açılışta başarısız oluyor, belge görüntüleyici korumasız kalıyordu
+AE="$R/etc/apparmor.d/local/usr.bin.evince"
+if [ -f "$AE" ] && [ "$(cat "$AE")" = /usr/bin/gtk-update-icon-cache ]; then : > "$AE"; fi
 
 # ── Yazı tipi işleme (GTK/libadwaita ayarları; fontconfig zaten gri tonlu yumuşatma + hafif ipucu) ──
 mkdir -p "$R/etc/dconf/db/local.d"

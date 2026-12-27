@@ -56,7 +56,7 @@ for h in "$R"/home/*; do
   fi
 done
 cp "$D/branding/angora-simge.svg" "$R/usr/share/icons/hicolor/scalable/apps/angora.svg"
-for d in widget uzak ev servis aygit genel kurtarma muzik; do
+for d in widget uzak ev servis aygit genel koyu kurtarma muzik; do
   [ -d "$D/simgeler/$d" ] || continue
   hedef="$R/usr/share/angora/$d"; [ "$d" = widget ] && hedef="$R/usr/share/angora/simgeler/widget"
   mkdir -p "$hedef" && cp -r "$D/simgeler/$d/." "$hedef/"
@@ -93,7 +93,7 @@ EOF
 # mobilde gizlenir.
 grep -E '^uyg |^echo .*>> "\$R/usr/share/applications/[a-z-]+\.desktop"$' "$D/kur.sh" > "$R/tmp/angora-uyg.sh"
 . "$R/tmp/angora-uyg.sh"; rm -f "$R/tmp/angora-uyg.sh"
-for gizle in angora-kurulum angora-yardimci angora-performans angora-whatsapp; do
+for gizle in angora-kurulum angora-yardimci angora-performans angora-whatsapp angora-telefon-kurtarma; do
   [ -f "$R/usr/share/applications/$gizle.desktop" ] && echo "NoDisplay=true" >> "$R/usr/share/applications/$gizle.desktop"
 done
 chroot "$R" gtk-update-icon-cache -qf /usr/share/icons/hicolor 2>/dev/null || true

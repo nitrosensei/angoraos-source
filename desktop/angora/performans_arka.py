@@ -106,7 +106,8 @@ class PerformansArka(QObject):
             "oyun": b["oyun"], "seri": b["seri"], "ad": ad.strip(), "islemci": self._islemci,
             "kartlar": [{"k": k["k"], "ad": KART_ADLARI[k["k"]], "aciklama": aciklama[k["k"]],
                          "yalnizIslemci": not k["profil"]} for k in self._kartlar],
-            "fanDenetimi": bool(pd.fan_denetim_yollari()),
+            "fanDenetimi": bool(pd.fan_denetim_yollari()), "fanElle": bool(pd.fan_hiz_yollari()),
+            "fanEnAz": pd.FAN_ELLE_EN_AZ,
             "sarjSiniri": sarj is not None,
             "pilVar": bool(pd.piller()),
             "hizlandirici": scx["destek"], "zamanlayicilar": scx["zamanlayicilar"], "tusVar": pd.tus_var(),
@@ -241,7 +242,7 @@ class PerformansArka(QObject):
             "gpular": self._gpular(), "fanlar": fanlar, "prizde": prizde,
             "kart": etkin, "profil": profil, "secim": secim,
             "otoKart": hedef["kart"] or "", "otoHizlandirici": hedef["hizlandirici"] or "",
-            "fanKipi": pd.fan_kipi(), "sarj": sarj if sarj is not None else -1,
+            "fanKipi": pd.fan_kipi(), "fanYuzde": pd.fan_yuzdesi(), "sarj": sarj if sarj is not None else -1,
             "hizlandirici": {"durum": scx["durum"], "calisan": scx["calisan"]},
         }
         self.canliDegisti.emit()
@@ -294,7 +295,7 @@ class PerformansArka(QObject):
 
     @Slot(str)
     def fanSec(self, v):
-        if v in ("otomatik", "maks"):
+        if v in ("otomatik", "maks") or re.fullmatch(r"elle:\d{1,3}", v):
             self._yardimci("fan", v)
 
     @Slot(int)

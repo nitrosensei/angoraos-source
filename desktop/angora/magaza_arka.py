@@ -8,6 +8,8 @@ Kök yetkisi gereken iki iş (paket-kur, paket-kaldir) angora-yonetici üzerinde
 - Ebeveyn denetimi (malcontent): hesabın uygulama süzgeci kullanıcı kurulumuna izin vermiyorsa Flathub uygulaması
   `flatpak --user` ile KURULMAZ; `pkexec angora-yonetici flatpak-kur` ile yönetici (ebeveyn) parolası sorularak sisteme
   kurulur. Terminalden `flatpak install --user` denemesini flatpak'in kendisi aynı süzgeçle reddeder.
+- Yapımcısının kendi deposundan kurulanlar (Claude): resmi.py, `angora-yonetici resmi-kur`.
+- Oyun ve Windows Merkezi (oyun.py, proton.py), Web Uygulamaları (webuyg.py), AppImage'lar (appimage.py).
 """
 import json
 import os
@@ -15,15 +17,17 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, Signal, Slot, Property, QProcess
 
+from . import appimage, oyun, proton, resmi, vitrin, webuyg
 from .araclar import calistir
-from .servis import arka, cocuk_ortami
+from .servis import arka, baslat_arka, cocuk_ortami, yetkili
 
 YONETICI = "/usr/lib/angora/angora-yonetici"
 # Kaldırılamayanlar: AngoraOS'un kendi paketleri ve sistemin çalışması için gerekenler (asıl denetim angora-yonetici'de)
-_KORUMALI = re.compile(r"^(angora(-.*)?|linux-image-.*|systemd.*|network-manager|kwin-wayland|firefox-esr|base-files)$")
+_KORUMALI = re.compile(r"^(angora(-(?!(posta|isik|grafik)$).*)?|linux-image-.*|systemd.*|network-manager|kwin-wayland|firefox-esr|base-files)$")
 
 
 def sistem_uygulamalari():
@@ -94,7 +98,7 @@ def kurulum_komutu(kimlik, denetim):
     if denetim is not None and not denetim.get("kullanici_kurulum", True):
         return ["pkexec", YONETICI, "flatpak-kur", kimlik]
     return ["sh", "-c", "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && "
-            'exec flatpak install --user -y --noninteractive flathub "$1"', "sh", kimlik]
+            'exec flatpak install --user -y flathub "$1"', "sh", kimlik]
 
 
 def deb_bilgi(yol):
@@ -194,7 +198,8 @@ def _hata_yazi(metin, islem):
         return "Ebeveyn denetimi bu uygulamaya izin vermiyor."
     if "not allowed" in m or "authoriz" in m or "permission" in m:
         return "Bu işlem için yönetici izni verilmedi."
-    return {"yukle": "Uygulama yüklenemedi.", "kaldir": "Uygulama kaldırılamadı."}.get(islem, "Güncellemeler yüklenemedi.")
+    return {"yukle": "Uygulama yüklenemedi.", "kaldir": "Uygulama kaldırılamadı.",
+            "oyun": "Oyun paketi kurulamadı."}.get(islem, "Güncellemeler yüklenemedi.")
 
 
 def _ozet(h):
@@ -202,6 +207,36 @@ def _ozet(h):
             "simge": h.get("icon") or "", "indirme": h.get("installs_last_month") or 0,
             "gelistirici": h.get("developer_name") or "", "dogrulanmis": bool(h.get("verification_verified")),
             "kategori": (h.get("main_categories") or [""])[0] if isinstance(h.get("main_categories"), list) else (h.get("main_categories") or "")}
+
+
+def _gorseller(j):
+    """Flathub ekran görüntüleri, 1248 piksele en yakın boyda. sizes bugün [{width, src}], eskiden {"1248x702": adres}."""
+    l = []
+    for g in (j.get("screenshots") or [])[:8]:
+        b = g.get("sizes") or []
+        if isinstance(b, dict):
+            b = [{"width": k.split("x")[0], "src": v} for k, v in b.items()]
+        b = [(int(x["width"]), x["src"]) for x in b
+             if isinstance(x, dict) and str(x.get("width", "")).isdigit() and str(x.get("src", "")).startswith("https://")]
+        if b:
+            l.append(min(b, key=lambda x: abs(x[0] - 1248))[1])
+    return l
+
+
+def _vitrin():
+    """Günün seçkisi. Flathub'a hiç ulaşılamazsa boş liste (vitrin gizlenir); tek uygulama gelmezse o atlanır."""
+    def al(s):
+        if s[0] in resmi.UYGULAMALAR:
+            return vitrin.kart(s, resmi.ozet(s[0])["simge"], resmi.gorseller(s[0]))
+        try:
+            j = _istek("/appstream/" + urllib.parse.quote(s[0]))
+        except Exception as e:
+            print("magaza: vitrin alınamadı", s[0], e)
+            return None
+        return vitrin.kart(s, j.get("icon", ""), _gorseller(j))
+    with ThreadPoolExecutor(6) as h:
+        l = [k for k in h.map(al, vitrin.gunun()) if k]
+    return l if any("." in k["id"] for k in l) else []
 
 
 class MagazaArka(QObject):
@@ -212,24 +247,37 @@ class MagazaArka(QObject):
     ilerleme = Signal(str, int, str)                # uygulama, yüzde, durum metni
     bitti = Signal(str, str, bool, str)             # uygulama, işlem, başarı, ileti
     yukluDegisti = Signal()
+    kurulumDegisti = Signal()                       # sıradaki/süren işler listesi (Kurulumlar sayfası)
     sistemDegisti = Signal()
     debHazir = Signal("QVariantMap")                # .deb künyesi (onay penceresi için)
+    # Oyun ve Windows Merkezi
+    oyunDurumu = Signal("QVariantList")             # bileşenler [{kimlik, ad, kurulu, …}]
+    oyunPaketiBitti = Signal(bool, str)             # başarı, ileti
+    protonYayinlari = Signal("QVariantList")        # GitHub'daki GE-Proton sürümleri (boşsa ulaşılamadı)
+    protonIlerleme = Signal(str, int, str)          # sürüm, yüzde, metin
+    protonBitti = Signal(str, bool, str)            # sürüm, başarı, ileti
+    yerelDegisti = Signal()                         # Proton sürümleri / Windows programları / AppImage / web uyg. listesi
+    # Web uygulamaları
+    webBilgi = Signal("QVariantMap")                # {adres, ad, simge, hata}
+    webBitti = Signal(bool, str)                    # başarı, kimlik ya da hata iletisi
 
     def __init__(self):
         super().__init__()
         self._yuklu = {}
         self._sistem = []
+        self._resmi = set()                         # kurulu resmî uygulamalar (kimlik)
         self._kuyruk = []
         self._surec = None
+        self._etkin = None                          # süren iş: {id, islem, yuzde, metin}
         self._yukluyu_oku()
         self._sistemi_oku()
 
     # ── Sistem uygulamaları ve harici .deb ─────────────────────
     def _sistemi_oku(self):
-        arka(sistem_uygulamalari, self._sistem_geldi)
+        arka(lambda: (sistem_uygulamalari(), resmi.kurulu(calistir)), lambda r: self._sistem_geldi(*(r or ([], set()))))
 
-    def _sistem_geldi(self, l):
-        self._sistem = l or []
+    def _sistem_geldi(self, l, resmiler):
+        self._sistem, self._resmi = l, resmiler
         self.sistemDegisti.emit()
 
     sistemUygulamalari = Property("QVariantList", lambda s: s._sistem, notify=sistemDegisti)
@@ -276,7 +324,17 @@ class MagazaArka(QObject):
 
     @Slot(str, result=bool)
     def yukluMu(self, kimlik):
-        return kimlik in self._yuklu
+        if kimlik.startswith(resmi.WEB):
+            return bool(self._web_kurulu(kimlik))
+        return kimlik in self._yuklu or kimlik in self._resmi
+
+    def _web_kurulu(self, kimlik):
+        """Mağaza'daki web uygulaması eklendiyse kayıtlı kimliği, değilse ""."""
+        return next((h["kurulu_kimlik"] for h in webuyg.hazir_liste() if resmi.WEB + h["kimlik"] == kimlik), "")
+
+    @Slot(result="QVariantList")
+    def resmiler(self):
+        return resmi.hepsi()
 
     # ── Keşfet / ara / kategori ────────────────────────────────
     @Slot()
@@ -294,6 +352,7 @@ class MagazaArka(QObject):
             l = _yerel_katalog()
             return ("yerel", l) if l else ("yok", [])
         arka(is_, lambda r: self._kesfet_geldi(*(r or ("yok", []))))
+        arka(_vitrin, lambda l: self.sonuclar.emit("vitrin", l or []))
 
     def _kesfet_geldi(self, kaynak, l):
         self.kesfetKaynak.emit(kaynak)
@@ -329,7 +388,7 @@ class MagazaArka(QObject):
                 if len(p) >= 3 and "." in p[0]:
                     l.append({"id": p[0], "ad": p[1], "ozet": p[2], "simge": _yerel_simge(p[0]), "indirme": 0, "gelistirici": "", "dogrulanmis": False, "kategori": ""})
             return l[:40]
-        arka(is_, lambda l: self.sonuclar.emit("ara:" + sorgu, l or []))
+        arka(is_, lambda l: self.sonuclar.emit("ara:" + sorgu, resmi.one_al(resmi.ara(sorgu), l or [])))
 
     @Slot(str)
     def kategori(self, kat):
@@ -339,7 +398,7 @@ class MagazaArka(QObject):
             except Exception as e:
                 print("magaza: kategori alınamadı", e)
                 return None
-        arka(is_, lambda l: self.sonuclar.emit("kat:" + kat, l) if l is not None else self.ulasilamadi.emit("kat:" + kat))
+        arka(is_, lambda l: self.sonuclar.emit("kat:" + kat, resmi.one_al(resmi.kategoride(kat), l)) if l is not None else self.ulasilamadi.emit("kat:" + kat))
 
     @Slot(result="QVariantList")
     def kategoriler(self):
@@ -347,18 +406,18 @@ class MagazaArka(QObject):
 
     @Slot(str)
     def ayrintiAl(self, kimlik):
+        h = resmi.web_bul(kimlik)
+        if h or kimlik in resmi.UYGULAMALAR:
+            self.ayrinti.emit(resmi.web_ayrinti(h) if h else resmi.ayrinti(kimlik))
+            return
+
         def is_():
             try:
                 j = _istek("/appstream/" + urllib.parse.quote(kimlik))
             except Exception as e:
                 print("magaza: ayrıntı alınamadı", e)
                 return {"id": kimlik, "hata": True}
-            gor = []
-            for g in (j.get("screenshots") or [])[:6]:
-                boyutlar = g.get("sizes") or {}
-                if isinstance(boyutlar, dict) and boyutlar:
-                    anahtar = sorted(boyutlar.keys(), key=lambda s: abs(int(s.split("x")[0]) - 1248) if "x" in s else 9999)[0]
-                    gor.append(boyutlar[anahtar])
+            gor = _gorseller(j)
             aciklama = re.sub(r"<[^>]+>", "", (j.get("description") or "").replace("</p>", "\n\n").replace("<li>", "• ").replace("</li>", "\n")).strip()
             surum = ""
             if j.get("releases"):
@@ -371,10 +430,20 @@ class MagazaArka(QObject):
     # ── Yükle / kaldır / güncelle ──────────────────────────────
     @Slot(str)
     def yukle(self, kimlik):
+        h = resmi.web_bul(kimlik)
+        if h:
+            self.ilerleme.emit(kimlik, 10, "Ekleniyor…")
+            self.webHazirEkle(h["kimlik"])
+            return
         self._kuyruga_ekle(kimlik, "yukle")
 
     @Slot(str)
     def kaldir(self, kimlik):
+        if kimlik.startswith(resmi.WEB):
+            k = self._web_kurulu(kimlik)
+            if k:
+                self.webKaldir(k)
+            return
         self._kuyruga_ekle(kimlik, "kaldir")
 
     @Slot()
@@ -382,18 +451,50 @@ class MagazaArka(QObject):
         self._kuyruga_ekle("*", "guncelle")
 
     def _kuyruga_ekle(self, kimlik, islem):
+        # Aynı iş iki kez sıraya girmez (düğmeye üst üste basılınca)
+        if (kimlik, islem) in self._kuyruk or (self._etkin and self._etkin["id"] == kimlik and self._etkin["islem"] == islem):
+            return
         self._kuyruk.append((kimlik, islem))
         self.ilerleme.emit(kimlik, 0, "Sırada")
+        self.kurulumDegisti.emit()
         if self._surec is None:
             self._sonraki()
+
+    def _kurulumlar(self):
+        l = [dict(self._etkin, durum="suruyor")] if self._etkin else []
+        return l + [{"id": k, "islem": i, "yuzde": 0, "metin": "Sırada", "durum": "sirada"} for k, i in self._kuyruk]
+
+    kurulumlar = Property("QVariantList", _kurulumlar, notify=kurulumDegisti)
+
+    @Slot(str)
+    def iptal(self, kimlik):
+        """Sıradaki (henüz başlamamış) işi sıradan çıkarır; süren iş yarıda kesilmez (paket yöneticisini bozmamak için)."""
+        once = len(self._kuyruk)
+        self._kuyruk = [(k, i) for k, i in self._kuyruk if k != kimlik]
+        if len(self._kuyruk) != once:
+            self.ilerleme.emit(kimlik, 0, "")
+            self.kurulumDegisti.emit()
+
+    def _ilerle(self, kimlik, yuzde, metin):
+        if self._etkin and self._etkin["id"] == kimlik:
+            self._etkin["yuzde"], self._etkin["metin"] = yuzde, metin
+            self.kurulumDegisti.emit()
+        self.ilerleme.emit(kimlik, yuzde, metin)
 
     def _sonraki(self):
         if not self._kuyruk:
             self._surec = None
+            self._etkin = None
+            self.kurulumDegisti.emit()
             return
         kimlik, islem = self._kuyruk.pop(0)
+        self._etkin = {"id": kimlik, "islem": islem, "yuzde": 1, "metin": "Hazırlanıyor…"}
+        self.kurulumDegisti.emit()
         yer = "--system" if self._yuklu.get(kimlik, {}).get("yer") == "system" else "--user"
-        if islem == "yukle":
+        paket = resmi.UYGULAMALAR.get(kimlik, {}).get("paket")
+        if paket and islem in ("yukle", "kaldir"):
+            komut = ["pkexec", YONETICI, "resmi-kur" if islem == "yukle" else "paket-kaldir", paket]
+        elif islem == "yukle":
             try:
                 # Her kurulumda yeniden okunur: ebeveyn süzgeci uygulama açıkken değişmiş olabilir
                 komut = kurulum_komutu(kimlik, ebeveyn_denetimi())
@@ -404,40 +505,67 @@ class MagazaArka(QObject):
                 self._sonraki()
                 return
         elif islem == "kaldir":
-            komut = ["flatpak", "uninstall", yer, "-y", "--noninteractive", kimlik]
+            komut = ["flatpak", "uninstall", yer, "-y", kimlik]
         elif islem == "deb-kur":
             komut = ["pkexec", YONETICI, "paket-kur", kimlik]
         elif islem == "paket-kaldir":
             komut = ["pkexec", YONETICI, "paket-kaldir", kimlik]
         else:
-            komut = ["flatpak", "update", "--user", "-y", "--noninteractive"]
+            komut = ["flatpak", "update", "--user", "-y"]
         s = QProcess(self)
         s.setProcessChannelMode(QProcess.MergedChannels)
         from PySide6.QtCore import QProcessEnvironment
+        from shiboken6 import isValid
         ortam = QProcessEnvironment()
         for k, v in cocuk_ortami().items():
             ortam.insert(k, v)
         s.setProcessEnvironment(ortam)
         cikti = []
 
+        def canli():
+            """Mağaza işlem sürerken kapanırsa Qt nesneleri silinir, son sinyaller yine de gelebilir."""
+            return isValid(self) and isValid(s)
+
         def oku():
+            if not canli():
+                return
             metin = bytes(s.readAll()).decode(errors="replace")
             cikti.append(metin)
+            # apt (APT::Status-Fd=1): "dlstatus:…:42.5:…" indirme, "pmstatus:…:87.1:…" kurulum; flatpak: "42%"
+            apt = re.findall(r"^(dl|pm)status:[^:]*:(\d+(?:\.\d+)?):", metin, re.M)
+            if apt:
+                tur, oran = apt[-1]
+                oran = float(oran)
+                # İndirme ilk yarı, kurulum ikinci yarı: çubuk geri gitmez
+                self._ilerle(kimlik, max(1, min(99, int(oran / 2 if tur == "dl" else 50 + oran / 2))),
+                             "İndiriliyor…" if tur == "dl" else {"paket-kaldir": "Kaldırılıyor…", "kaldir": "Kaldırılıyor…"}.get(islem, "Kuruluyor…"))
+                return
+            # flatpak (-y, --noninteractive olmadan): "Kuruluyor 2/3…  ███  45%" → genel ilerleme adım ve yüzdeden
+            adim = re.findall(r"(\d+)/(\d+)\S*\s[^\n\r%]*?(\d{1,3})%", metin)
+            if adim:
+                n, top, yz = (int(x) for x in adim[-1])
+                if top > 0 and 1 <= n <= top:
+                    self._ilerle(kimlik, max(1, min(99, int(((n - 1) + yz / 100) * 100 / top))),
+                                 {"yukle": "İndiriliyor…", "kaldir": "Kaldırılıyor…"}.get(islem, "Güncelleniyor…") + (" (%d/%d)" % (n, top) if top > 1 else ""))
+                    return
             yuzdeler = re.findall(r"(\d{1,3})%", metin)
             if yuzdeler:
-                self.ilerleme.emit(kimlik, min(99, int(yuzdeler[-1])), {"yukle": "İndiriliyor…", "kaldir": "Kaldırılıyor…", "deb-kur": "Kuruluyor…",
+                self._ilerle(kimlik, min(99, int(yuzdeler[-1])), {"yukle": "İndiriliyor…", "kaldir": "Kaldırılıyor…", "deb-kur": "Kuruluyor…",
                                                                          "paket-kaldir": "Kaldırılıyor…"}.get(islem, "Güncelleniyor…"))
 
         def son(kod, _durum):
+            if not canli():
+                return
             metin = "".join(cikti)
             basari = kod == 0 or (islem == "yukle" and "already installed" in metin)
             self.ilerleme.emit(kimlik, 100 if basari else 0, "")
-            self.bitti.emit(kimlik, islem, basari, "" if basari else _hata_yazi(metin, islem))
+            self._etkin = None
+            self.bitti.emit(kimlik, islem, basari, "" if basari else _hata_yazi(metin, {"yukle": "deb-kur", "kaldir": "paket-kaldir"}[islem] if paket and islem in ("yukle", "kaldir") else islem))
             if basari and islem in ("yukle", "guncelle", "deb-kur"):
                 from . import sesler
                 sesler.cal("tamam")          # macOS App Store gibi: yükleme bitti sesi
             self._yukluyu_oku()
-            if islem in ("deb-kur", "paket-kaldir"):
+            if paket or islem in ("deb-kur", "paket-kaldir"):
                 self._sistemi_oku()
             self._surec = None
             self._sonraki()
@@ -447,8 +575,9 @@ class MagazaArka(QObject):
         bekleme = "Hazırlanıyor…"
         if komut[0] == "pkexec":
             bekleme = "Yönetici onayı bekleniyor…" if "flatpak-kur" in komut else "Parolanız bekleniyor…"
-        self.ilerleme.emit(kimlik, 1, bekleme)
+        self._ilerle(kimlik, 1, bekleme)
         s.start(komut[0], komut[1:])
+        s.closeWriteChannel()      # beklenmedik bir soru (flatpak/apt) girdi beklerse takılmasın: EOF = varsayılan yanıt
 
     @Slot()
     def guncellemeleriDenetle(self):
@@ -459,5 +588,238 @@ class MagazaArka(QObject):
 
     @Slot(str)
     def ac(self, kimlik):
-        from .servis import baslat_arka
+        if kimlik.startswith(resmi.WEB):
+            k = self._web_kurulu(kimlik)
+            if k:
+                self.webAc(k)
+            return
+        if kimlik in resmi.UYGULAMALAR and kimlik not in self._yuklu:
+            baslat_arka(["gio", "launch", resmi.kisayol(kimlik)])
+            return
         baslat_arka(["flatpak", "run", kimlik])
+
+    @Slot(str)
+    def uygulamaAc(self, masaustu):
+        """~/.local/share/applications'taki kayıtla aç (Windows programı, AppImage, web uygulaması)."""
+        yol = os.path.join(proton.uygulama_dizini(), masaustu + ".desktop")
+        if re.fullmatch(r"[A-Za-z0-9._-]+", masaustu or "") and os.path.isfile(yol):
+            baslat_arka(["gio", "launch", yol])
+
+    # ── Oyun ve Windows Merkezi ────────────────────────────────
+    @Slot()
+    def oyunDenetle(self):
+        arka(lambda: oyun.durumlar(lambda k: k in self._yuklu), lambda l: self.oyunDurumu.emit(l or []))
+
+    @Slot(result="QVariantList")
+    def oyunIpuclari(self):
+        return oyun.IPUCLARI
+
+    @Slot(result=str)
+    def hileKorumasi(self):
+        return oyun.HILE_KORUMASI
+
+    @Slot()
+    def oyunPaketiKur(self):
+        """Eksik sistem bileşenleri (Steam, 32 bit sürücüler, Lutris, umu…): yönetici onayıyla tek seferde.
+        Eksik Flathub bileşenleri (Heroic) Mağaza kuyruğuna eklenir."""
+        def is_():
+            k, c = calistir(yetkili([YONETICI, "oyun-paketi"]), zaman=3600)
+            return k == 0, c
+        def geldi(r):
+            basari, cikti = r or (False, "")
+            ileti = "" if basari else ("Bu işlem için yönetici izni verilmedi." if "not authorized" in (cikti or "").lower()
+                                       or "dismissed" in (cikti or "").lower() else _hata_yazi(cikti or "", "oyun"))
+            self.oyunPaketiBitti.emit(basari, ileti)
+            self.oyunDenetle()
+        arka(is_, geldi)
+        for b in oyun.BILESENLER:
+            if b["tur"] == "flatpak" and b["zorunlu"] and b["paket"] not in self._yuklu:
+                self.yukle(b["paket"])
+
+    @Slot(result="QVariantList")
+    def protonSurumleri(self):
+        v = proton.varsayilan_surum()
+        return [dict(s, varsayilan=bool(v and v["ad"] == s["ad"])) for s in proton.kurulu_surumler()]
+
+    @Slot()
+    def protonYayinlariAl(self):
+        def is_():
+            try:
+                return proton.yayinlari_al()
+            except Exception as e:  # noqa: BLE001
+                print("magaza: GE-Proton yayınları alınamadı", e)
+                return []
+        arka(is_, lambda l: self.protonYayinlari.emit(l or []))
+
+    @Slot("QVariantMap")
+    def protonKur(self, yayin):
+        y = dict(yayin)
+        etiket = y.get("etiket", "")
+        self.protonIlerleme.emit(etiket, 1, "Hazırlanıyor…")
+
+        def is_():
+            try:
+                proton.indir_ve_kur(y, lambda yz, m: self.protonIlerleme.emit(etiket, yz, m))
+                return True, ""
+            except proton.IndirmeHatasi as e:
+                return False, str(e)
+            except Exception as e:  # noqa: BLE001
+                print("magaza: GE-Proton kurulamadı", e)
+                return False, "GE-Proton indirilemedi. İnternet bağlantınızı kontrol edip yeniden deneyin."
+        def geldi(r):
+            basari, ileti = r or (False, "")
+            self.protonIlerleme.emit(etiket, 0, "")
+            self.protonBitti.emit(etiket, basari, ileti)
+            self.yerelDegisti.emit()
+        arka(is_, geldi)
+
+    @Slot(str, result=bool)
+    def protonKaldir(self, ad):
+        try:
+            sonuc = proton.kaldir(ad)
+        except OSError:
+            sonuc = False
+        self.yerelDegisti.emit()
+        return sonuc
+
+    @Slot(str)
+    def protonVarsayilan(self, ad):
+        proton.varsayilan_ayarla(ad)
+        self.yerelDegisti.emit()
+
+    @Slot(result="QVariantList")
+    def windowsProgramlari(self):
+        return proton.windows_uygulamalari()
+
+    @Slot(str, bool, result=bool)
+    def windowsKaldir(self, masaustu, onekSil):
+        sonuc = proton.windows_kaldir(masaustu, onekSil)
+        self.yerelDegisti.emit()
+        return sonuc
+
+    @Slot()
+    def performansAc(self):
+        baslat_arka(["angora-performans"])
+
+    # ── AppImage ───────────────────────────────────────────────
+    @Slot(result="QVariantList")
+    def appimageler(self):
+        return appimage.liste()
+
+    @Slot(str, result=bool)
+    def appimageKaldir(self, kimlik):
+        sonuc = appimage.kaldir(kimlik)
+        self.yerelDegisti.emit()
+        return sonuc
+
+    # ── Web uygulamaları ───────────────────────────────────────
+    @Slot(result="QVariantList")
+    def webUygulamalari(self):
+        return webuyg.liste()
+
+    @Slot(result="QVariantList")
+    def webHazirlar(self):
+        return [dict(h, simge="file://" + y if (y := resmi.web_simge(h["kimlik"])) else "") for h in webuyg.hazir_liste()]
+
+    @Slot(str, result=str)
+    def webAdresDuzelt(self, metin):
+        return webuyg.adres_duzelt(metin)
+
+    @Slot(str)
+    def webBilgiAl(self, metin):
+        adres = webuyg.adres_duzelt(metin)
+        if not adres:
+            self.webBilgi.emit({"adres": "", "hata": "Geçerli bir web adresi girin (ör. eba.gov.tr)."})
+            return
+        arka(lambda: webuyg.bilgi_al(adres), lambda d: self.webBilgi.emit(d or {"adres": adres, "hata": "Siteye ulaşılamadı."}))
+
+    @Slot(str, str, str, "QStringList", str)
+    def webOlustur(self, ad, adres, simge_adresi, alanlar, kimlik):
+        def is_():
+            veri, uz = (None, "")
+            yerel = resmi.web_simge(kimlik)      # hazır listedekilerin logosu paketle gelir
+            if yerel:
+                with open(yerel, "rb") as f:
+                    veri, uz = f.read(), "png"
+            elif simge_adresi:
+                veri, uz = webuyg.simge_indir(simge_adresi)
+                if veri and uz not in ("png", "svg"):
+                    veri, uz = _png_yap(veri)
+            if not veri:      # ağ yoksa ya da simge yoksa: sitenin baş harfiyle sade bir simge
+                veri, uz = _harf_simgesi(ad or adres), "png"
+            try:
+                return True, webuyg.olustur(ad, adres, veri, uz, list(alanlar), kimlik)
+            except (OSError, ValueError) as e:
+                return False, str(e)
+        def geldi(r):
+            basari, deger = r or (False, "Web uygulaması oluşturulamadı.")
+            self.webBitti.emit(basari, deger)
+            self.ilerleme.emit(resmi.WEB + kimlik, 100, "")
+            self.yerelDegisti.emit()
+            self.yukluDegisti.emit()
+        arka(is_, geldi)
+
+    @Slot(str)
+    def webHazirEkle(self, kimlik):
+        h = next((x for x in webuyg.HAZIR if x["kimlik"] == kimlik), None)
+        if not h:
+            return
+        def is_():
+            return "" if resmi.web_simge(kimlik) else webuyg.bilgi_al(h["adres"]).get("simge", "")
+        arka(is_, lambda simge: self.webOlustur(h["ad"], h["adres"], simge or "", h.get("alanlar", []), h["kimlik"]))
+
+    @Slot(str, result=bool)
+    def webKaldir(self, kimlik):
+        sonuc = webuyg.kaldir(kimlik)
+        self.yerelDegisti.emit()
+        self.yukluDegisti.emit()
+        return sonuc
+
+    @Slot(str)
+    def webAc(self, kimlik):
+        if webuyg.kimlik_gecerli(kimlik):
+            baslat_arka(["angora-webuyg", kimlik])
+
+
+def _png_yap(veri):
+    """ICO/JPEG/WebP/GIF → PNG (Qt resim eklentileri; arka iş parçacığında QImage güvenlidir)."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage
+    r = QImage()
+    if not r.loadFromData(QByteArray(veri)) or r.isNull():
+        return None, ""
+    if r.width() > 256:
+        from PySide6.QtCore import Qt
+        r = r.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    b = QByteArray()
+    tampon = QBuffer(b)
+    tampon.open(QIODevice.WriteOnly)
+    r.save(tampon, "PNG")
+    return bytes(b.data()), "png"
+
+
+def _harf_simgesi(ad):
+    """Simgesi alınamayan site için yuvarlak köşeli renkli kare üstünde baş harf (256 px PNG)."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QRectF
+    from PySide6.QtGui import QImage, QPainter, QColor, QFont
+    renkler = ["#0A84FF", "#30B158", "#FF9F0A", "#BF5AF2", "#FF375F", "#64D2FF", "#5E5CE6"]
+    harf = (ad or "?").strip()[:1].upper() or "?"
+    r = QImage(256, 256, QImage.Format_ARGB32)
+    r.fill(Qt.transparent)
+    p = QPainter(r)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(renkler[sum(map(ord, ad or "?")) % len(renkler)]))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(QRectF(8, 8, 240, 240), 56, 56)
+    p.setPen(QColor("white"))
+    f = QFont("Inter")
+    f.setPixelSize(140)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRectF(0, 0, 256, 256), Qt.AlignCenter, harf)
+    p.end()
+    b = QByteArray()
+    tampon = QBuffer(b)
+    tampon.open(QIODevice.WriteOnly)
+    r.save(tampon, "PNG")
+    return bytes(b.data())

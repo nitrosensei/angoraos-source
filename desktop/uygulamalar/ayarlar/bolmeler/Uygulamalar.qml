@@ -1,7 +1,7 @@
 import QtQuick
 import Angora
 
-// Yüklü uygulamalar (Windows'taki "Yüklü uygulamalar" gibi): aç, Dock'a ekle, Mağaza'da kaldır
+// Yüklü uygulamalar (Windows'taki "Yüklü uygulamalar" gibi): aç, ayrıntılar (Mağaza: sürüm, kaldır), Dock'a ekle
 Kaydirma {
     id: k
     property string q: ""
@@ -15,11 +15,12 @@ Kaydirma {
                     required property var modelData
                     uygSimge: modelData.simge; baslik: modelData.ad; aciklama: modelData.aciklama || ""
                     Dugme { yazi: "Aç"; onTiklandi: Sistem.baslat(modelData.id) }
+                    Dugme { yazi: "Ayrıntılar"; onTiklandi: Sistem.uygulamaAyrintisi(modelData.id) }
                     Dugme { yazi: (Sistem.ayarlar.dock || []).indexOf(modelData.id) >= 0 ? "Dock'tan Çıkar" : "Dock'a Ekle"
                             onTiklandi: { var d = (Sistem.ayarlar.dock || []).slice(), i = d.indexOf(modelData.id); if (i >= 0) d.splice(i, 1); else d.push(modelData.id); Sistem.ayarla("dock", d) } }
                 }
             }
         }
-        Dugme { yazi: "Mağaza'da Yönet…"; simge: Tema.i.magaza; onTiklandi: Sistem.baslat("angora-magaza") }
+        Dugme { yazi: "Mağaza'da Yönet…"; simge: Tema.i.magaza; onTiklandi: Sistem.magazaSayfasi("yuklu") }
     }
 }

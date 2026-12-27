@@ -79,8 +79,27 @@ Pencere {
         return tarih(t)
     }
     function kalanGun(o) { return Math.max(0, 30 - Math.floor((p.simdi / 1000 - o.silindi) / 86400)) }
-    function kodYaz(k) { if (!k) return ""; var y = k.length / 2; return k.substring(0, y) + " " + k.substring(y) }
+    function kodYaz(k) { if (!k) return ""; if (k.length < 6) return k; var y = k.length / 2; return k.substring(0, y) + " " + k.substring(y) }
     function toast(b, m) { bildirimKutusu.goster(b, m) }
+    // Dışarıdan gelen dosya (sürükle bırak ya da "angora-anahtar <dosya>"): kilitliyse açılana kadar bekler
+    property string bekleyenDosya: ""
+    function dosyaGeldi(l) {
+        for (var i = 0; i < l.length; i++) {
+            var u = String(l[i])
+            if (!u || u.charAt(0) === "-") continue
+            bekleyenDosya = u
+            if (acik) bekleyeniAc()
+            else toast("Kilidi açınca devam edilecek", "Bıraktığınız dosya, Anahtar Zinciri açıldığında içe aktarılmak üzere gösterilecek.")
+            return
+        }
+    }
+    function bekleyeniAc() {
+        var u = bekleyenDosya
+        bekleyenDosya = ""
+        if (!u) { var bulunan = AnahtarZinciri.kodDosyasiBul(); if (bulunan) kodDosya.ac(bulunan, true); return }
+        if (/\.csv$/i.test(u)) iceAktar.csvAc(u); else kodDosya.ac(u)
+    }
+    Component.onCompleted: dosyaGeldi(Uyg.argumanlar)
     function yeni(tur) { duzenle.ac(tur, null) }
     function silIste(o) {
         if (o.silindi) {
@@ -97,11 +116,11 @@ Pencere {
         target: AnahtarZinciri
         function onBildirim(b, m) { p.toast(b, m) }
         function onIceAktarmaBitti(ok, ileti, n) { p.toast(ok ? "İçe aktarma tamamlandı" : "İçe aktarılamadı", ileti) }
-        function onDurumDegisti() { if (!p.acik) { p.secili = ""; duzenle.close(); uretici.close(); kodEkle.close(); iceAktar.close(); esitleme.close() } }
+        function onDurumDegisti() { if (!p.acik) { p.secili = ""; duzenle.close(); uretici.close(); kodEkle.close(); kodDosya.close(); iceAktar.close(); esitleme.close() } else p.bekleyeniAc() }
     }
     Connections {
         target: Uyg
-        function onIstendi(a) { p.show(); p.raise(); p.requestActivate() }
+        function onIstendi(a) { p.show(); p.raise(); p.requestActivate(); p.dosyaGeldi(a) }
     }
 
     Shortcut { sequence: "Ctrl+F"; enabled: p.acik; onActivated: aramaAlan.forceActiveFocus() }
@@ -207,6 +226,7 @@ Pencere {
                          menu.goster(n.x - 200, n.y, [
                              { yazi: "Yeni Parola", simge: 0xF07F5, kisayol: "Ctrl+N", eylem: function () { p.yeni("parola") } },
                              { yazi: "Yeni Doğrulama Kodu", simge: 0xF09AF, eylem: function () { kodEkle.ac("") } },
+                             { yazi: "Doğrulama Kodlarını İçe Aktar…", simge: 0xF0220, eylem: function () { kodDosya.sec() } },
                              { yazi: "Yeni Güvenli Not", simge: 0xF039E, eylem: function () { p.yeni("not") } }])
                      } }
     ]
@@ -378,7 +398,7 @@ Pencere {
                     text: p.arama ? "“" + p.arama + "” ile eşleşen öğe bulunamadı."
                         : ({ tum: "Parolalarınızı Firefox'tan ya da başka bir parola yöneticisinden içe aktarın veya yeni bir parola ekleyin.",
                              parola: "Parolalarınızı Firefox'tan ya da başka bir parola yöneticisinden içe aktarın veya yeni bir parola ekleyin.",
-                             kod: "İki aşamalı doğrulamayı açarken sitenin gösterdiği QR kodunu ya da kurulum anahtarını buraya ekleyin.",
+                             kod: "İki aşamalı doğrulamayı açarken sitenin gösterdiği QR kodunu ya da kurulum anahtarını ekleyin veya başka bir doğrulama uygulamasından dışa aktardığınız dosyayı buraya bırakın.",
                              wifi: AnahtarZinciri.nmVar ? "Bağlandığınız Wi‑Fi ağları burada listelenir." : "Bu bilgisayarın ağ ayarlarına ulaşılamadı.",
                              not: "Kapı kodları, kurtarma kodları ya da gizli kalması gereken her şey için şifreli not oluşturun.",
                              guvenlik: p.etkin.filter(function (o) { return o.parolaVar }).length
@@ -391,6 +411,7 @@ Pencere {
                     anchors.horizontalCenter: parent.horizontalCenter; spacing: 8
                     visible: !p.arama && (p.sayfa === "tum" || p.sayfa === "parola" || p.sayfa === "kod" || p.sayfa === "not")
                     Dugme { visible: p.sayfa === "tum" || p.sayfa === "parola"; yazi: "İçe Aktar…"; onTiklandi: iceAktar.ac() }
+                    Dugme { visible: p.sayfa === "kod"; yazi: "Dosyadan İçe Aktar…"; onTiklandi: kodDosya.sec() }
                     Dugme { birincil: true
                             yazi: p.sayfa === "kod" ? "Kod Ekle…" : p.sayfa === "not" ? "Yeni Not" : "Yeni Parola"
                             onTiklandi: p.sayfa === "kod" ? kodEkle.ac("") : p.yeni(p.sayfa === "not" ? "not" : "parola") }
@@ -423,9 +444,28 @@ Pencere {
     Uretici { id: uretici; objectName: "uretici" }
     KodEkle { id: kodEkle; objectName: "kodEkle" }
     IceAktar { id: iceAktar; objectName: "iceAktar" }
+    KodDosya { id: kodDosya; objectName: "kodDosya" }
     Esitleme { id: esitleme; objectName: "esitleme" }
     AcilirMenu { id: menu }
     Iletisim { id: iletisim }
+
+    // Dosya bırakma: kod dosyası ya da CSV. Dosyalar "taşı" önerse de dosya yerinde kalır (kopyala).
+    DropArea {
+        id: birak
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        onEntered: (d) => d.accept(Qt.CopyAction)
+        onDropped: (d) => {
+            var l = d.urls.filter(function (u) { return String(u).indexOf("file://") === 0 })
+            d.accept(Qt.CopyAction)
+            if (l.length) p.dosyaGeldi(l)
+        }
+        Rectangle {
+            anchors.fill: parent; anchors.margins: 10; z: 900; radius: 12; visible: birak.containsDrag
+            color: Tema.koyu ? "#D91C1C1E" : "#E6FFFFFF"; border.color: Tema.vurgu; border.width: 2
+            Text { anchors.centerIn: parent; text: "İçe aktarmak için dosyayı bırakın"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 15; font.weight: Font.DemiBold }
+        }
+    }
 
     // Kısa bildirim (kopyalandı vb.)
     Rectangle {

@@ -12,9 +12,11 @@ Pencere {
     kenarGenislik: 220
     baslikGoster: false
 
-    property string sayfa: "kesfet"       // kesfet, ara, kat:<id>, yuklu, guncelleme, uyg
+    property string sayfa: "kesfet"       // kesfet, ara, kat:<id>, yuklu, guncelleme, uyg, oyun, web, kurulum
     property string oncekiSayfa: "kesfet"
     property var kesfetListe: []
+    property var vitrinListe: []
+    readonly property var resmiListe: Magaza.resmiler()   // yapımcısının kendi deposundan kurulanlar (Claude)
     property var yeniListe: []
     property var liste: []
     property bool yukleniyor: false
@@ -26,6 +28,8 @@ Pencere {
     property string hataSayfa: ""         // ulaşılamayan kategori sayfası
     property var debAdlar: ({})           // .deb yolu ya da paket adı -> görünen ad (bildirimler için)
     property bool sistemHepsi: false      // Yüklü sayfası: AngoraOS'un kendi uygulamaları da gösterilsin
+    property string bekleyenAyrinti: ""   // --ayrinti ile istenen uygulama (yüklü listeleri gelince açılır)
+    property string vurguId: ""           // Yüklü sayfasında başa alınan sistem uygulaması
     // Dosyalar'dan pencereye sürüklenen .deb paketi
     DropArea {
         anchors.fill: parent; z: -1
@@ -34,12 +38,50 @@ Pencere {
 
     function kesfetYenile() { kesfetKaynak = ""; kesfetListe = []; Magaza.kesfet(); Magaza.yeniler() }
 
-    Component.onCompleted: { p.kesfetYenile(); Magaza.guncellemeleriDenetle(); var f = Magaza.acilisDosyasi(); if (f) Magaza.debIncele(f) }
+    Component.onCompleted: { p.kesfetYenile(); Magaza.guncellemeleriDenetle(); p.argumanlar(Uyg.argumanlar || []); p.disaridanAc(Uyg.argumanlar); var f = Magaza.acilisDosyasi(); if (f) Magaza.debIncele(f) }
+    // angora-magaza --oyun / --web / --kurulumlar / --yuklu: doğrudan o sayfa; --ayrinti KİMLİK: uygulamanın ayrıntısı
+    function argumanlar(a) {
+        if (a.indexOf("--oyun") >= 0) p.git("oyun")
+        else if (a.indexOf("--web") >= 0) p.git("web")
+        else if (a.indexOf("--kurulumlar") >= 0) p.git("kurulum")
+        else if (a.indexOf("--yuklu") >= 0) p.git("yuklu")
+        var i = a.indexOf("--ayrinti")
+        if (i >= 0 && i + 1 < a.length) { p.bekleyenAyrinti = String(a[i + 1]).replace(/\.desktop$/, ""); p.ayrintiCoz() }
+    }
+    // Ayarlar → Uygulamalar ya da Launchpad'de sağ tık → "Uygulama Ayrıntıları": Mağaza'dan yüklüyse onun sayfası,
+    // sistemde kuruluysa (paket) Yüklü sayfasında başa alınmış satırı (Aç / Kaldır, sürüm, AngoraOS ile gelip gelmediği)
+    function ayrintiCoz() {
+        var id = p.bekleyenAyrinti
+        if (!id) return
+        if (Magaza.yukluMu(id)) { p.bekleyenAyrinti = ""; p.uygulamaAc({ id: id, ad: p.adBul(id) }); return }
+        var s = Magaza.sistemUygulamalari.filter(function (u) { return u.id === id })[0]
+        if (s) { p.bekleyenAyrinti = ""; p.vurguId = id; p.sistemHepsi = true; p.git("yuklu"); return }
+        // Listeler daha okunmadıysa beklenir; okunduysa ve yine yoksa (AppImage, web uygulaması…) Yüklü sayfası açılır
+        if (Magaza.sistemUygulamalari.length > 0 && p.yukluOkundu) { p.bekleyenAyrinti = ""; p.git("yuklu") }
+    }
+    property bool yukluOkundu: false
+    Connections { target: Magaza
+        function onYukluDegisti() { p.yukluOkundu = true; p.ayrintiCoz() }
+        function onSistemDegisti() { p.ayrintiCoz() } }
+    Connections { target: Uyg; function onIstendi(a) { p.argumanlar(a); p.disaridanAc(a) } }
+    property int yerelYenile: 0
+    readonly property var appimageler: (yerelYenile, Magaza.appimageler())
+    readonly property var webUyglar: (yerelYenile, Magaza.webUygulamalari())
+    readonly property var winUyglar: (yerelYenile, Magaza.windowsProgramlari())
+    // angora-magaza --uygulama <Flathub kimliği>: o uygulamanın sayfası açılır (Windows'tan Taşı önerileri)
+    function disaridanAc(a) {
+        var i = a ? a.indexOf("--uygulama") : -1
+        if (i < 0 || i + 1 >= a.length) return
+        var r = p.resmiListe.filter(function (u) { return u.id === a[i + 1] })[0]
+        if (r) p.uygulamaAc(r)
+        else if (/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/.test(a[i + 1])) p.uygulamaAc({ id: a[i + 1] })
+    }
     Connections {
         target: Magaza
         function onSonuclar(tur, l) {
             if (tur === "kesfet") p.kesfetListe = l
             else if (tur === "yeni") p.yeniListe = l
+            else if (tur === "vitrin") p.vitrinListe = l
             else if (tur === "guncelleme") { p.guncellemeler = l; p.guncelDenetim = false }
             else { p.liste = l; p.yukleniyor = false }
         }
@@ -49,7 +91,7 @@ Pencere {
             var ust = "“" + d.paket + "” " + d.surum + (d.kurulu_surum ? (d.kurulu_surum === d.surum ? " zaten kurulu; yeniden kurulsun mu?" : " kurulsun mu? (kurulu sürüm: " + d.kurulu_surum + ")") : " kurulsun mu?")
             var alt = (d.ozet ? d.ozet + "\n\n" : "") + (d.yapimci ? "Hazırlayan: " + d.yapimci + "\n" : "")
                     + "Bu paket Mağaza'dan gelmiyor ve AngoraOS tarafından denetlenmedi. Yalnız güvendiğiniz kaynaklardan aldığınız paketleri kurun."
-            iletisim.soru(ust, alt, "Kur", function () { p.debAdlar[d.yol] = d.paket; Magaza.debKur(d.yol); p.git("yuklu") })
+            iletisim.soru(ust, alt, "Kur", function () { p.debAdlar[d.yol] = d.paket; Magaza.debKur(d.yol); p.git("kurulum") })
         }
         function onBitti(id, islem, basari, ileti) {
             if (islem === "deb-kur" || islem === "paket-kaldir") {
@@ -60,23 +102,34 @@ Pencere {
             }
             if (!basari) iletisim.bilgi(islem === "yukle" ? "Yüklenemedi" : "İşlem tamamlanamadı", ileti)
             else Sistem.bildir(islem === "yukle" ? "Yüklendi" : islem === "kaldir" ? "Kaldırıldı" : "Güncellendi",
-                               id === "*" ? "Tüm uygulamalar güncel." : "“" + p.adBul(id) + "” " + (islem === "yukle" ? "Launchpad'e eklendi." : islem === "kaldir" ? "bu bilgisayardan kaldırıldı." : "güncellendi."))
+                               id === "*" ? "Tüm uygulamalar güncel." : "“" + p.adBul(id) + "” " + (islem === "yukle" ? "Uygulamalar'a eklendi." : islem === "kaldir" ? "bu bilgisayardan kaldırıldı." : "güncellendi."))
             if (islem === "guncelle") Magaza.guncellemeleriDenetle()
         }
         function onAyrinti(d) { if (d.id === p.secili.id) p.secili = Object.assign({}, p.secili, d) }
         function onKesfetKaynak(k) { p.kesfetKaynak = k }
         function onUlasilamadi(tur) { if (tur === p.sayfa) { p.hataSayfa = tur; p.yukleniyor = false } }
+        function onYerelDegisti() { p.yerelYenile++ }
     }
     function git(s) {
         if (s === "uyg") oncekiSayfa = sayfa
         sayfa = s
         if (s.indexOf("kat:") === 0) { yukleniyor = true; hataSayfa = ""; liste = []; Magaza.kategori(s.substring(4)) }
+        if (s === "oyun") oyunSayfa.ac()
+        if (s === "yuklu") yerelYenile++
+        if (s !== "yuklu") vurguId = ""
+    }
+    function isAdi(k) {
+        var ad = p.debAdlar[k.id] || (k.id === "*" ? "Tüm uygulamalar" : k.id.indexOf("/") >= 0 ? k.id.split("/").pop() : p.adBul(k.id))
+        return ad
+    }
+    function isTuru(islem) {
+        return { yukle: "Yükleme", kaldir: "Kaldırma", guncelle: "Güncelleme", "deb-kur": "Paket kurulumu", "paket-kaldir": "Paket kaldırma" }[islem] || ""
     }
     function uygulamaAc(u) { secili = u; git("uyg"); Magaza.ayrintiAl(u.id) }
     function ayrintiYenile() { var u = Object.assign({}, secili); delete u.hata; secili = u; Magaza.ayrintiAl(u.id) }
-    function simgeKaynagi(u) { return u.simge && (u.simge.indexOf("http") === 0 || u.simge.indexOf("file:") === 0) ? u.simge : "image://simge/" + u.id }
+    function simgeKaynagi(u) { return u.simge && (u.simge.indexOf("http") === 0 || u.simge.indexOf("file:") === 0) ? u.simge : Tema.simgeAdresi(u.id) }
     function adBul(id) {
-        var l = [secili].concat(kesfetListe, yeniListe, liste, guncellemeler, Magaza.yukluler)
+        var l = [secili].concat(resmiListe, vitrinListe, kesfetListe, yeniListe, liste, guncellemeler, Magaza.yukluler)
         for (var i = 0; i < l.length; i++) if (l[i] && l[i].id === id && l[i].ad) return l[i].ad
         return id.split(".").pop()
     }
@@ -95,7 +148,10 @@ Pencere {
             { ayrac: true },
             { yazi: "Keşfet", tik: p.sayfa === "kesfet", eylem: function () { p.git("kesfet") } },
             { yazi: "Yüklü", tik: p.sayfa === "yuklu", eylem: function () { p.git("yuklu") } },
-            { yazi: "Güncellemeler", tik: p.sayfa === "guncelleme", eylem: function () { p.git("guncelleme") } }] }
+            { yazi: "Güncellemeler", tik: p.sayfa === "guncelleme", eylem: function () { p.git("guncelleme") } },
+            { ayrac: true },
+            { yazi: "Oyun ve Windows", tik: p.sayfa === "oyun", eylem: function () { p.git("oyun") } },
+            { yazi: "Web Uygulamaları", tik: p.sayfa === "web", eylem: function () { p.git("web") } }] }
     ]
     Shortcut { sequences: [StandardKey.Find]; onActivated: { ara.forceActiveFocus(); ara.selectAll() } }
     Shortcut { sequence: "Ctrl+R"; onActivated: { if (p.sayfa === "kesfet") p.kesfetYenile(); else if (p.sayfa === "guncelleme") Magaza.guncellemeleriDenetle(); else if (p.sayfa.indexOf("kat:") === 0) p.git(p.sayfa) } }
@@ -112,14 +168,20 @@ Pencere {
         Column {
             x: 8; y: 44; width: parent.width - 16; spacing: 2
             Repeater {
-                model: [["kesfet", "Keşfet", Tema.i.yildiz], ["yuklu", "Yüklü", Tema.i.uygulama], ["guncelleme", "Güncellemeler", Tema.i.guncelle]]
+                model: [["kesfet", "Keşfet", Tema.i.yildiz], ["yuklu", "Yüklü", Tema.i.uygulama], ["guncelleme", "Güncellemeler", Tema.i.guncelle],
+                        ["oyun", "Oyun ve Windows", Tema.i.oyun], ["web", "Web Uygulamaları", Tema.i.ag], ["kurulum", "Kurulumlar", Tema.i.indir]]
                 delegate: Rectangle {
                     required property var modelData
-                    width: parent.width; height: 30; radius: 7
+                    // Kurulumlar yalnız sırada ya da süren iş varken (ya da o sayfadayken) görünür
+                    visible: modelData[0] !== "kurulum" || Magaza.kurulumlar.length > 0 || p.sayfa === "kurulum"
+                    width: parent.width; height: visible ? 30 : 0; radius: 7
                     color: p.sayfa === modelData[0] ? Tema.secim : ma.containsMouse ? Tema.uzerinde : "transparent"
                     Row { x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 9
                         Simge { kod: modelData[2]; boyut: 16; color: p.sayfa === modelData[0] ? "white" : Tema.vurgu }
                         Text { text: modelData[1]; color: p.sayfa === modelData[0] ? "white" : Tema.metin; font.family: Tema.yazi; font.pixelSize: 13 } }
+                    Rectangle { visible: modelData[0] === "kurulum" && Magaza.kurulumlar.length > 0; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
+                                width: 20; height: 18; radius: 9; color: Tema.vurgu
+                                Text { anchors.centerIn: parent; text: Magaza.kurulumlar.length; color: "white"; font.family: Tema.yazi; font.pixelSize: 10; font.weight: Font.Bold } }
                     Rectangle { visible: modelData[0] === "guncelleme" && p.guncellemeler.length > 0; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
                                 width: 20; height: 18; radius: 9; color: Tema.kirmizi
                                 Text { anchors.centerIn: parent; text: p.guncellemeler.length; color: "white"; font.family: Tema.yazi; font.pixelSize: 10; font.weight: Font.Bold } }
@@ -145,14 +207,15 @@ Pencere {
     component YukleDugmesi: Item {
         id: yd
         property var uyg
-        readonly property bool yuklu: (Magaza.yukluler, Magaza.yukluMu(uyg ? uyg.id : ""))
+        property bool banner: false     // renkli vitrin üstünde: beyaz düğme
+        readonly property bool yuklu: (Magaza.yukluler, Magaza.sistemUygulamalari, Magaza.yukluMu(uyg ? uyg.id : ""))
         readonly property var ilerleme: uyg ? p.ilerlemeler[uyg.id] : undefined
         width: Math.max(74, t.implicitWidth + 26); height: 26
         Rectangle {
             anchors.fill: parent; radius: 13
             visible: !yd.ilerleme
-            color: yd.yuklu ? Tema.yuzey2 : (Tema.koyu ? "#3A3A3C" : "#E9E9EB")
-            Text { id: t; anchors.centerIn: parent; text: yd.yuklu ? "AÇ" : "AL"; color: Tema.vurgu; font.family: Tema.yazi; font.pixelSize: 13; font.weight: Font.Bold }
+            color: yd.banner ? "#F5FFFFFF" : yd.yuklu ? Tema.yuzey2 : (Tema.koyu ? "#3A3A3C" : "#E9E9EB")
+            Text { id: t; anchors.centerIn: parent; text: yd.yuklu ? "AÇ" : "AL"; color: yd.banner ? "#1D1D1F" : Tema.vurgu; font.family: Tema.yazi; font.pixelSize: 13; font.weight: Font.Bold }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                         onClicked: yd.yuklu ? Magaza.ac(yd.uyg.id) : Magaza.yukle(yd.uyg.id) }
         }
@@ -172,6 +235,14 @@ Pencere {
         }
     }
 
+    // Simgesi olmayan web uygulaması: adının baş harfi, kendi rengiyle (Web Uygulamaları sayfasındakiyle aynı)
+    component HarfSimge: Rectangle {
+        property var uyg
+        visible: !!uyg && !!uyg.web && !uyg.simge
+        height: width; radius: width * 0.24; color: uyg && uyg.renk ? uyg.renk : Tema.yuzey2
+        Text { anchors.centerIn: parent; text: parent.uyg && parent.uyg.ad ? parent.uyg.ad.charAt(0) : ""; color: "white"; font.family: Tema.yazi; font.pixelSize: parent.width * 0.46; font.weight: Font.Bold }
+    }
+
     component UygKart: Rectangle {
         id: kart
         property var uyg
@@ -179,7 +250,9 @@ Pencere {
         color: km2.containsMouse ? Tema.uzerinde : "transparent"
         MouseArea { id: km2; anchors.fill: parent; hoverEnabled: true; onClicked: p.uygulamaAc(kart.uyg) }
         Image { id: ks; x: 8; anchors.verticalCenter: parent.verticalCenter; width: 56; height: 56; sourceSize.width: 112; sourceSize.height: 112
+                visible: !hs.visible
                 source: p.simgeKaynagi(kart.uyg); asynchronous: true; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+        HarfSimge { id: hs; uyg: kart.uyg; x: 12; anchors.verticalCenter: parent.verticalCenter; width: 48 }
         Column {
             anchors.left: ks.right; anchors.leftMargin: 12; anchors.right: kd.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 2
             Text { width: parent.width; text: kart.uyg.ad; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight }
@@ -198,22 +271,12 @@ Pencere {
         Column {
             width: parent.width; spacing: 22
             Baslik { text: "Keşfet"; font.pixelSize: 28 }
-            // Öne çıkan geniş kart
-            Rectangle {
-                visible: p.kesfetKaynak === "cevrimici" && p.kesfetListe.length > 0
-                width: parent.width; height: 220; radius: 16; clip: true
-                gradient: Gradient { orientation: Gradient.Horizontal
-                    GradientStop { position: 0; color: "#1E3A8A" } GradientStop { position: 1; color: "#7C3AED" } }
-                readonly property var one: p.kesfetListe.length ? p.kesfetListe[0] : ({})
-                Column { x: 30; anchors.verticalCenter: parent.verticalCenter; spacing: 8; width: parent.width - 260
-                    Text { text: "ÖNE ÇIKAN"; color: "#B3FFFFFF"; font.family: Tema.yazi; font.pixelSize: 11; font.weight: Font.Bold; font.letterSpacing: 1 }
-                    Text { text: parent.parent.one.ad || ""; color: "white"; font.family: Tema.yazi; font.pixelSize: 30; font.weight: Font.Bold }
-                    Text { width: parent.width; text: parent.parent.one.ozet || ""; color: "#E0FFFFFF"; font.family: Tema.yazi; font.pixelSize: 14; wrapMode: Text.WordWrap }
-                    YukleDugmesi { uyg: parent.parent.one }
-                }
-                Image { anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter; width: 140; height: 140
-                        sourceSize.width: 280; source: p.kesfetListe.length ? p.simgeKaynagi(p.kesfetListe[0]) : ""; fillMode: Image.PreserveAspectFit }
-                MouseArea { anchors.fill: parent; z: -1; onClicked: p.uygulamaAc(parent.one) }
+            // Seçilmiş uygulamaların dönen bannerları
+            Vitrin {
+                visible: kartlar.length > 0; width: parent.width; kartlar: p.vitrinListe
+                oynasin: p.sayfa === "kesfet" && p.active
+                simge: p.simgeKaynagi; onAcildi: function (u) { p.uygulamaAc(u) }
+                dugme: Component { YukleDugmesi { banner: true } }
             }
             // İnternet yok: bu bilgisayarın önbellekteki Flathub kataloğu (popülerlik bilgisi yok)
             Rectangle {
@@ -225,11 +288,23 @@ Pencere {
                        color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 13 }
                 Dugme { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; yazi: "Tekrar Dene"; onTiklandi: p.kesfetYenile() }
             }
+            Text { visible: p.resmiListe.length > 0; text: "AngoraOS Uygulamaları"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 18; font.weight: Font.Bold }
+            Grid {
+                width: parent.width; columns: width > 900 ? 3 : width > 520 ? 2 : 1; columnSpacing: 18
+                Repeater { model: p.resmiListe.filter(function (u) { return u.kendi })
+                    UygKart { required property var modelData; uyg: modelData; width: (parent.width - parent.columnSpacing * (parent.columns - 1)) / parent.columns } }
+            }
+            Text { visible: p.resmiListe.length > 0; text: "Yapay Zekâ Uygulamaları"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 18; font.weight: Font.Bold }
+            Grid {
+                width: parent.width; columns: width > 900 ? 3 : width > 520 ? 2 : 1; columnSpacing: 18
+                Repeater { model: p.resmiListe.filter(function (u) { return !u.kendi })
+                    UygKart { required property var modelData; uyg: modelData; width: (parent.width - parent.columnSpacing * (parent.columns - 1)) / parent.columns } }
+            }
             Text { visible: p.kesfetListe.length > 0; text: p.kesfetKaynak === "cevrimici" ? "En Popüler" : "Uygulamalar"
                    color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 18; font.weight: Font.Bold }
             Grid {
                 width: parent.width; columns: width > 900 ? 3 : width > 520 ? 2 : 1; columnSpacing: 18; rowSpacing: 0
-                Repeater { model: p.kesfetKaynak === "cevrimici" ? p.kesfetListe.slice(1, 19) : p.kesfetListe
+                Repeater { model: p.kesfetKaynak === "cevrimici" ? p.kesfetListe.slice(0, 18) : p.kesfetListe
                     UygKart { required property var modelData; uyg: modelData; width: (parent.width - parent.columnSpacing * (parent.columns - 1)) / parent.columns } }
             }
             Text { visible: p.yeniListe.length > 0; text: "Yeni Eklenenler"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 18; font.weight: Font.Bold }
@@ -288,11 +363,29 @@ Pencere {
         Column {
             width: parent.width; spacing: 14
             Baslik { text: "Yüklü Uygulamalar" }
+            Grup {
+                id: vurguGrup
+                readonly property var u: p.vurguId ? (Magaza.sistemUygulamalari.filter(function (x) { return x.id === p.vurguId })[0] || null) : null
+                visible: !!u
+                baslik: "Uygulama Ayrıntıları"
+                Satir { visible: !!vurguGrup.u; uygSimge: vurguGrup.u ? vurguGrup.u.id : ""; baslik: vurguGrup.u ? vurguGrup.u.ad : ""
+                        aciklama: !vurguGrup.u ? "" : p.ilerlemeler[vurguGrup.u.paket] ? p.ilerlemeler[vurguGrup.u.paket].metin
+                                : [vurguGrup.u.ozet, vurguGrup.u.paket ? "Paket: " + vurguGrup.u.paket + (vurguGrup.u.surum ? " " + vurguGrup.u.surum : "") : "",
+                                   vurguGrup.u.korumali ? (vurguGrup.u.paket ? "AngoraOS ile gelir, kaldırılamaz" : "Paket dışı, buradan kaldırılamaz") : ""].filter(function (x) { return x }).join(" · ")
+                        Dugme { yazi: "Aç"; onTiklandi: Sistem.baslat(vurguGrup.u.id) }
+                        Dugme { yazi: "Kaldır"; tehlike: true; visible: !!vurguGrup.u && !vurguGrup.u.korumali && !p.ilerlemeler[vurguGrup.u.paket]
+                                onTiklandi: { var pk = vurguGrup.u.paket, ad = vurguGrup.u.ad
+                                    iletisim.soru("“" + ad + "” kaldırılsın mı?", "Paket (" + pk + ") bu bilgisayardan kaldırılır. Belgeleriniz ve ayarlarınız silinmez.", "Kaldır",
+                                                  function () { p.debAdlar[pk] = ad; Magaza.paketKaldir(pk) }, { tehlike: true }) } } }
+            }
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 13
                    text: "Mağaza'da bulunmayan bir uygulamayı kurmak için .deb paketini Dosyalar'da çift tıklayın ya da bu pencereye sürükleyin." }
             Text { text: "Mağaza'dan Yüklenenler"; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 14; font.weight: Font.DemiBold }
-            Text { visible: Magaza.yukluler.length === 0; text: "Mağaza'dan henüz uygulama yüklemediniz."; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 14 }
+            Text { visible: Magaza.yukluler.length === 0 && p.appimageler.length === 0 && p.webUyglar.length === 0 && p.winUyglar.length === 0
+                   text: "Mağaza'dan henüz uygulama yüklemediniz."; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 14 }
             Grup {
+                visible: Magaza.yukluler.length > 0
+                baslik: p.appimageler.length + p.webUyglar.length + p.winUyglar.length > 0 ? "Mağaza'dan" : ""
                 Repeater { model: Magaza.yukluler
                     Satir { required property var modelData; uygSimge: modelData.id; baslik: modelData.ad; aciklama: modelData.surum
                             Dugme { yazi: "Aç"; onTiklandi: Magaza.ac(modelData.id) }
@@ -317,6 +410,31 @@ Pencere {
                                     onTiklandi: { var pk = modelData.paket, ad = modelData.ad
                                         iletisim.soru("“" + ad + "” kaldırılsın mı?", "Paket (" + pk + ") bu bilgisayardan kaldırılır. Belgeleriniz ve ayarlarınız silinmez.", "Kaldır",
                                                       function () { p.debAdlar[pk] = ad; Magaza.paketKaldir(pk) }, { tehlike: true }) } } } }
+            }
+            Grup {
+                visible: p.appimageler.length > 0
+                baslik: "AppImage"
+                Repeater { model: p.appimageler
+                    Satir { required property var modelData; uygSimge: modelData.simge; baslik: modelData.ad
+                            aciklama: modelData.boyut ? (modelData.boyut / 1048576).toFixed(0) + " MB" : "Dosya bulunamadı"
+                            Dugme { yazi: "Aç"; onTiklandi: Magaza.uygulamaAc(modelData.desktop) }
+                            Dugme { yazi: "Kaldır"; tehlike: true; onTiklandi: { var k = modelData.kimlik; iletisim.soru("“" + modelData.ad + "” kaldırılsın mı?", "AppImage dosyası ve Uygulamalar kaydı silinir.", "Kaldır", function () { Magaza.appimageKaldir(k) }, { tehlike: true }) } } } }
+            }
+            Grup {
+                visible: p.webUyglar.length > 0
+                baslik: "Web Uygulamaları"
+                Repeater { model: p.webUyglar
+                    Satir { required property var modelData; uygSimge: modelData.simge; baslik: modelData.ad; aciklama: modelData.adres
+                            Dugme { yazi: "Aç"; onTiklandi: Magaza.webAc(modelData.kimlik) }
+                            Dugme { yazi: "Kaldır"; tehlike: true; onTiklandi: { var k = modelData.kimlik; iletisim.soru("“" + modelData.ad + "” kaldırılsın mı?", "Bu uygulamadaki oturumunuz ve site verileri de silinir.", "Kaldır", function () { Magaza.webKaldir(k) }, { tehlike: true }) } } } }
+            }
+            Grup {
+                visible: p.winUyglar.length > 0
+                baslik: "Windows Programları"
+                Repeater { model: p.winUyglar
+                    Satir { required property var modelData; uygSimge: modelData.simge || "wine"; baslik: modelData.ad; aciklama: "Proton · " + modelData.onek
+                            Dugme { yazi: "Aç"; onTiklandi: Magaza.uygulamaAc(modelData.desktop) }
+                            Dugme { yazi: "Kaldır"; tehlike: true; onTiklandi: { var d = modelData.desktop; iletisim.soru("“" + modelData.ad + "” kaldırılsın mı?", "Programın kurulu dosyaları ve ayarları (\"" + modelData.onek + "\" ortamı) da silinir.", "Kaldır", function () { Magaza.windowsKaldir(d, true) }, { tehlike: true }) } } } }
             }
         }
     }
@@ -352,15 +470,16 @@ Pencere {
             Dugme { yazi: "Geri"; simge: Tema.i.geri; onTiklandi: p.sayfa = p.oncekiSayfa }
             Row {
                 spacing: 20; width: parent.width
-                Image { width: 128; height: 128; sourceSize.width: 256; source: p.secili.id ? p.simgeKaynagi(p.secili) : ""; fillMode: Image.PreserveAspectFit }
+                Image { width: 128; height: 128; sourceSize.width: 256; source: p.secili.id && !bhs.visible ? p.simgeKaynagi(p.secili) : ""; fillMode: Image.PreserveAspectFit
+                    HarfSimge { id: bhs; uyg: p.secili; anchors.centerIn: parent; width: 108 } }
                 Column { spacing: 6; width: parent.width - 150; anchors.verticalCenter: parent.verticalCenter
                     Text { text: p.secili.ad || ""; color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 26; font.weight: Font.Bold; width: parent.width; elide: Text.ElideRight }
                     Text { text: p.secili.ozet || ""; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 14; width: parent.width; wrapMode: Text.WordWrap }
                     Item { width: 1; height: 6 }
                     Row { spacing: 10
                         YukleDugmesi { uyg: p.secili }
-                        Dugme { visible: (Magaza.yukluler, Magaza.yukluMu(p.secili.id || "")) && !p.ilerlemeler[p.secili.id]; yazi: "Kaldır"; tehlike: true
-                                onTiklandi: { var id = p.secili.id; iletisim.soru("“" + p.secili.ad + "” kaldırılsın mı?", "Uygulamanın kaydettiğiniz verileri bu bilgisayarda kalır.", "Kaldır", function () { Magaza.kaldir(id) }, { tehlike: true }) } }
+                        Dugme { visible: (Magaza.yukluler, Magaza.sistemUygulamalari, Magaza.yukluMu(p.secili.id || "")) && !p.ilerlemeler[p.secili.id]; yazi: "Kaldır"; tehlike: true
+                                onTiklandi: { var id = p.secili.id; iletisim.soru("“" + p.secili.ad + "” kaldırılsın mı?", p.secili.web ? "Bu uygulamadaki oturumunuz ve kayıtlı site verileri de silinir." : "Uygulamanın kaydettiğiniz verileri bu bilgisayarda kalır.", "Kaldır", function () { Magaza.kaldir(id) }, { tehlike: true }) } }
                         Text { visible: !!p.ilerlemeler[p.secili.id]; anchors.verticalCenter: parent.verticalCenter
                                text: p.ilerlemeler[p.secili.id] ? (p.ilerlemeler[p.secili.id].metin || "") + (p.ilerlemeler[p.secili.id].yuzde > 1 && p.ilerlemeler[p.secili.id].yuzde < 100 ? "  %" + p.ilerlemeler[p.secili.id].yuzde : "") : ""
                                color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 12 } }
@@ -391,6 +510,47 @@ Pencere {
                    onLinkActivated: (l) => Sistem.ac(l) }
         }
     }
+
+    // ── Kurulumlar: sıradaki ve süren işler ───────────────────
+    Kaydirma {
+        anchors.fill: parent
+        visible: p.sayfa === "kurulum"
+        bosluk: 28
+        Column {
+            width: parent.width; spacing: 14
+            Baslik { text: "Kurulumlar" }
+            Text { width: parent.width; wrapMode: Text.WordWrap; color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 13
+                   text: Magaza.kurulumlar.length === 0 ? "Şu an süren ya da sırada bekleyen bir kurulum yok."
+                         : "İşler sırayla yapılır: biri bitince sıradaki başlar. Sıradakileri başlamadan iptal edebilirsiniz." }
+            Grup {
+                visible: Magaza.kurulumlar.length > 0
+                Repeater { model: Magaza.kurulumlar
+                    Item {
+                        required property var modelData
+                        width: parent.width; height: 62
+                        Image { id: ks; x: 12; anchors.verticalCenter: parent.verticalCenter; width: 36; height: 36; sourceSize.width: 72; sourceSize.height: 72
+                                source: modelData.id.indexOf("/") >= 0 || modelData.id === "*" ? "" : Tema.simgeAdresi(modelData.id) }
+                        Simge { visible: ks.source == "" || ks.status !== Image.Ready; anchors.centerIn: ks; kod: modelData.id === "*" ? Tema.i.guncelle : Tema.i.uygulama; boyut: 24; color: Tema.vurgu }
+                        Column { x: 60; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 60 - iptalD.width - 28; spacing: 5
+                            Text { width: parent.width; elide: Text.ElideRight; text: p.isAdi(modelData) + "  ·  " + p.isTuru(modelData.islem)
+                                   color: Tema.metin; font.family: Tema.yazi; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Rectangle { width: parent.width; height: 6; radius: 3; color: Tema.koyu ? "#48484A" : "#D1D1D6"
+                                Rectangle { height: parent.height; radius: 3; color: Tema.vurgu
+                                            width: modelData.durum === "suruyor" ? parent.width * Math.max(0.03, modelData.yuzde / 100) : 0
+                                            Behavior on width { NumberAnimation { duration: 250 } } } }
+                            Text { text: modelData.durum === "sirada" ? "Sırada" : (modelData.metin || "Hazırlanıyor…") + (modelData.yuzde > 1 ? "  %" + modelData.yuzde : "")
+                                   color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 11 } }
+                        Dugme { id: iptalD; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
+                                visible: modelData.durum === "sirada"; yazi: "İptal"; onTiklandi: Magaza.iptal(modelData.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Oyun ve Windows / Web Uygulamaları ────────────────────
+    OyunMerkezi { id: oyunSayfa; anchors.fill: parent; visible: p.sayfa === "oyun"; iletisim: iletisim }
+    WebUygulamalari { anchors.fill: parent; visible: p.sayfa === "web"; iletisim: iletisim }
 
     Iletisim { id: iletisim }
 }

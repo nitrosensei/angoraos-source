@@ -42,6 +42,19 @@ class YardimciArka(QObject):
         except KeyError:
             return False
 
+    @Slot(result="QVariantMap")
+    def secenekler(self):
+        """Son adımdaki öneriler: az bellek (hafif kip) ve bu bilgisayarda Windows diski (Windows'tan Taşı)."""
+        from . import hafif, windows_tasi
+        from .araclar import calistir
+        mb = hafif.ram_mb()
+        k, c = calistir(windows_tasi.LSBLK, zaman=10)
+        try:
+            windows = bool(windows_tasi.bolumleri_ayikla(json.loads(c))) if k == 0 else False
+        except ValueError:
+            windows = False
+        return {"ram": mb, "hafif": hafif.onerilir(mb), "windows": windows}
+
     @Slot("QVariantMap")
     def bitir(self, ayar):
         if self._surec:

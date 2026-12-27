@@ -1,0 +1,196 @@
+#!/usr/bin/python3
+"""Dahili hoparlörü gürleştirir (Windows'ta Realtek/DTS/Dolby yazılımının yaptığı iş).
+
+Dizüstü hoparlörleri Windows'ta üreticinin ses yazılımıyla çalınır: kısık bölümler yükseltilir, tepeler sınırlanır.
+Linux ham sesi verir, düzey %100 iken bile daha kısık duyulur. Bu hizmet dahili hoparlör etkinken PipeWire'a aynı işi
+yapan bir süzgeç koyar: alçak kesim → denge → sıkıştırma → sınırlayıcı (bozulma ve cızırtı olmaz).
+
+  - Her bilgisayarda kendi hoparlörünü kendisi bulur; ayar gerekmez.
+  - Kulaklık, HDMI, USB ve Bluetooth çıkışlarına dokunmaz (hoparlörden çıkılınca süzgeç kalkar).
+  - WirePlumber "akıllı süzgeç": varsayılan çıkış, ses düzeyi ve uygulamalar değişmez, süzgeç araya kendiliğinden girer.
+
+  angora-ses-gur            (kullanıcı hizmeti)
+  angora-ses-gur yapilandir ÇIKIŞ_ADI   (süzgeç dosyasını yazdırır; deneme için)
+Kapatma: ayarlar.json "ses_gur": false.
+"""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+LADSPA = "/usr/lib/ladspa"
+AD = "angora_ses_gur"
+AYAR = os.path.expanduser("~/.config/angora/ayarlar.json")
+
+# Ölçüm: distro/denemeler yerine paketin testinde (testler/test_ses_gur.py) kazanç ve tepe denetlenir.
+SABLON = """
+context.properties = { log.level = 1 }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-rt args = { nice.level = -11 rt.prio = 60 } flags = [ ifexists nofail ] }
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-filter-chain
+      args = {
+        node.description = "Hoparlör iyileştirme"
+        media.name = "Hoparlör iyileştirme"
+        filter.graph = {
+          nodes = [
+            { type = builtin name = keL label = bq_highpass control = { "Freq" = 90.0 "Q" = 0.7 } }
+            { type = builtin name = keR label = bq_highpass control = { "Freq" = 90.0 "Q" = 0.7 } }
+            { type = builtin name = alL label = bq_peaking control = { "Freq" = 220.0 "Q" = 0.8 "Gain" = 2.0 } }
+            { type = builtin name = alR label = bq_peaking control = { "Freq" = 220.0 "Q" = 0.8 "Gain" = 2.0 } }
+            { type = builtin name = usL label = bq_peaking control = { "Freq" = 3200.0 "Q" = 0.8 "Gain" = 2.5 } }
+            { type = builtin name = usR label = bq_peaking control = { "Freq" = 3200.0 "Q" = 0.8 "Gain" = 2.5 } }
+            { type = ladspa name = sik plugin = "%(ladspa)s/sc4_1882.so" label = sc4
+              control = { "RMS/peak" = 0.0 "Attack time (ms)" = 3.0 "Release time (ms)" = 140.0
+                          "Threshold level (dB)" = -28.0 "Ratio (1:n)" = 3.0 "Knee radius (dB)" = 6.0
+                          "Makeup gain (dB)" = 16.0 } }
+            { type = ladspa name = sin plugin = "%(ladspa)s/fast_lookahead_limiter_1913.so" label = fastLookaheadLimiter
+              control = { "Input gain (dB)" = 2.5 "Limit (dB)" = -1.0 "Release time (s)" = 0.12 } }
+          ]
+          links = [
+            { output = "keL:Out" input = "alL:In" } { output = "alL:Out" input = "usL:In" }
+            { output = "keR:Out" input = "alR:In" } { output = "alR:Out" input = "usR:In" }
+            { output = "usL:Out" input = "sik:Left input" } { output = "usR:Out" input = "sik:Right input" }
+            { output = "sik:Left output" input = "sin:Input 1" } { output = "sik:Right output" input = "sin:Input 2" }
+          ]
+          inputs = [ "keL:In" "keR:In" ]
+          outputs = [ "sin:Output 1" "sin:Output 2" ]
+        }
+        audio.channels = 2
+        audio.position = [ FL FR ]
+        capture.props = {
+          node.name = "%(ad)s"
+          media.class = Audio/Sink
+          priority.session = 0
+          filter.smart = true
+          filter.smart.name = "%(ad)s"
+          filter.smart.target = { node.name = "%(hedef)s" }
+        }
+        playback.props = {
+          node.name = "%(ad)s_cikis"
+          node.passive = true
+        }
+      }
+    }
+]
+"""
+
+
+def yapilandirma(hedef):
+    if not re.fullmatch(r"[\w.:+-]+", hedef):
+        raise ValueError(hedef)
+    return SABLON % {"ladspa": LADSPA, "ad": AD, "hedef": hedef}
+
+
+def istiyor():
+    try:
+        with open(AYAR, encoding="utf-8") as f:
+            return json.load(f).get("ses_gur") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def hoparlor(cikislar):
+    """Şu an sesi veren dahili hoparlör çıkışının adı. Tek çıkışı kulaklıkla paylaşan kartlarda etkin port belirler."""
+    for c in cikislar:
+        o = c.get("properties") or {}
+        if o.get("device.api") != "alsa" or o.get("device.bus") not in ("pci", "platform", "acpi", None):
+            continue
+        port = next((p for p in c.get("ports") or [] if p.get("name") == c.get("active_port")), None)
+        if port and port.get("type") == "Speaker" and "hdmi" not in c.get("name", "").lower():
+            return c["name"]
+    return ""
+
+
+def cikislari_oku():
+    r = subprocess.run(["pactl", "-f", "json", "list", "sinks"], capture_output=True, text=True, timeout=6,
+                       env={**os.environ, "LC_ALL": "C.UTF-8"})
+    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+
+
+class Suzgec:
+    def __init__(self):
+        self.surec, self.hedef, self.dosya = None, "", None
+
+    def ayarla(self, hedef):
+        if hedef == self.hedef and (not hedef or self.surec.poll() is None):
+            return
+        self.kapat()
+        if hedef:
+            fd, self.dosya = tempfile.mkstemp(prefix="angora-ses-gur-", suffix=".conf",
+                                              dir=os.environ.get("XDG_RUNTIME_DIR"))
+            with os.fdopen(fd, "w") as f:
+                f.write(yapilandirma(hedef))
+            self.surec = subprocess.Popen(["pipewire", "-c", self.dosya], stdin=subprocess.DEVNULL)
+            self.hedef = hedef
+            print("hoparlör iyileştirme açık:", hedef, flush=True)
+
+    def kapat(self):
+        if self.surec:
+            self.surec.terminate()
+            try:
+                self.surec.wait(4)
+            except subprocess.TimeoutExpired:
+                self.surec.kill()
+                self.surec.wait()
+            print("hoparlör iyileştirme kapandı", flush=True)
+        if self.dosya:
+            try:
+                os.unlink(self.dosya)
+            except FileNotFoundError:
+                pass
+        self.surec, self.hedef, self.dosya = None, "", None
+
+
+def hizmet():
+    if not all(os.path.exists(f"{LADSPA}/{x}.so") for x in ("sc4_1882", "fast_lookahead_limiter_1913")):
+        print("swh-plugins kurulu değil", file=sys.stderr)
+        return 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    s = Suzgec()
+    try:
+        while True:
+            izle = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    text=True, env={**os.environ, "LC_ALL": "C.UTF-8"})
+            bakis = 0.0
+            try:
+                s_yenile(s)
+                for satir in izle.stdout:
+                    # Ses düzeyi kaydırılırken saniyede onlarca olay gelir: yarım saniyede bir bakmak yeter
+                    if not re.search(r"on (sink|card|server) ", satir) or time.monotonic() - bakis < 0.5:
+                        continue
+                    time.sleep(0.5)
+                    bakis = time.monotonic()
+                    s_yenile(s)
+            finally:
+                izle.kill()
+                izle.wait()
+            time.sleep(2)               # ses sunucusu yeniden başladı
+    finally:
+        s.kapat()
+
+
+def s_yenile(s):
+    try:
+        liste = cikislari_oku()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+    if liste is not None:
+        s.ayarla(hoparlor(liste) if istiyor() else "")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["yapilandir"]:
+        print(yapilandirma(sys.argv[2]))
+    else:
+        sys.exit(hizmet())

@@ -1,0 +1,17 @@
+Description: Let the desktop show through a translucent terminal
+Author: NitroByte
+
+--- a/src/style.css
++++ b/src/style.css
+@@ -21,6 +21,11 @@
+   background: transparent;
+ }
+ 
++/* The theme paints the terminal widget opaque, which hides the desktop behind it */
++.terminal-window.translucent vte-terminal {
++  background: transparent;
++}
++
+ .terminal-window.root {
+   --headerbar-bg-color: oklch(from var(--accent-red) var(--headerbar-bg-oklch));
+   --headerbar-backdrop-color: oklch(from var(--accent-red) var(--headerbar-backdrop-oklch));

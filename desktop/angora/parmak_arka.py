@@ -35,6 +35,8 @@ class ParmakArka(QObject):
     kayitBasladi = Signal(str)              # ilk yönerge
     kayitBitti = Signal(bool, str)          # başarılı mı, ileti
     silindi = Signal(bool, str)
+    denemeOlayi = Signal(str, str)          # yeni kaydın denemesi: sonuç, ileti
+    denemeBitti = Signal(bool, str)         # tanındı mı, ileti (vazgeçildiyse boş)
     dogrulamaHazir = Signal()               # okuyucu parmak bekliyor
     dogrulamaOlayi = Signal(str, str)       # sonuç, ileti (tanınmadı, okunamadı…)
     dogrulandi = Signal()
@@ -50,9 +52,11 @@ class ParmakArka(QObject):
         self._tur = "press"
         self._asama = 0
         self._parmaklar = []
+        self._yetersiz = []                 # hiçbir parmakla eşleşmeyecek eski kayıtlar
         self._desteksiz = ""
         self._yonetici = False
         self._kayit = None
+        self._deneme = None
         self._iptal = False
         self._dogrula = None
         self._dogrula_ister = False
@@ -73,7 +77,7 @@ class ParmakArka(QObject):
             pass
 
     def _usb_degisti(self):
-        if self._denetim and self._kayit is None:
+        if self._denetim and self._kayit is None and self._deneme is None:
             self.denetle()
         if self._okuyucu_bekle and self._dogrula is None:
             self._okuyucu_bekle = False
@@ -89,6 +93,14 @@ class ParmakArka(QObject):
     yoneticiAcik = Property(bool, lambda s: s._yonetici, notify=durumDegisti)
     enCok = Property(int, lambda s: EN_COK, constant=True)
     kayitta = Property(bool, lambda s: s._kayit is not None, notify=durumDegisti)
+    deniyor = Property(bool, lambda s: s._deneme is not None, notify=durumDegisti)
+    yetersizVar = Property(bool, lambda s: bool(s._yetersiz), notify=durumDegisti)
+
+    @Property(str, notify=durumDegisti)
+    def kayitIpucu(self):
+        return {"swipe": "Parmağınızı her seferinde aynı hızda, baştan sona kaydırın.",
+                "kucuk": "Okuyucu küçük olduğu için kayıt biraz uzun sürer, sonrasında tek dokunuş yeter.",
+                }.get(self._tur, "Her dokunuşta parmağınızı biraz oynatın ki farklı bölümleri de okunsun.")
 
     def _kullanici(self):
         return self._hedef or getpass.getuser()
@@ -96,7 +108,8 @@ class ParmakArka(QObject):
     @Property("QVariantList", notify=durumDegisti)
     def parmaklar(self):
         adlar = {} if self._hedef else (araclar.ayar_oku().get("parmakAdlari") or {})
-        return [{"kimlik": p, "ad": adlar.get(p) or ADLAR.get(p, p), "varsayilanAd": ADLAR.get(p, p)}
+        return [{"kimlik": p, "ad": adlar.get(p) or ADLAR.get(p, p), "varsayilanAd": ADLAR.get(p, p),
+                 "yetersiz": p in self._yetersiz}
                 for p in self._parmaklar]
 
     @Property("QVariantList", notify=durumDegisti)
@@ -149,6 +162,7 @@ class ParmakArka(QObject):
                 self._tur = o.get("tur", "press")
                 self._asama = int(o.get("asama") or 0)
                 self._parmaklar = list(o.get("parmaklar") or [])
+                self._yetersiz = list(o.get("yetersiz") or [])
                 self._desteksiz = o.get("desteksiz", "")
 
         def bitti(_kod):
@@ -174,7 +188,7 @@ class ParmakArka(QObject):
     # ── Kayıt ──────────────────────────────────────────────────
     @Slot(str)
     def kaydet(self, parmak):
-        if self._kayit is not None or not self._var():
+        if self._kayit is not None or self._deneme is not None or not self._var():
             return
         son = {"basarili": False, "ileti": ""}
 
@@ -197,6 +211,8 @@ class ParmakArka(QObject):
             ok = son["basarili"] and kod == 0
             if ok and parmak not in self._parmaklar:
                 self._parmaklar.append(parmak)
+            if ok:
+                self._yetersiz = [p for p in self._yetersiz if p != parmak]
             self.durumDegisti.emit()
             # Vazgeçildiyse ileti boş: arayüz hata göstermez
             self.kayitBitti.emit(ok, "" if (self._iptal and not ok) else
@@ -214,6 +230,37 @@ class ParmakArka(QObject):
             QTimer.singleShot(3000, lambda: s.kill() if self._kayit is s else None)
 
     @Slot(str)
+    def dene(self, parmak):
+        """Yeni kaydedilen parmağı bir kez okutup tanındığını doğrular (kayıt başarılı görünse de tanınmayabilir)."""
+        if self._kayit is not None or self._deneme is not None or not self._var():
+            return
+        son = {"ileti": ""}
+
+        def satir(o):
+            if o.get("olay") == "dogrula":
+                self.denemeOlayi.emit(o.get("sonuc", ""), o.get("ileti", ""))
+            elif o.get("olay") == "hata":
+                son["ileti"] = o.get("ileti", "")
+
+        def bitti(kod):
+            if self._deneme is None:
+                return
+            self._deneme = None
+            self.durumDegisti.emit()
+            self.denemeBitti.emit(kod == 0, "" if kod == 0 or self._iptal else son["ileti"] or
+                                  ("Bu kayıt parmağınızı tanımadı." if kod == 5 else "Okuyucu yanıt vermedi."))
+        self._iptal = False
+        self._deneme = self._surec(["dene", parmak], satir, bitti)
+        self.durumDegisti.emit()
+
+    @Slot()
+    def denemeIptal(self):
+        s = self._deneme
+        if s is not None:
+            self._iptal = True
+            s.terminate()
+
+    @Slot(str)
     def sil(self, parmak):
         if not self._var():
             return
@@ -221,6 +268,7 @@ class ParmakArka(QObject):
         def bitti(kod):
             if kod == 0:
                 self._parmaklar = [] if parmak == "hepsi" else [p for p in self._parmaklar if p != parmak]
+                self._yetersiz = [p for p in self._yetersiz if p in self._parmaklar]
                 if not self._hedef:
                     a = araclar.ayar_oku()
                     adlar = dict(a.get("parmakAdlari") or {})
@@ -331,7 +379,7 @@ class ParmakArka(QObject):
     def _kapat(self):
         """Uygulama kapanırken okuyucuyu düzgünce bırak (yardımcı SIGTERM ile durur)."""
         self._dogrula_ister = False
-        for s in (self._dogrula, self._kayit):
+        for s in (self._dogrula, self._kayit, self._deneme):
             if s is not None and s.state() != QProcess.NotRunning:
                 s.terminate()
                 if not s.waitForFinished(1500):

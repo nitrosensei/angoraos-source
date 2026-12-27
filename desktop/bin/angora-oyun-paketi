@@ -1,0 +1,79 @@
+#!/bin/bash
+# AngoraOS oyun paketi: Steam, Proton çalıştırıcısı (umu), Lutris, GameMode, MangoHud, Gamescope ve 32 bit sürücüler.
+# Paket listesinin TEK kaynağı burasıdır:
+#   rootfs.sh            masaüstü kalıbına hazır kurar (Vaşak sürümü ANGORA_OYUN=0 ile atlar)
+#   paketle.sh           angora-oyun üst paketinin Depends/Recommends satırlarını buradan alır (--liste)
+#   angora-yonetici      "oyun-paketi": Mağaza → Oyun ve Windows → "Oyun paketini kur" (Vaşak ya da eski kurulumlar)
+# Kullanım:  angora-oyun-paketi kur [KÖK]        (kök yetkisi; KÖK verilirse chroot içinde, ör. ISO derlemesi)
+#            angora-oyun-paketi --liste zorunlu|i386|istege|umu
+set -euo pipefail
+export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+
+# angora-oyun Depends (amd64): yalnız i386 mimarisi ve backports olmadan da kurulabilen paketler. Yoksa apt
+# güncellemede "angora" üst paketini geri tutar, Kuzgun dahil hiçbir yeni bileşen gelmez (0.10.3 VM sınaması:
+# steam-installer → steam-libs-i386, python3-umu-launcher → libgl1-mesa-dri:i386; i386 kapalı eski kurulumlarda
+# kurulamıyor). Steam ve umu Recommends (ISTEGE): ISO'da hazır, yükseltenlerde Mağaza → Oyun ve Windows →
+# "Eksikleri Kur" (angora-yonetici oyun-paketi: i386'yı açıp hepsini kurar). gamescope yalnız trixie-backports'ta.
+ZORUNLU="lutris gamemode mangohud icoutils cabextract"
+# angora-oyun Recommends: i386 mimarisi açık değilse apt bunları sessizce atlar (güncelleme bozulmaz)
+I386="steam-libs-i386:i386 mesa-vulkan-drivers:i386 libgl1-mesa-dri:i386 libvulkan1:i386 libgamemode0:i386 libgamemodeauto0:i386 mangohud:i386"
+ISTEGE="steam-installer umu-launcher vkbasalt gamescope"
+# umu-launcher Debian'da yok: resmi yayının Debian 13 paketleri (SHA-256 sabit; sürüm yükseltilirken ikisi birlikte değişir).
+# Angora deposunda varsa (paketle.sh oraya koyar) depodan gelir; bu adresler yalnız depoda yokken kullanılır.
+UMU_SURUM=1.4.4
+UMU_DEBLER="
+https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/python3-umu-launcher_1.4.4-1_amd64_debian-13.deb 602c4ac7210a54b835530f927b10c2781e51e294b1cf46448006e48fae66f232
+https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher_1.4.4-1_all_debian-13.deb 11a22c8125787e861355bf93953783f61420840fae6e9c0fd43c28dc01e0a947
+"
+
+if [ "${1:-}" = "--liste" ]; then
+  case "${2:-}" in
+    zorunlu) echo "$ZORUNLU" ;; i386) echo "$I386" ;; istege) echo "$ISTEGE" ;;
+    umu) echo "$UMU_DEBLER" | sed '/^$/d' ;;
+    *) exit 2 ;;
+  esac
+  exit 0
+fi
+[ "${1:-}" = kur ] || { echo "kullanım: angora-oyun-paketi kur [KÖK] | --liste zorunlu|i386|istege|umu" >&2; exit 2; }
+KOK="${2:-/}"
+[ "$(id -u)" = 0 ] || { echo "kök yetkisi gerekiyor" >&2; exit 1; }
+if [ "$KOK" = / ]; then ch() { "$@"; }; else ch() { chroot "$KOK" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }; fi
+
+# 32 bit mimari (Steam ve 32 bit oyunlar)
+ch dpkg --print-foreign-architectures | grep -qx i386 || ch dpkg --add-architecture i386
+# trixie-backports (gamescope). kur-sistem.sh debian.sources'a ekler; o yoksa (ISO derlemesinin başı) ayrı dosya.
+if ! grep -rqs "trixie-backports" "$KOK/etc/apt/sources.list" "$KOK"/etc/apt/sources.list.d/; then
+  cat > "$KOK/etc/apt/sources.list.d/angora-backports.sources" <<'EOF'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie-backports
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+fi
+# Debian 13'ün steam-installer'ı lisans sormaz (sözleşme Steam'in ilk açılışında); NVIDIA notu aşağıda karşılanır
+echo "steam-installer steam/need-nvidia-i386 note " | ch debconf-set-selections
+ch apt-get update -qq
+# NVIDIA'nın kendi sürücüsü kuruluysa (iso.sh: nvidia-open, NVIDIA deposu) Steam ve 32 bit oyunlar için 32 bit kitaplıkları
+NVIDIA32=""
+if ch dpkg-query -W -f='${db:Status-Status}' nvidia-driver-libs 2>/dev/null | grep -qx installed; then
+  NVIDIA32="nvidia-driver-libs:i386 nvidia-vulkan-icd:i386"
+fi
+# umu-launcher: depoda yoksa doğrulanmış resmi paket
+UMU_YEREL=""
+if ! ch apt-cache show umu-launcher >/dev/null 2>&1; then
+  G="$KOK/tmp/angora-umu"; rm -rf "$G"; mkdir -p "$G"
+  while read -r url sha; do
+    [ -n "$url" ] || continue
+    curl -fsSL --retry 3 -o "$G/$(basename "$url")" "$url"
+    echo "$sha  $G/$(basename "$url")" | sha256sum -c --quiet || { echo "umu-launcher paketi doğrulanamadı: $url" >&2; exit 1; }
+  done <<< "$UMU_DEBLER"
+  UMU_YEREL=$(cd "$G" && ls ./*.deb | sed 's|^\./|/tmp/angora-umu/|' | tr '\n' ' ')
+fi
+PAKETLER="$ZORUNLU $I386 $ISTEGE $NVIDIA32"
+[ -n "$UMU_YEREL" ] && PAKETLER="${PAKETLER/umu-launcher/} $UMU_YEREL"
+if ch apt-cache show angora-oyun >/dev/null 2>&1; then PAKETLER="angora-oyun $PAKETLER"; fi
+# shellcheck disable=SC2086
+ch apt-get install -y -q -o Dpkg::Options::=--force-confold $PAKETLER
+rm -rf "$KOK/tmp/angora-umu"
+echo "oyun paketi kuruldu"

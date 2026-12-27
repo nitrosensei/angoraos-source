@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, Signal, Slot, Property, QTimer, QEvent, QMim
 from PySide6.QtGui import QGuiApplication, QImage
 
 from . import anahtar_kasa as K
+from . import anahtar_kod_ice as KI
 from . import gizli
 from .araclar import AYAR_DIZINI, calistir
 from .servis import arka
@@ -80,6 +81,7 @@ class AnahtarArka(QObject):
         self._esitleme = {"durum": "", "hata": "", "son": self._ayar.get("esitlemeSon", 0)}
         self._esitleniyor = False
         self._pano = ""
+        self._kod_dosya = None                # önizlenen doğrulama kodu dosyası: {yol, kimlik, acik, yeni}; kilitlenince silinir
         self._kilit = QTimer(self)
         self._kilit.setSingleShot(True)
         self._kilit.setInterval(KILIT_SURESI * 1000)
@@ -314,6 +316,7 @@ class AnahtarArka(QObject):
         self._ogeler = []
         self._gorunum = None
         self._sizinti = {}
+        self._kod_dosya = None
         self._esitle_periyot.stop()
         self._durum = "kilitli"
         self.durumDegisti.emit()
@@ -736,6 +739,95 @@ class AnahtarArka(QObject):
             except OSError:
                 pass
         self.iceAktarmaBitti.emit(True, f"{bicim} dosyasından {n} öğe eklendi." if n else "Yeni öğe yok; hepsi zaten Anahtar Zinciri'nde.", n)
+
+    # Başka doğrulama uygulamasından kod dosyası (anahtar_kod_ice). Üç adım: önizle → ekle → (istenirse) dosyayı sil.
+    # Gizli anahtarlar arayüze verilmez; eklenen kayıtlar önizlemede gösterilenlerdir (dosya yeniden okunmaz).
+    @Slot(result=str)
+    def kodDosyasiBul(self):
+        """Kilit açılınca: İndirilenler'de ya da masaüstünde duran, kasada olmayan kodları içeren dosya (yoksa "")."""
+        if not self._acik_mi():
+            return ""
+        klasorler = []
+        for tur in ("DOWNLOAD", "DESKTOP"):
+            k, c = calistir(["xdg-user-dir", tur], zaman=3)
+            d = c.strip() if k == 0 else ""
+            if d and d.rstrip("/") != os.path.expanduser("~"):
+                klasorler.append(d)
+        return KI.bul(klasorler, self._ogeler, self._ayar.get("atlananDosyalar") or ())
+
+    @Slot(str)
+    def kodDosyasiAtla(self, url):
+        """Kendiliğinden gösterilen dosya eklenmeden kapatıldı: bir daha sorulmaz (elle yine açılabilir)."""
+        z = KI.iz(_yol(url))
+        if z:
+            self._ayar["atlananDosyalar"] = ((self._ayar.get("atlananDosyalar") or []) + [z])[-20:]
+            _ayar_yaz(self._ayar)
+
+    @Slot(str, str, result="QVariantMap")
+    def kodDosyaOnizle(self, url, parola):
+        """{hata, parolaGerek, bicim, sayi, yeni, var, olmayan, acik, liste: [{baslik, aciklama, durum}]}"""
+        self._kod_dosya = None
+        if not self._acik_mi():
+            return {"hata": "Anahtar Zinciri kilitli."}
+        yol = _yol(url)
+        try:
+            r = KI.oku(yol, parola)
+        except KI.ParolaGerek as e:
+            return {"hata": str(e) if parola else "", "parolaGerek": True}
+        except K.KasaHata as e:
+            return {"hata": str(e), "parolaGerek": False}
+        yeni, var = KI.ayir(r["kodlar"], self._ogeler)
+        self._kod_dosya = {"yol": yol, "kimlik": r["kimlik"], "acik": r["acik"], "yeni": yeni}
+
+        def satir(k, durum):
+            ayr = "Steam" if k["tur"] == "steam" else f"{k['hane']} haneli, {k['periyot']} saniyede bir"
+            return {"baslik": k["baslik"], "aciklama": (k["kullanici"] + "  ·  " if k["kullanici"] else "") + ayr, "durum": durum}
+        liste = [satir(k, "yeni") for k in yeni] + [satir(k, "var") for k in var]
+        liste += [{"baslik": o["baslik"], "aciklama": o["neden"][:1].upper() + o["neden"][1:], "durum": "olmaz"} for o in r["desteklenmeyen"]]
+        return {"hata": "", "parolaGerek": False, "bicim": r["bicim"], "acik": r["acik"], "sayi": len(liste), "yeni": len(yeni),
+                "var": len(var), "olmayan": len(r["desteklenmeyen"]), "liste": liste}
+
+    @Slot(result="QVariantMap")
+    def kodDosyaEkle(self):
+        """Önizlenen yeni kodları tek seferde ekler. Kasa önce diske yazılır; yazılamazsa hiçbiri eklenmez."""
+        d = self._kod_dosya
+        if not self._acik_mi() or not d:
+            return {"hata": "Anahtar Zinciri kilitli.", "sayi": 0}
+        yeni, _ = KI.ayir(d["yeni"], self._ogeler)       # önizlemeden sonra eşitlemeyle gelmiş olabilir
+        if yeni:
+            tumu = self._ogeler + [KI.ogeye(k) for k in yeni]
+            try:
+                K.kasa_yaz(self._anahtar, tumu)
+            except OSError:
+                return {"hata": "Kasa kaydedilemedi; hiçbir kod eklenmedi. Diskte yer olduğundan emin olup yeniden deneyin.", "sayi": 0}
+            self._ogeler = tumu
+            self._gorunum = None
+            self.ogelerDegisti.emit()
+            if self.esitlemeHesabi:
+                self._esitle_gecikme.start()
+        d["yeni"] = []
+        return {"hata": "", "sayi": len(yeni)}
+
+    @Slot(result=str)
+    def kodDosyaSil(self):
+        """İçe aktarılan dosyayı kalıcı siler (yalnız kullanıcı onaylayınca çağrılır). Hata iletisi ya da ""."""
+        d, self._kod_dosya = self._kod_dosya, None
+        if not d:
+            return "Dosya silinemedi."
+        try:
+            s = os.stat(d["yol"])
+            if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != d["kimlik"]:
+                return "Dosya bu arada değişmiş; silinmedi."
+            os.remove(d["yol"])
+        except FileNotFoundError:
+            return ""
+        except OSError:
+            return "Dosya silinemedi. Dosyalar uygulamasından elle silebilirsiniz."
+        return ""
+
+    @Slot()
+    def kodDosyaBirak(self):
+        self._kod_dosya = None
 
     @Slot(result="QVariantList")
     def firefoxProfilleri(self):

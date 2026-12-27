@@ -25,6 +25,8 @@ PPD = {"sessiz": "power-saver", "dengeli": "balanced", "performans": "performanc
 # Fan denetimi açılan üretici sürücüleri (hwmon adı). Anakart denetleyicilerinde (nct6775, it87…) pwm_enable'ın
 # 2'den büyük değerleri başka anlamlar taşıdığı için onlara dokunulmaz.
 FAN_SURUCULERI = {"acer", "asus", "hp", "thinkpad", "dell_smm"}
+FAN_ELLE = {"acer", "thinkpad", "dell_smm"}           # pwmN'e yazılan değeri sabit hız sayan sürücüler
+FAN_ELLE_EN_AZ = 30                                    # yüzde: elle ayarda fanlar bunun altına inemez (ısınma)
 
 
 def oku(yol, varsayilan=""):
@@ -293,7 +295,7 @@ def fan_denetim_yollari(kok=""):
 
 
 def fan_kipi(kok=""):
-    """"otomatik" | "maks" | "ozel" (başka bir araçla elle ayarlanmış) | "" (denetim yok)."""
+    """"otomatik" | "maks" | "elle" (sabit hız) | "ozel" (karışık) | "" (denetim yok)."""
     yollar = fan_denetim_yollari(kok)
     if not yollar:
         return ""
@@ -302,7 +304,31 @@ def fan_kipi(kok=""):
         return "maks"
     if d and all(v is not None and v >= 2 for v in d):
         return "otomatik"
+    if d == {1} and fan_hiz_yollari(kok):
+        return "elle"
     return "ozel"
+
+
+def fan_hiz_yollari(kok=""):
+    """Elle hız verilebilen fanların pwmN dosyaları (0-255). Denetlenen her fanın dosyası yazılabilir değilse boş."""
+    sonuc = []
+    for p in fan_denetim_yollari(kok):
+        surucu = oku(os.path.join(os.path.dirname(p), "name"))
+        hiz = p[:-len("_enable")]
+        try:
+            uygun = surucu in FAN_ELLE and os.stat(hiz).st_mode & 0o200
+        except OSError:
+            uygun = False
+        if not uygun:
+            return []
+        sonuc.append(hiz)
+    return sonuc
+
+
+def fan_yuzdesi(kok=""):
+    """Fanların şu anki hız yüzdesi (en yükseği); okunamazsa -1."""
+    d = [v for v in (sayi(y) for y in fan_hiz_yollari(kok)) if v is not None]
+    return round(max(d) * 100 / 255) if d else -1
 
 
 # ── Pil ve güç kaynağı ─────────────────────────────────────────

@@ -1,0 +1,156 @@
+#!/usr/bin/python3 -I
+"""Bellek (RAM) ışıkları: ENE denetleyicisi. Yetkili yardımcı (pkexec, org.angoraos.isik.policy).
+
+  ram-yardimci oku                       → {"var": true, "surum": "...", "modul": 1, "led": 5}
+  ram-yardimci uygula MOD HIZ RRGGBB     → mod 1-13, hız 0-4
+
+Bellek hattında (SMBus) modüllerin kimlik çipi (SPD, 0x50-0x57) de durur; oraya yazmak belleği bozabilir. Bu yüzden
+uygulamaya hattın kendisi açılmaz: yazılabilen tek yer, 0x70-0x77'de ENE olduğu doğrulanmış denetleyicinin aşağıdaki
+birkaç kaydıdır. Adres değiştirme (0x80F8/F9) ve kalıcı kaydetme (0x80A0 ← 0xAA) bilerek yoktur.
+Protokol bilgisi OpenRGB ENESMBusController'dan (GPL-2.0-or-later)."""
+import ctypes
+import fcntl
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ADRESLER = range(0x70, 0x78)
+# sürüm: (efekt renkleri, LED sayısının ayar tablosundaki yeri)
+SURUMLER = {"DIMM_LED-0102": (0x8010, 2), "DIMM_LED-0103": (0x8010, 2), "AUDA0-E6K5-0101": (0x8160, 2)}
+DOGRUDAN, MOD, HIZ, YON, UYGULA = 0x8020, 0x8021, 0x8022, 0x8023, 0x80A0
+
+
+class _Veri(ctypes.Union):
+    _fields_ = [("bayt", ctypes.c_uint8), ("kelime", ctypes.c_uint16), ("blok", ctypes.c_uint8 * 34)]
+
+
+class _Istek(ctypes.Structure):
+    _fields_ = [("okuma", ctypes.c_uint8), ("komut", ctypes.c_uint8), ("tur", ctypes.c_uint32), ("veri", ctypes.POINTER(_Veri))]
+
+
+class Hat:
+    """Tek adrese bağlı SMBus. Yalnız ADRESLER kabul edilir."""
+
+    def __init__(self, yol, adres):
+        if adres not in ADRESLER:
+            raise ValueError("izin verilmeyen adres")
+        self.fd = os.open(yol, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            fcntl.ioctl(self.fd, 0x0703, adres)          # I2C_SLAVE: çekirdeğin kullandığı adreste hata verir
+        except OSError:
+            self.kapat()
+            raise
+
+    def kapat(self):
+        os.close(self.fd)
+
+    def _smbus(self, okuma, komut, tur, veri):
+        fcntl.ioctl(self.fd, 0x0720, _Istek(okuma, komut, tur, ctypes.pointer(veri)))
+
+    def var(self):
+        try:
+            self._smbus(1, 0, 1, _Veri())
+            return True
+        except OSError:
+            return False
+
+    def bayt_oku(self, komut):
+        v = _Veri()
+        self._smbus(1, komut, 2, v)
+        return v.bayt
+
+    def _sec(self, kayit):
+        v = _Veri()
+        v.kelime = (kayit << 8 & 0xFF00) | kayit >> 8
+        self._smbus(0, 0x00, 3, v)
+
+    def oku(self, kayit):
+        self._sec(kayit)
+        return self.bayt_oku(0x81)
+
+    def yaz(self, kayit, deger):
+        self._sec(kayit)
+        v = _Veri()
+        v.bayt = deger
+        self._smbus(0, 0x01, 2, v)
+
+
+def ene_mi(h):
+    try:
+        if not h.var() or any(h.bayt_oku(0xA0 + i) != i for i in range(16)):
+            return False
+        return bytes(h.oku(0x1030 + i) for i in range(6)) != b"Micron"
+    except OSError:
+        return False
+
+
+def surum(h):
+    return bytes(h.oku(0x1000 + i) for i in range(16)).split(b"\0")[0].decode("ascii", "replace")
+
+
+def bul(hat=Hat, yollar=None):
+    """[(hat, sürüm, LED sayısı)]; tanınmayan sürümde LED sayısı 0 (yazılmaz)."""
+    if yollar is None:
+        yollar = []
+        for d in sorted(glob.glob("/sys/bus/i2c/devices/i2c-*")):
+            with open(d + "/name", encoding="utf-8") as f:
+                if re.match(r"SMBus (PIIX4 adapter port 0 |I801 )", f.read()):
+                    yollar.append("/dev/" + os.path.basename(d))
+    s = []
+    for y in yollar:
+        for a in ADRESLER:
+            try:
+                h = hat(y, a)
+            except OSError:
+                continue
+            if ene_mi(h):
+                ad = surum(h)
+                led = h.oku(0x1C00 + SURUMLER[ad][1]) if ad in SURUMLER else 0
+                s.append((h, ad, led if 0 < led <= 10 else 0))
+            else:
+                h.kapat()
+    return s
+
+
+def uygula(moduller, mod, hiz, renk):
+    n = 0
+    for h, ad, led in moduller:
+        if not led:
+            continue
+        r, g, b = renk
+        for i in range(led):                             # renk sırası: kırmızı, mavi, yeşil
+            for j, x in enumerate((r, b, g)):
+                h.yaz(SURUMLER[ad][0] + 3 * i + j, x)
+        for kayit, deger in ((DOGRUDAN, 0), (MOD, mod), (HIZ, hiz), (YON, 0), (UYGULA, 1)):
+            h.yaz(kayit, deger)
+        n += 1
+    return n
+
+
+def main(a):
+    istek = None
+    if len(a) == 4 and a[0] == "uygula" and re.fullmatch(r"\d{1,2}", a[1]) and re.fullmatch(r"[0-4]", a[2]) \
+            and re.fullmatch(r"[0-9A-Fa-f]{6}", a[3]) and 1 <= int(a[1]) <= 13:
+        istek = int(a[1]), int(a[2]), tuple(bytes.fromhex(a[3]))
+    elif a != ["oku"]:
+        print("kullanım: ram-yardimci oku | uygula MOD HIZ RRGGBB", file=sys.stderr)
+        return 2
+    if not glob.glob("/dev/i2c-*"):
+        subprocess.run(["/usr/sbin/modprobe", "i2c-dev"], check=False)
+        time.sleep(0.3)
+    with open("/run/angora-isik-ram.kilit", "w") as kilit:
+        fcntl.flock(kilit, fcntl.LOCK_EX)
+        m = bul()
+        if istek is None:
+            print(json.dumps({"var": any(x[2] for x in m), "surum": ", ".join(sorted({x[1] for x in m})),
+                              "modul": len(m), "led": max([x[2] for x in m], default=0)}))
+            return 0
+        return 0 if uygula(m, *istek) else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

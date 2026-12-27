@@ -1,0 +1,16 @@
+[Unit]
+Description=Posta: yeni e-posta bildirimleri
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionPathExists=%h/.config/angora/posta.json
+
+[Service]
+Environment=PYTHONPATH=/usr/share/angora-ekler/posta
+ExecStart=/usr/bin/python3 -m posta.bekci
+Restart=on-failure
+RestartSec=30
+Nice=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

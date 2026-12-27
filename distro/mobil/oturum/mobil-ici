@@ -49,8 +49,8 @@ acilis=1          # yalnız oturumun ilk kabuğu açılış girişini (logodan k
 while true; do
   # Bir önceki kabuktan (ör. hizmet yeniden başlatılınca sahipsiz kalan, ya da çıkarken takılan masaüstü kabuğu)
   # kalan süreç varsa kapatılır: aynı anda iki kabuk menü çubuğu/Dock/kilit ekranı çizmesin
-  if pkill -u "$(id -u)" -f '^/usr/bin/python3 -m angora\.calistir kabuk' 2>/dev/null; then
-    sleep 0.5; pkill -KILL -u "$(id -u)" -f '^/usr/bin/python3 -m angora\.calistir kabuk' 2>/dev/null
+  if pkill -u "$(id -u)" -f '^/usr/(bin/python3|lib/angora/angora-kabuk) -m angora\.calistir kabuk' 2>/dev/null; then
+    sleep 0.5; pkill -KILL -u "$(id -u)" -f '^/usr/(bin/python3|lib/angora/angora-kabuk) -m angora\.calistir kabuk' 2>/dev/null
   fi
   ANGORA_ACILIS="$acilis" ANGORA_KABUK_GECIS="$gecis" /usr/bin/angora-kabuk >>"$HOME/.cache/angora-kabuk.log" 2>&1
   kod=$?

@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+"""Kuzgun Asistan (AngoraOS). Kuzgun CLI'dan (`kuzgun`) ayrı bir üründür.
+
+  angora-asistan hizmet          asistan hizmeti (D-Bus/systemd başlatır; elle çalıştırmaya gerek yok)
+  angora-asistan goster          katmanı aç          (hizmet kapalıysa D-Bus başlatır)
+  angora-asistan degistir        katmanı aç / kapa   (Meta+K, menü çubuğu simgesi)
+  angora-asistan dinle           katmanı açıp dinlemeye başla
+  angora-asistan sor METİN       katmanı açıp metni gönder
+  angora-asistan durum           hizmetin bellek ve model durumu (JSON)
+  angora-asistan model-indir     yerel modeli indir ve doğrula (Ayarlar'daki düğmenin komut satırı karşılığı)
+  angora-asistan onizleme        geliştirici önizlemesi: D-Bus'sız, çerçevesiz pencerede aç
+"""
+import os
+import sys
+
+_BURASI = os.path.dirname(os.path.abspath(__file__))
+for _y in (os.path.join(_BURASI, ".."), os.path.join(_BURASI, "..", "..")):        # kaynak ağacından çalıştırma
+    _y = os.path.normpath(_y)
+    if os.path.isdir(os.path.join(_y, "angora_asistan")) or os.path.isdir(os.path.join(_y, "angora")):
+        sys.path.insert(0, _y)
+
+DBUS_AD, DBUS_YOL = "org.angoraos.Asistan", "/Asistan"
+YONTEM = {"goster": "Goster", "degistir": "Degistir", "dinle": "Dinle", "gizle": "Gizle", "sor": "Sor", "durum": "Durum"}
+
+
+def dbus_cagir(yontem, *arg):
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
+    uyg = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])  # noqa: F841
+    i = QDBusInterface(DBUS_AD, DBUS_YOL, DBUS_AD, QDBusConnection.sessionBus())
+    i.setTimeout(30000)
+    y = i.call(yontem, *arg)
+    if y.type() == QDBusMessage.ErrorMessage:
+        print("angora-asistan:", y.errorMessage(), file=sys.stderr)
+        return 1
+    if y.arguments():
+        print(y.arguments()[0])
+    return 0
+
+
+def main(a):
+    k = a[0] if a else "degistir"
+    if k == "hizmet":
+        from angora_asistan.hizmet import hizmet
+        return hizmet()
+    if k == "onizleme":
+        from angora_asistan.hizmet import hizmet
+        return hizmet(onizleme=True)
+    if k == "model-indir":
+        from angora_asistan import model
+        def ilerle(inen, toplam):
+            print(f"\r{inen / 1e6:8.0f} / {toplam / 1e6:.0f} MB", end="", flush=True)
+        try:
+            print("\n" + model.indir(ilerleme=ilerle))
+            return 0
+        except model.IndirmeHatasi as e:
+            print(f"\nangora-asistan: {e}", file=sys.stderr)
+            return 1
+    if k in YONTEM:
+        return dbus_cagir(YONTEM[k], " ".join(a[1:])) if k == "sor" else dbus_cagir(YONTEM[k])
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

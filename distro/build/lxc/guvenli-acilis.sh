@@ -9,6 +9,8 @@
 #   guvenli-acilis.sh anahtar          anahtar yoksa üretir (gizli anahtar: /root/iso/anahtar/guvenli-acilis; YEDEKLE)
 #   guvenli-acilis.sh cekirdek DEB     çekirdek paketindeki vmlinuz'u imzalar → revizyonu bir artmış .deb (aynı dizin)
 #   guvenli-acilis.sh moduller KÖK     KÖK/lib/modules/*/updates altındaki ağaç dışı modülleri (NVIDIA) imzalar
+#   guvenli-acilis.sh imza-ekleri KÖK ÇIKTI   aynı modüllerin yalnız imza eki (ÇIKTI/<imzasız içeriğin sha256'sı>.imza);
+#                                      kurulu sistemlere paketle gider (angora-donanim nvidia-imza). KÖK değişmez
 #   guvenli-acilis.sh vmlinuz DOSYA    tek bir çekirdek dosyasını yerinde imzalar (zaten imzalıysa dokunmaz)
 #   guvenli-acilis.sh windows ÇIKTI    angora-windows.efi'yi derler ve imzalar (distro/sistem/efi/angora-windows.c)
 #   guvenli-acilis.sh efi W [IMG]      USB açılış bölümü (IMG, öntanımlı /root/iso/out/efi-sb.img) + W/.disk/info
@@ -66,6 +68,34 @@ cekirdek() {
   echo "$cikti"
 }
 
+imzasiz() {  # modülün sonundaki imzayı (varsa) yerinde atar
+  python3 - "$1" <<'PY'
+import struct, sys
+p = sys.argv[1]; M = b"~Module signature appended~\n"
+d = open(p, "rb").read()
+if d.endswith(M):
+    ln = struct.unpack(">I", d[-len(M) - 4:-len(M)])[0]
+    d = d[:-len(M) - 12 - ln]
+    open(p, "wb").write(d)
+PY
+}
+
+imza_ekleri() {
+  local K="$1" O="$2" f n=0
+  mkdir -p "$O"
+  while IFS= read -r -d '' f; do
+    local kver sf t ozet boy
+    kver=$(echo "$f" | sed -E 's|.*/lib/modules/([^/]+)/.*|\1|'); sf="$K/usr/src/linux-headers-$kver/scripts/sign-file"
+    [ -x "$sf" ] || { log "sign-file yok: $sf"; exit 1; }
+    t=$(mktemp); xz -dc "$f" > "$t"; imzasiz "$t"
+    ozet=$(sha256sum "$t" | cut -d' ' -f1); boy=$(stat -c %s "$t")
+    "$sf" sha256 "$KEY" "$DER" "$t"
+    tail -c "+$((boy + 1))" "$t" > "$O/$ozet.imza"; chmod 644 "$O/$ozet.imza"; rm -f "$t"
+    n=$((n + 1))
+  done < <(find "$K"/lib/modules/*/updates/dkms -name 'nvidia*.ko.xz' -print0 2>/dev/null)
+  log "$n modülün imza eki üretildi: $O"
+}
+
 moduller() {
   local K="$1" n=0
   while IFS= read -r -d '' f; do
@@ -78,16 +108,7 @@ moduller() {
       *.zst) zstd -qdc "$f" > "$t" ;;
       *) cp "$f" "$t" ;;
     esac
-    # Varsa eski imza (ör. derlemedeki ortak DKMS anahtarı) atılır
-    python3 - "$t" <<'PY'
-import struct, sys
-p = sys.argv[1]; M = b"~Module signature appended~\n"
-d = open(p, "rb").read()
-if d.endswith(M):
-    ln = struct.unpack(">I", d[-len(M) - 4:-len(M)])[0]
-    d = d[:-len(M) - 12 - ln]
-    open(p, "wb").write(d)
-PY
+    imzasiz "$t"   # varsa eski imza (ör. derlemedeki ortak DKMS anahtarı) atılır
     "$sf" sha256 "$KEY" "$DER" "$t"
     case "$f" in
       *.xz) xz --check=crc32 -c "$t" > "$f.yeni" ;;
@@ -144,8 +165,9 @@ case "${1:-}" in
   anahtar) anahtar ;;
   cekirdek) gerekli; cekirdek "${2:?deb}" ;;
   moduller) gerekli; moduller "${2:?kök}" ;;
+  imza-ekleri) gerekli; imza_ekleri "${2:?kök}" "${3:?çıktı dizini}" ;;
   vmlinuz) gerekli; vmlinuz_imzala "${2:?dosya}" ;;
   windows) gerekli; windows "${2:?çıktı dizini}" ;;
   efi) gerekli; efi "${2:?iso çalışma dizini}" "${3:-}" ;;
-  *) sed -n '2,16p' "$0"; exit 1 ;;
+  *) sed -n '2,18p' "$0"; exit 1 ;;
 esac

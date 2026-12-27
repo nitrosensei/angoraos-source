@@ -19,6 +19,7 @@ _ESLEME = {
 
 # Hiçbir simge bulunamadığında kullanılan, depoyla gelen genel simgeler (simgeler/genel → /usr/share/angora/genel)
 GENEL_UYGULAMA = "genel/uygulama.svg"
+GENEL_UYGULAMA_KOYU = "koyu/uygulama.svg"
 GENEL_DOSYA = "genel/dosya.svg"
 GENEL_KLASOR = "genel/klasor.svg"
 
@@ -46,6 +47,15 @@ def adres(ad):
     from PySide6.QtCore import QUrl
     y = yol(ad)
     return QUrl.fromLocalFile(y).toString() if os.path.isfile(y) else ""
+
+
+def koyu_simge(ad):
+    """Bir Angora simgesinin koyu sürümünün dosyası (simgeler/koyu → /usr/share/angora/koyu); yoksa "".
+    Yalnız kendi simgelerimizin koyusu vardır: üçüncü taraf adları ve dosya yolları hep "" döner."""
+    if not ad.startswith("angora-") or "/" in ad or "\\" in ad:
+        return ""
+    y = yol(f"koyu/{ad}.svg")
+    return y if os.path.isfile(y) else ""
 
 
 def simge_dizinleri():

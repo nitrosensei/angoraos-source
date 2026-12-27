@@ -8,6 +8,7 @@ Item {
     property int sagSimge: 0
     property bool kalin: false
     property string ad: ""               // verilmezse içinde bulunduğu Satir'ın başlığı
+    readonly property bool basili: fare.pressed      // sürüklenirken dışarıdan gelen değer yazılmasın diye
     signal surukleniyor(real deger)
     signal birakildi(real deger)
     implicitWidth: 200
@@ -61,6 +62,7 @@ Item {
             x: parent.width * k.deger - width / 2
         }
         MouseArea {
+            id: fare
             anchors.fill: parent; anchors.margins: -8
             function hesapla(m) { return Math.max(0, Math.min(1, (m.x - 8) / yol.width)) }
             onPressed: (m) => { k.deger = hesapla(m); k.surukleniyor(k.deger) }

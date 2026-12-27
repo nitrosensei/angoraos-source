@@ -8,14 +8,48 @@
 # ilk indirmede (2026-11-13) hesaplanıp buraya sabitlendi)
 kaynak/whisper.cpp-1.9.5.tar.gz  sha256:ff1a9053feb509ff9d7729703355541ae9690073a6b1c40eb692c962e0dc1720  9626464  https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.5.tar.gz
 
+# llama.cpp kaynak kodu (Kuzgun Asistan yerel model sunucusu llama-server; desktop/asistan/derle-llama.sh). Özet ilk
+# indirmede (2026-12-15) hesaplanıp sabitlendi
+kaynak/llama.cpp-v1.1.1.tar.gz  sha256:fc070bab744397dba8bff7caf1b14346ff6305418da6a456ac5b74e293e4ed7b  40268788  https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.1.1.tar.gz
+
 # Dikte: en yüksek doğruluk (tam hassasiyet, ~3,1 GB, en az 8 GB bellek)
 whisper/ggml-large-v3.bin  sha256:64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2  3095033483  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin
 # Canlı Altyazı ve zayıf donanımda dikte: large-v3 doğruluğuna yakın, ~6-8 kat hızlı (8 bit nicemlenmiş)
 whisper/ggml-large-v3-turbo-q8_0.bin  sha256:317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1  874188075  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin
+# Kuzgun Asistan uyandırma sözcüğü doğrulaması (whisper small, 5 bit; MIT): Vosk'un emin olmadığı sözü denetler. Sürüme
+# (commit) sabit adres; özet Hugging Face LFS oid'iyle aynı
+whisper/ggml-small-q5_1.bin  sha256:ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  190085487  https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin
 # Ses etkinliği algılama (Silero VAD, whisper.cpp'nin resmi ggml-org deposu)
 whisper/ggml-silero-v6.2.0.bin  sha256:2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987  885098  https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin
+
+# Kuzgun Asistan uyandırma sözcüğü: Vosk (yalnız tekerlek içindeki libvosk.so kullanılır; Python modülü ve bağımlılıkları
+# kurulmaz) ve Türkçe küçük model. İkisi de Apache-2.0. Tekerleğin özeti PyPI'ninkiyle aynı; model sitesi özet
+# yayımlamıyor → ilk indirmede (2026-12-22) hesaplanıp sabitlendi
+vosk/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl  sha256:25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f  7173758  https://files.pythonhosted.org/packages/fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl
+vosk/vosk-model-small-tr-0.3.zip  sha256:8c8d07cec1bce31add14967c16891c84152cdf76d391e33c08278119b9ea96e5  36855784  https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip
 
 # Piper (OHF-Voice/piper1-gpl, rhasspy/piper'ın devamı) ve Türkçe ses (rhasspy/piper-voices; resmi depoda tek Türkçe ses var)
 piper/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl  sha256:25b4d3f31ff70c8fa7151908e00aaa5650cbdf16bca8fcf21299f3941b89a7d3  34131442  https://github.com/OHF-Voice/piper1-gpl/releases/download/v1.8.0/piper_tts-1.8.0-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl
 piper/tr_TR-dfki-medium.onnx  sha256:2844717f524ab965d3fe86e60562cbb601d3e456836efcc2196cc3a14112a8fb  63201294  https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx
 piper/tr_TR-dfki-medium.onnx.json  gitsha1:ea4036df5c9e4e07b8c2f42acce4d77d0fb6afdc  4960  https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/tr_TR-dfki-medium.onnx.json
+
+# Doğal konuşma sesi: Supertonic 3 (Supertone Inc.; model OpenRAIL-M, çıkarım kodu MIT). Sürüme (commit) sabit adres; özetler
+# ilk indirmede (2026-12-22) hesaplanıp sabitlendi. angora-ses-modeli paketine girer (distro/modeller/kur-ses.sh)
+ses/onnx/duration_predictor.onnx  sha256:c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db  3700147  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx
+ses/onnx/text_encoder.onnx  sha256:c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff  36416150  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx
+ses/onnx/tts.json  sha256:42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09  8253  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/tts.json
+ses/onnx/unicode_indexer.json  sha256:9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f  277676  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json
+ses/onnx/vector_estimator.onnx  sha256:883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c  256534781  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx
+ses/onnx/vocoder.onnx  sha256:085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba  101424195  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx
+ses/voice_styles/F1.json  sha256:bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2  292046  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F1.json
+ses/voice_styles/F2.json  sha256:7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6  292423  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F2.json
+ses/voice_styles/F3.json  sha256:12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab  290794  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F3.json
+ses/voice_styles/F4.json  sha256:c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b  291808  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F4.json
+ses/voice_styles/F5.json  sha256:45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d  291479  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F5.json
+ses/voice_styles/M1.json  sha256:e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b  291748  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M1.json
+ses/voice_styles/M2.json  sha256:b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50  292055  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M2.json
+ses/voice_styles/M3.json  sha256:ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b  290198  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M3.json
+ses/voice_styles/M4.json  sha256:ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303  291522  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M4.json
+ses/voice_styles/M5.json  sha256:dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2  291469  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M5.json
+ses/LICENSE  sha256:0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f  15007  https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE
+ses/LICENSE-kod  sha256:0dfe0d0ba84416fe3879d9a34f4909d8d0137c78d1e95834177b0414ac096fa2  1070  https://raw.githubusercontent.com/supertone-inc/supertonic/main/LICENSE

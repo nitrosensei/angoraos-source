@@ -101,7 +101,7 @@ Tabaka {
     FileDialog {
         id: anahtarDiyalog
         title: "SSH özel anahtarı seçin"
-        onAccepted: d.ayarla("anahtar", selectedFile.toString().replace(/^file:\/\//, ""))
+        onAccepted: d.ayarla("anahtar", decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, "")))
     }
     FileDialog {
         id: disaDiyalog

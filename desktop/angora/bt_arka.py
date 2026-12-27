@@ -441,13 +441,18 @@ class BtArka(QObject):
             # GORUNUR_SURE sonra görünürlük kendiliğinden biter.
             sure = GORUNUR_SURE + (1 if getattr(self, "_sure_tek", False) else 0)
             self._sure_tek = not getattr(self, "_sure_tek", False)
-            self._ozellik_yaz(a, ADAPTOR, "PairableTimeout", sure)
             self._ozellik_yaz(a, ADAPTOR, "DiscoverableTimeout", sure)
-            self._ozellik_yaz(a, ADAPTOR, "Pairable", True)
+            self._eslesebilir_yap()
             self._ozellik_yaz(a, ADAPTOR, "Discoverable", True)
         else:
             self._ozellik_yaz(a, ADAPTOR, "Discoverable", False)
-            self._ozellik_yaz(a, ADAPTOR, "Pairable", False)
+            self._eslesebilir_yap()
+
+    def _eslesebilir_yap(self):
+        """Pairable hep açık kalır. Kapalıyken bu bilgisayarın başlattığı eşleştirme de anahtar saklamaz: "eşleşti"
+        görünür, bağlantı kopunca silinir (telefon, kulaklık). Yabancıya karşı koruma görünürlük + onay penceresidir."""
+        self._ozellik_yaz(self._adaptor, ADAPTOR, "PairableTimeout", 0)
+        self._ozellik_yaz(self._adaptor, ADAPTOR, "Pairable", True)
 
     # ── Eşleştirme, bağlanma ───────────────────────────────────
     def _durum(self, adres, durum):

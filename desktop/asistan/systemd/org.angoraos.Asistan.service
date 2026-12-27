@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.angoraos.Asistan
+Exec=/usr/bin/angora-asistan hizmet
+SystemdService=angora-asistan.service

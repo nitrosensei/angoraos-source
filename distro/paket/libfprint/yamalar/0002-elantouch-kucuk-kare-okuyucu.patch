@@ -1,0 +1,39 @@
+Description: elantouch: elan 04f3:0c4f (80x80, 4x4 mm kare dokunmatik okuyucu; Acer Nitro ANV15-51) için ayrı sürücü
+ Upstream bu okuyucuyu kaydırmalı şerit okuyucu gibi işliyor (libfprint#586) ve NBIS bu kadar küçük görüntüde yeterli
+ ayrıntı noktası bulamıyor. elantouch dokunuşları FFT ile kaydırıp döndürerek doğrudan karşılaştırır. Kaynağı
+ distro/paket/libfprint/kaynak altındadır, derle.sh sürücü dizinine kopyalar.
+Author: AngoraOS
+Forwarded: no
+
+--- a/libfprint/drivers/elan.h	2026-07-25 22:36:25.000000000 +0000
++++ b/libfprint/drivers/elan.h	2026-12-22 19:18:07.997530103 +0000
+@@ -220,7 +220,6 @@
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c42, .driver_data = ELAN_0C42},
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c4b, .driver_data = ELAN_ALL_DEV},
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c4d, .driver_data = ELAN_ALL_DEV},
+-  {.vid = ELAN_VEND_ID,  .pid = 0x0c4f, .driver_data = ELAN_ALL_DEV},
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c63, .driver_data = ELAN_ALL_DEV},
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c6e, .driver_data = ELAN_ALL_DEV},
+   {.vid = ELAN_VEND_ID,  .pid = 0x0c58, .driver_data = ELAN_0C58},
+--- a/libfprint/meson.build	2026-07-25 22:36:25.000000000 +0000
++++ b/libfprint/meson.build	2026-12-22 19:18:08.002845761 +0000
+@@ -120,6 +120,7 @@
+     'egis_etu905' : files('drivers/egismoc/egis_etu905.c'),
+     'vfs0050' : files('drivers/vfs0050.c'),
+     'elan' : files('drivers/elan.c'),
++    'elantouch' : files('drivers/elantouch.c', 'drivers/elantouch-match.c'),
+     'elanmoc' : files('drivers/elanmoc/elanmoc.c'),
+     'elanspi' : files('drivers/elanspi.c'),
+     'nb1010' : files('drivers/nb1010.c'),
+--- a/meson.build	2026-07-25 22:36:25.000000000 +0000
++++ b/meson.build	2026-12-22 19:18:08.000222238 +0000
+@@ -135,6 +135,7 @@
+     'vcom5s': {},
+     'synaptics': {},
+     'elan': { 'endian_dependent': true },
++    'elantouch': {},
+     'elanmoc': {},
+     'uru4000': { 'helper': ['openssl'] },
+     'upektc': {},
+Binary files a/tests/__pycache__/virtual-device.cpython-313.pyc and b/tests/__pycache__/virtual-device.cpython-313.pyc differ
+Binary files a/tests/__pycache__/virtual-image.cpython-313.pyc and b/tests/__pycache__/virtual-image.cpython-313.pyc differ

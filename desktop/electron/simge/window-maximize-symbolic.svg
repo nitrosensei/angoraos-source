@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<!-- GTK simgesel SVG'lerde path/rect/circle dolgusunu yazı rengiyle ezer, çizgi rengini ezmez: yuvarlak, uçları yuvarlak kısa bir çizgi -->
+<line x1="7.995" y1="8" x2="8.005" y2="8" stroke="#28C840" stroke-width="14" stroke-linecap="round"/>
+</svg>

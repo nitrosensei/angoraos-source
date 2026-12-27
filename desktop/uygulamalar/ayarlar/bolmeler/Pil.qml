@@ -16,6 +16,7 @@ Kaydirma {
     property string gucDugmesi: Ayar.gucDugmesi()
     property string kapak: Ayar.kapak()     // "" = kapak yok (masaüstü bilgisayar)
     property var wol: []
+    property var hafif: Ayar.hafifBilgi()   // ram (MiB), onerilir (≤ 4 GB), sistem (zram/hizmet parçası açık mı)
     function oku() {
         k.pil = k.pilVar ? Ayar.pilBilgi() : ({})
         k.wol = Sistem.durum.ethernetVar === true ? Ayar.agdanUyandirma() : []
@@ -31,6 +32,11 @@ Kaydirma {
             else if (t === "kapak") { k.kapak = Ayar.kapak(); if (!b) iletisim.bilgi("Kapak ayarı değiştirilemedi", m) }
             else if (t === "gucdugmesi") { k.gucDugmesi = Ayar.gucDugmesi(); if (!b) iletisim.bilgi("Güç düğmesi ayarlanamadı", m) }
             else if (t === "wol") { k.wol = Ayar.agdanUyandirma(); if (!b) iletisim.bilgi("Ağdan uyandırma ayarlanamadı", m) }
+            else if (t === "hafif") {
+                k.hafif = Ayar.hafifBilgi()
+                if (!b) iletisim.bilgi("Sistem ayarları değiştirilemedi",
+                                       "Görünüm ve efekt ayarları uygulandı; bellek (zram) ve arka plan hizmeti ayarları için yönetici izni gerekiyor. " + m)
+            }
         } }
 
     readonly property var modAdlari: ({ "power-saver": k.pilVar ? "Pil tasarrufu" : "Güç tasarrufu", "balanced": "Dengeli", "performance": "En iyi performans" })
@@ -138,6 +144,18 @@ Kaydirma {
                 Sekmeler { anchors.centerIn: parent; secenekler: k.modlar.map(function (m) { return k.modAdlari[m] })
                            secili: Math.max(0, k.modlar.indexOf(k.mod) < 0 ? k.modlar.indexOf("balanced") : k.modlar.indexOf(k.mod))
                            onSecildi: (i) => { Ayar.gucModuAyarla(k.modlar[i]); k.mod = k.modlar[i] } } }
+        }
+
+        // ── Hafif kip (angora/hafif.py): tek anahtar; düşük donanımda (≤ 4 GB RAM) önerilir ──
+        Grup {
+            baslik: "Hafif kip"
+            altyazi: "Buzlu cam, gölgeler ve pencere efektleri kapanır; hareketler kısalır; sıkıştırılmış takas (zram) "
+                     + "bellek kadar büyür ve isteğe bağlı arka plan işleri seyrekleşir. Bellek boyutu ayarı yeniden başlatınca geçerli olur."
+            Satir { simge: Tema.i.enerji; simgeRenk: "#30D158"; baslik: "Hafif kip"; cizgi: false
+                    aciklama: k.hafif.ram > 0 ? "Bu bilgisayarda " + (Math.round(k.hafif.ram / 102.4) / 10).toString().replace(".", ",") + " GB bellek var"
+                                                + (k.hafif.onerilir ? " — önerilir" : "") : ""
+                    Anahtar { acik: k.a.hafif_kip === true
+                              onDegisti: (x) => { Sistem.ayarla("hafif_kip", x); Ayar.hafifKipAyarla(x) } } }
         }
 
         Grup {

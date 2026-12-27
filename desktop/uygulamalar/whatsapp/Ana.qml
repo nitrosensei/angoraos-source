@@ -54,6 +54,7 @@ Pencere {
         }
     }
     Connections { target: WhatsApp; function onGoster() { p.goster() } }
+    Connections { target: WhatsApp.profil; function onDownloadRequested(istek) { WhatsApp.indir(istek) } }
 
     // ── Yakınlaştırma ve arama ───────────────────────────────────
     function yakinlas(d) { tercih.yakinlik = d === 0 ? 1.0 : Math.max(0.5, Math.min(2.0, Math.round((tercih.yakinlik + d) * 10) / 10)) }

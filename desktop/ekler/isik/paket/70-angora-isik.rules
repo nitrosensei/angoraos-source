@@ -1,0 +1,6 @@
+# Işıklar (angora-isik): MSI Mystic Light denetleyicisine yalnız bilgisayarın başındaki kullanıcı erişir.
+ACTION=="remove", GOTO="angora_isik_son"
+SUBSYSTEM!="hidraw", GOTO="angora_isik_son"
+ATTRS{idVendor}=="1462", ATTRS{product}=="*MYSTIC LIGHT*", TAG+="uaccess"
+ATTRS{idVendor}=="0db0", ATTRS{idProduct}=="0076", TAG+="uaccess"
+LABEL="angora_isik_son"

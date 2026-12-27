@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=AngoraElectron
+Comment=Electron pencere düğmeleri (yalnız angora-electron modülü kullanır)
+Hidden=true
+Inherits=Papirus-Dark,Papirus,Adwaita,hicolor
+Directories=simge
+
+[simge]
+Size=16
+MinSize=8
+MaxSize=512
+Type=Scalable
+Context=Actions

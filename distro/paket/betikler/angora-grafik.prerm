@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || exit 0
+# Kart fabrika ayarına döner (kayıt silinip "geri" uygulanır), hizmet kapanır
+rm -f /var/lib/angora/grafik.json /var/lib/angora/grafik-acilis
+/usr/lib/angora-grafik/grafik-yardimci geri >/dev/null 2>&1 || true
+systemctl disable --now angora-grafik.service >/dev/null 2>&1 || true
+rm -f /run/angora-grafik.json
+rm -rf /usr/share/angora-ekler/grafik/grafik/__pycache__

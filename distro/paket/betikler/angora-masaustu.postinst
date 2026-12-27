@@ -26,6 +26,7 @@ case "$1" in
   configure)
     uygula ;;
   triggered)
+    [ ! -x /usr/lib/angora/angora-ses-duzelt ] || /usr/lib/angora/angora-ses-duzelt || true
     # Aynı dpkg çalışmasında configure zaten uyguladıysa tekrar etme
     [ "$(cat "$DAMGA" 2>/dev/null)" = "$(ozet)" ] || uygula ;;
 esac

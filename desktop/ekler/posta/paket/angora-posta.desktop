@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Posta
+GenericName=E-posta
+Comment=E-postalarınızı okuyun ve yanıtlayın
+Exec=angora-posta %u
+Icon=angora-posta
+Terminal=false
+Categories=Network;Email;Office;
+MimeType=x-scheme-handler/mailto;
+Keywords=posta;eposta;e-posta;mail;email;outlook;gmail;
+StartupWMClass=angora-posta
+StartupNotify=true
+Actions=yeni;
+
+[Desktop Action yeni]
+Name=Yeni İleti
+Exec=angora-posta mailto:

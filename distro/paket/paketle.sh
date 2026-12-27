@@ -7,6 +7,13 @@
 #   angora-sistem           işletim sistemi ayarları (distro/sistem), açılış ekranı (Plymouth), logo
 #   angora-masaustu         masaüstü kabuğu, uygulamalar, simgeler, sesler + hazır derlenmiş KWin eklentileri
 #   angora-nitrodrop        NitroDrop hizmeti (angora-drop): paylaşım + telefon bağlantısı (varsa /root/nitrodrop/angora-drop)
+#   angora-oyun             oyun paketi üst paketi: Steam, umu (Proton), Lutris, GameMode, MangoHud, Gamescope, 32 bit
+#                           sürücüler (liste desktop/bin/angora-oyun-paketi'de). Masaüstü sürümünde angora'ya bağlı;
+#                           Vaşak sürümü ANGORA_OYUN=0 ile derlenir: angora bu pakete bağlanmaz (isteğe bağlı kalır).
+#                           umu-launcher Debian'da olmadığından resmi Debian 13 paketleri (SHA-256 doğrulanmış) depoya konur.
+#   angora-posta            Posta (e-posta uygulaması): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
+#   angora-isik             Işıklar (MSI Mystic Light): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
+#   angora-grafik           Ekran Kartı (AMD/NVIDIA ayarları): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
 #   angora                  üst paket: hepsini çeker (ileride eklenen paketler buraya bağımlılık olarak yazılır)
 #
 # Paketler dosyaları doğrudan sistemdeki yerlerine KOYMAZ: kaynak ağacı /usr/share/angora/kaynak altına gelir ve
@@ -44,9 +51,9 @@ log() { echo "paketle: $*" >&2; }
 
 declare -A SURUMU   # paket adı → bu derlemede geçerli sürüm (değişmeyen paket eski sürümünde kalır)
 
-# paket AD MİMARİ "Depends" "Kısa açıklama" "Uzun açıklama"   (kök: $IS/AD)
+# paket AD MİMARİ "Depends" "Kısa açıklama" "Uzun açıklama" ["Recommends"]   (kök: $IS/AD)
 paket() {
-  local ad="$1" mimari="$2" bag="$3" kisa="$4" uzun="$5" kok="$IS/$1"
+  local ad="$1" mimari="$2" bag="$3" kisa="$4" uzun="$5" oner="${6:-}" kok="$IS/$1"
   mkdir -p "$kok/DEBIAN" "$kok/usr/share/doc/$ad"
   install -m644 "$DEPO/LICENSE" "$kok/usr/share/doc/$ad/copyright"
   find "$kok" -name __pycache__ -prune -exec rm -rf {} +
@@ -54,7 +61,7 @@ paket() {
   # İçerik özeti: dosyalar (ad, kip, içerik) + bağımlılıklar + bakım betikleri; sürüm hariç
   local ozet
   ozet=$( { (cd "$kok" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --exclude=./DEBIAN/control -cf - .);
-            printf '%s\n%s\n%s\n%s\n' "$mimari" "$bag" "$kisa" "$uzun"; } | sha256sum | cut -d' ' -f1)
+            printf '%s\n%s\n%s\n%s\n%s\n' "$mimari" "$bag" "$kisa" "$uzun" "$oner"; } | sha256sum | cut -d' ' -f1)
   local eski; eski=$(ls "$OUT/${ad}_"*"_$mimari.deb" 2>/dev/null | sort -V | tail -1 || true)
   if [ -n "$eski" ] && [ "$(cat "$OUT/$ad.ozet" 2>/dev/null)" = "$ozet" ]; then
     SURUMU[$ad]=$(dpkg-deb -f "$eski" Version)
@@ -69,6 +76,7 @@ paket() {
     echo "Maintainer: $BAKIM"
     echo "Installed-Size: $boy"
     [ -n "$bag" ] && echo "Depends: $bag"
+    [ -n "$oner" ] && echo "Recommends: $oner"
     echo "Section: misc"
     echo "Priority: optional"
     echo "Homepage: $ANA_SAYFA"
@@ -141,14 +149,20 @@ cp -r "$DEPO/distro/kurtarma" "$S/distro/kurtarma"   # internetten kurtarma (kur
 cp -r "$DEPO/distro/plymouth/angora" "$S/distro/plymouth/angora"
 install -m755 "$DEPO/distro/plymouth/zz-angora-plymouth" "$S/distro/plymouth/zz-angora-plymouth"
 [ -f "$DEPO/branding/logo/angoraos-logo-beyaz.svg" ] && cp "$DEPO/branding/logo/angoraos-logo-beyaz.svg" "$S/branding/logo/"
-paket angora-sistem all "systemd-timesyncd, apparmor" \
+# NVIDIA modüllerinin Güvenli Önyükleme imza ekleri (yalnız imza; modül de gizli anahtar da pakette yok). Yayımlanmış
+# ISO'dan kurulan sistemlerdeki imzasız modülleri kurulu sistemde tamamlar (bin/angora-donanim nvidia-imza)
+NV_KOK="${ANGORA_ROOTFS:-/root/iso/rootfs}"
+if [ -f /root/iso/anahtar/guvenli-acilis/angora-sb.key ] && ls "$NV_KOK"/lib/modules/*/updates/dkms/nvidia*.ko.xz >/dev/null 2>&1; then
+  bash "$DEPO/distro/build/lxc/guvenli-acilis.sh" imza-ekleri "$NV_KOK" "$S/distro/nvidia-imza" >&2 || { log "NVIDIA imza ekleri üretilemedi"; exit 1; }
+else log "UYARI: NVIDIA imza ekleri atlandı (anahtar ya da $NV_KOK yok)"; fi
+paket angora-sistem all "systemd-timesyncd, apparmor, earlyoom" \
   "AngoraOS işletim sistemi ayarları" \
   "Güncelleme, güç, bellek (zram), ağ gizliliği, güvenlik duvarı ve açılış ekranı ayarları. Değişiklikler angora-masaustu tarafından uygulanır."
 
 # ── angora-masaustu ───────────────────────────────────────────────
 D="$IS/angora-masaustu/$K/desktop"
 mkdir -p "$D/kwin" "$D/memoji3b" "$D/yuz"
-for d in angora qml kabuk uygulamalar bin simgeler branding sesler sddm; do cp -r "$DEPO/desktop/$d" "$D/$d"; done
+for d in angora qml kabuk uygulamalar bin simgeler branding sesler sddm asistan okul electron; do cp -r "$DEPO/desktop/$d" "$D/$d"; done
 mkdir -p "$D/veri" && cp "$DEPO/desktop/veri/emoji.json" "$D/veri/"
 cp -r "$DEPO/desktop/kwin/betik" "$D/kwin/betik"
 install -m755 "$DEPO/desktop/kur.sh" "$D/kur.sh"
@@ -167,12 +181,15 @@ if derle ayna; then install -m755 "$B/ayna/angora-ekran-ayna" "$H/"; else log "U
 if derle bulanik; then
   install -m644 "$B"/bulanik/org/angoraos/bulanik/qmldir "$B"/bulanik/org/angoraos/bulanik/*.qmltypes \
                 "$B/bulanik/org/angoraos/bulanik/libangorabulanik.so" "$H/bulanik/"
-else log "UYARI: bulanıklık eklentisi derlenemedi"; fi
+else log "UYARI: bulanıklık eklentisi derlenemedi"; tail -5 "$B.bulanik.log" >&2; fi
+gcc -O2 $(python3-config --includes) "$DEPO/desktop/kwin/baslatici/angora-kabuk.c" -o "$H/angora-kabuk" $(python3-config --ldflags --embed) \
+  || log "UYARI: kabuk başlatıcısı derlenemedi"
+gcc -shared -fPIC -O2 "$DEPO/desktop/electron/angora-electron.c" -o "$H/libangora-electron.so" || log "UYARI: Electron modülü derlenemedi"
 mkdir -p "$IS/angora-masaustu/DEBIAN"
 install -m644 "$PD/betikler/angora-masaustu.triggers" "$IS/angora-masaustu/DEBIAN/triggers"
 betik angora-masaustu postinst
 paket angora-masaustu amd64 \
-  "angora-sistem (>= ${SURUMU[angora-sistem]}), angora-memoji (>= ${SURUMU[angora-memoji]}), angora-archive-keyring (>= ${SURUMU[angora-archive-keyring]}), python3, kwin-wayland" \
+  "angora-sistem (>= ${SURUMU[angora-sistem]}), angora-memoji (>= ${SURUMU[angora-memoji]}), angora-archive-keyring (>= ${SURUMU[angora-archive-keyring]}), python3, libpython3.13, libkwaylandclient6, kwin-wayland, ca-certificates, libnss3-tools, swh-plugins, pulseaudio-utils, pipewire-bin, usbmuxd, libimobiledevice-utils, adb, fastboot, android-sdk-platform-tools-common, irecovery" \
   "AngoraOS masaüstü" \
   "Angora Kabuk, Sistem Ayarları, Dosyalar, Mağaza ve diğer Angora uygulamaları; simgeler, sesler, giriş ekranı teması ve KWin pencere çerçevesi. Kurulum ISO derlemesindeki desktop/kur.sh ile aynı adımlarla uygulanır."
 
@@ -186,8 +203,19 @@ if [ -x "${MODELLER:-/root/iso/modeller}/dikte-ikili/whisper-cli" ]; then
   betik angora-dikte postinst postrm
   paket angora-dikte amd64 "python3, python3-onnxruntime, libgomp1, libvulkan1, pipewire-bin, pulseaudio-utils, speech-dispatcher, espeak-ng" \
     "AngoraOS Dikte, Canlı Altyazı ve doğal Türkçe ses" \
-    "Konuşmayı bu bilgisayarda yazıya döken whisper.cpp motoru (işlemciye göre kendiliğinden seçilen CPU arka uçları ve Vulkan ile ekran kartı desteği), ses etkinliği algılama modeli ve Piper ile doğal Türkçe konuşma sesi. Dikte modelleri kurulum diskinden ya da angora-dikte-model paketinden gelir."
+    "Konuşmayı bu bilgisayarda yazıya döken whisper.cpp motoru (işlemciye göre kendiliğinden seçilen CPU arka uçları ve Vulkan ile ekran kartı desteği), ses etkinliği algılama modeli, Kuzgun Asistan'ın uyandırma sözcüğü algılayıcısı (Vosk ve küçük whisper modeli) ve Piper ile doğal Türkçe konuşma sesi. Dikte modelleri kurulum diskinden ya da angora-dikte-model paketinden gelir."
   DIKTE_BAG=", angora-dikte (>= ${SURUMU[angora-dikte]})"
+fi
+
+# ── angora-ses-modeli ─────────────────────────────────────────────
+# Doğal konuşma sesi (Supertonic 3, ~400 MB). Ayrı paket: ses motorunun kodu (angora-masaustu) güncellenince yeniden inmesin.
+SES_BAG=""
+if [ -f "${MODELLER:-/root/iso/modeller}/ses/onnx/vector_estimator.onnx" ]; then
+  bash "$DEPO/distro/modeller/kur-ses.sh" "$IS/angora-ses-modeli" "${MODELLER:-/root/iso/modeller}"
+  paket angora-ses-modeli all "python3-onnxruntime, python3-numpy, pipewire-bin" \
+    "AngoraOS doğal Türkçe konuşma sesi" \
+    "Kuzgun Asistan'ın yanıtlarını bu bilgisayarda, internetsiz seslendiren Supertonic 3 modeli ve on ses (OpenRAIL-M)."
+  SES_BAG=", angora-ses-modeli (>= ${SURUMU[angora-ses-modeli]})"
 fi
 
 # ── angora-nitrodrop ──────────────────────────────────────────────
@@ -202,9 +230,92 @@ if [ -x "${NITRODROP:-/root/nitrodrop/angora-drop}" ]; then
   NITRODROP_BAG=", angora-nitrodrop (>= ${SURUMU[angora-nitrodrop]})"
 fi
 
+# ── Kuzgun (ayrı lisanslı, ücretsiz; distro/paket/kuzgun-deb.sh üretir, yayinla.sh --ek ile depoya girer) ──
+# Paket hazırsa (KUZGUN_DEB_DIZINI, varsayılan /root/iso/kuzgun) üst paket ona bağlanır: güncellemeyle herkese gelir.
+KUZGUN_BAG=""
+if ls "${KUZGUN_DEB_DIZINI:-/root/iso/kuzgun}"/kuzgun_*_amd64.deb >/dev/null 2>&1; then KUZGUN_BAG=", kuzgun"; fi
+# ── angora-oyun ───────────────────────────────────────────────────
+# Boş üst paket: bağımlılıkları oyun paketini oluşturur. i386 paketleri Recommends: 32 bit mimarisi açık olmayan
+# eski kurulumlarda apt bunları atlar, güncelleme bozulmaz (Mağaza → Oyun ve Windows "Eksikleri Kur" mimariyi açar).
+OY="$DEPO/desktop/bin/angora-oyun-paketi"
+virgul() { echo "$*" | tr -s ' ' '\n' | sed '/^$/d' | paste -sd, | sed 's/,/, /g'; }
+mkdir -p "$IS/angora-oyun"
+paket angora-oyun amd64 "$(virgul "$(bash "$OY" --liste zorunlu)")" \
+  "AngoraOS oyun paketi" \
+  "Steam, Windows programları için Proton çalıştırıcısı (umu-launcher), Lutris, GameMode, MangoHud ve Gamescope. Windows oyunları ve programları Proton ile çalışır; GE-Proton sürümleri Mağaza → Oyun ve Windows'tan yönetilir." \
+  "$(virgul "$(bash "$OY" --liste i386) $(bash "$OY" --liste istege)")"
+# umu-launcher: resmi yayının Debian 13 paketleri, doğrulanıp depoya (stdout'taki listeye) eklenir
+while read -r url sha; do
+  [ -n "$url" ] || continue
+  f="$OUT/$(basename "$url")"
+  if [ ! -f "$f" ] || ! echo "$sha  $f" | sha256sum -c --quiet 2>/dev/null; then
+    curl -fsSL --retry 3 -o "$f.indir" "$url"
+    echo "$sha  $f.indir" | sha256sum -c --quiet || { log "umu-launcher paketi doğrulanamadı: $url"; rm -f "$f.indir"; exit 1; }
+    mv "$f.indir" "$f"
+  fi
+  echo "$f"
+done < <(bash "$OY" --liste umu)
+OYUN_BAG=""
+[ "${ANGORA_OYUN:-1}" = 1 ] && OYUN_BAG=", angora-oyun (>= ${SURUMU[angora-oyun]})"
+
+# ── angora-posta (isteğe bağlı: Mağaza'dan kurulur, üst pakete BAĞLANMAZ, ISO'da yoktur) ──
+# Ek uygulama kalıbı: /usr/share/angora-ekler/<ad>/ek.json (calistir.py ek_oku). kur.sh /usr/share/angora'yı her
+# güncellemede yeniden kurduğundan ekler ayrı köktedir.
+P="$IS/angora-posta"
+mkdir -p "$P/usr/share/angora-ekler" "$P/usr/bin" "$P/usr/share/applications" "$P/usr/lib/systemd/user"
+cp -r "$DEPO/desktop/ekler/posta" "$P/usr/share/angora-ekler/posta"
+rm -rf "$P/usr/share/angora-ekler/posta/paket"
+install -m755 "$DEPO/desktop/ekler/posta/paket/angora-posta" "$P/usr/bin/"
+install -m644 "$DEPO/desktop/ekler/posta/paket/angora-posta.desktop" "$P/usr/share/applications/"
+install -m644 "$DEPO/desktop/ekler/posta/paket/angora-posta-bekci.service" "$P/usr/lib/systemd/user/"
+betik angora-posta postinst prerm
+paket angora-posta all "angora-masaustu (>= 0.10.22), python3, ca-certificates, libnotify-bin, xdg-utils" \
+  "Posta: AngoraOS e-posta uygulaması" \
+  "Gmail, iCloud, Yandex, Yahoo, Fastmail ve IMAP destekleyen bütün hesaplar tek gelen kutusunda. Uygulama kapalıyken de yeni posta bildirimi verir. Mağaza'dan kurulur."
+
+# ── angora-isik (isteğe bağlı: Mağaza'dan kurulur, üst pakete BAĞLANMAZ, ISO'da yoktur) ──
+P="$IS/angora-isik"
+mkdir -p "$P/usr/share/angora-ekler" "$P/usr/bin" "$P/usr/share/applications" "$P/usr/lib/systemd/user" "$P/usr/lib/udev/rules.d"
+cp -r "$DEPO/desktop/ekler/isik" "$P/usr/share/angora-ekler/isik"
+rm -rf "$P/usr/share/angora-ekler/isik/paket"
+find "$P" -name __pycache__ -type d -prune -exec rm -rf {} +
+install -m755 "$DEPO/desktop/ekler/isik/paket/angora-isik" "$P/usr/bin/"
+install -m644 "$DEPO/desktop/ekler/isik/paket/angora-isik.desktop" "$P/usr/share/applications/"
+install -m644 "$DEPO/desktop/ekler/isik/paket/angora-isik.service" "$P/usr/lib/systemd/user/"
+install -m644 "$DEPO/desktop/ekler/isik/paket/70-angora-isik.rules" "$P/usr/lib/udev/rules.d/"
+install -Dm755 "$DEPO/desktop/ekler/isik/paket/ram-yardimci" "$P/usr/lib/angora-isik/ram-yardimci"
+install -Dm644 "$DEPO/desktop/ekler/isik/paket/org.angoraos.isik.policy" "$P/usr/share/polkit-1/actions/org.angoraos.isik.policy"
+# Simge paketin içinde de durur: simgesiz (daha eski) bir angora-masaustu kuruluyken de görünsün
+mkdir -p "$P/usr/share/icons/hicolor/scalable/apps" "$P/usr/share/angora/koyu"
+install -m644 "$DEPO/desktop/simgeler/scalable/apps/angora-isik.svg" "$P/usr/share/icons/hicolor/scalable/apps/"
+install -m644 "$DEPO/desktop/simgeler/koyu/angora-isik.svg" "$P/usr/share/angora/koyu/"
+betik angora-isik postinst prerm
+paket angora-isik all "angora-masaustu (>= 0.10.22), python3, pkexec, polkitd, udev" \
+  "Işıklar: MSI Mystic Light anakart aydınlatması" \
+  "MSI anakartların Mystic Light ışıklarını (kart üstü, RGB ve ARGB başlıkları) ayarlar. Mağaza'dan kurulur. Protokol bilgisi OpenRGB projesindendir (GPL-2.0-or-later)."
+
+# ── angora-grafik (isteğe bağlı: Mağaza'dan kurulur, üst pakete BAĞLANMAZ, ISO'da yoktur) ──
+P="$IS/angora-grafik"
+mkdir -p "$P/usr/share/angora-ekler" "$P/usr/bin" "$P/usr/share/applications" "$P/usr/lib/systemd/system" "$P/usr/lib/angora-grafik" \
+  "$P/usr/share/polkit-1/actions" "$P/usr/share/icons/hicolor/scalable/apps" "$P/usr/share/angora/koyu"
+cp -r "$DEPO/desktop/ekler/grafik" "$P/usr/share/angora-ekler/grafik"
+rm -rf "$P/usr/share/angora-ekler/grafik/paket"
+find "$P" -name __pycache__ -type d -prune -exec rm -rf {} +
+install -m755 "$DEPO/desktop/ekler/grafik/paket/angora-grafik" "$P/usr/bin/"
+install -m755 "$DEPO/desktop/ekler/grafik/paket/grafik-yardimci" "$DEPO/desktop/ekler/grafik/paket/grafik-hizasirtma" "$P/usr/lib/angora-grafik/"
+install -m644 "$DEPO/desktop/ekler/grafik/paket/angora-grafik.desktop" "$P/usr/share/applications/"
+install -m644 "$DEPO/desktop/ekler/grafik/paket/angora-grafik.service" "$P/usr/lib/systemd/system/"
+install -m644 "$DEPO/desktop/ekler/grafik/paket/org.angoraos.grafik.policy" "$P/usr/share/polkit-1/actions/"
+install -m644 "$DEPO/desktop/simgeler/scalable/apps/angora-grafik.svg" "$P/usr/share/icons/hicolor/scalable/apps/"
+install -m644 "$DEPO/desktop/simgeler/koyu/angora-grafik.svg" "$P/usr/share/angora/koyu/"
+betik angora-grafik postinst prerm postrm
+paket angora-grafik all "angora-masaustu (>= 0.10.22), python3, pkexec, polkitd, libdrm-common" \
+  "Ekran Kartı: AMD ve NVIDIA ekran kartı ayarları" \
+  "Ekran kartını izler ve ayarlar: güç sınırı, saat hızı, voltaj, fan eğrisi, oyunlarda FPS sınırı ve gösterge. Mağaza'dan kurulur."
+
 # ── angora (üst paket) ────────────────────────────────────────────
 mkdir -p "$IS/angora"
 paket angora all \
-  "angora-masaustu (>= ${SURUMU[angora-masaustu]}), angora-sistem (>= ${SURUMU[angora-sistem]}), angora-memoji (>= ${SURUMU[angora-memoji]}), angora-archive-keyring (>= ${SURUMU[angora-archive-keyring]}), angora-surum (>= ${SURUMU[angora-surum]})${DIKTE_BAG}${NITRODROP_BAG}, fwupd, orca, speech-dispatcher, speech-dispatcher-espeak-ng, espeak-ng, at-spi2-core, gir1.2-atspi-2.0, python3-speechd, qml6-module-qttexttospeech, qt6-speech-speechd-plugin, kwin-common, libkf6config-bin" \
+  "angora-masaustu (>= ${SURUMU[angora-masaustu]}), angora-sistem (>= ${SURUMU[angora-sistem]}), angora-memoji (>= ${SURUMU[angora-memoji]}), angora-archive-keyring (>= ${SURUMU[angora-archive-keyring]}), angora-surum (>= ${SURUMU[angora-surum]})${DIKTE_BAG}${SES_BAG}${NITRODROP_BAG}${KUZGUN_BAG}${OYUN_BAG}, libfuse2t64, libspa-0.2-bluetooth, fwupd, orca, speech-dispatcher, speech-dispatcher-espeak-ng, espeak-ng, at-spi2-core, gir1.2-atspi-2.0, python3-speechd, qml6-module-qttexttospeech, qt6-speech-speechd-plugin, kwin-common, libkf6config-bin" \
   "AngoraOS (tüm Angora bileşenleri)" \
   "AngoraOS'un kendi bileşenlerini bir arada tutar. Yeni bir Angora bileşeni eklendiğinde bu paketin bağımlılığına yazılır ve güncellemeyle kendiliğinden kurulur."

@@ -61,6 +61,10 @@ ch dpkg -i /tmp/cuda-keyring.deb >/dev/null && rm -f "$R/tmp/cuda-keyring.deb"
 gpg --show-keys --with-colons "$R/usr/share/keyrings/cuda-archive-keyring.gpg" | grep -q "$NV_PARMAK" || { echo "NVIDIA anahtarı doğrulanamadı"; exit 1; }
 ch apt-get update -qq
 ch apt-get install -y -qq nvidia-open >/dev/null
+# Oyun paketi kuruluysa (rootfs.sh, i386 açık): Steam ve 32 bit oyunlar NVIDIA kartta 32 bit sürücü kitaplıkları ister
+if ch dpkg --print-foreign-architectures | grep -qx i386; then
+  ch apt-get install -y -qq nvidia-driver-libs:i386 nvidia-vulkan-icd:i386 >/dev/null || echo "UYARI: 32 bit NVIDIA kitaplıkları kurulamadı"
+fi
 ch dkms status | grep -q "nvidia.*angora-mark[0-9]*.*installed" || { echo "UYARI: NVIDIA modülü Angora çekirdeği için derlenemedi"; }
 
 # ── Açılış ekranı (Plymouth) ─────────────────────────────────────

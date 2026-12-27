@@ -151,6 +151,8 @@ def usb_tara():
 
 
 def apple_mobil(u):
+    if u["urun_kimligi"].lower() in ("1222", "1227", "1280", "1281", "1282", "1283"):
+        return False                 # kurtarma / DFU kipi: eşleştirilemez, dosyası yok (Telefon Kurtarma gösterir)
     return u["satici"] == APPLE and (re.search(r"iPhone|iPad|iPod", u["urun"]) or u["urun_kimligi"].lower().startswith("12"))
 
 
@@ -164,6 +166,8 @@ def sadece_sarj(u):
     if u["satici"] not in ANDROID or u["sinif"] == "09" or veri_modunda(u):
         return False
     for a in u["arayuzler"]:
+        if (a["sinif"], a["alt"], a["prot"]) == ("ff", "42", "03"):
+            return False             # fastboot kipi: "yalnızca şarj oluyor" denmesin
         if a["sinif"] not in ("ff", "") or a["surucu"] in MODEM_SURUCU or a["surucu"] in TETHER:
             return False
     return True

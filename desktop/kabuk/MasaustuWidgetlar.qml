@@ -42,7 +42,8 @@ Item {
         id: kucukDuvar
         anchors.fill: parent
         visible: false
-        source: kabuk.duvar(m.ekranAd) ? "file://" + kabuk.duvar(m.ekranAd) : ""
+        // Hafif kip: bulanık kopya hiç yüklenmez, widget'lar opak malzemeyle çizilir
+        source: !Tema.hafif && kabuk.duvar(m.ekranAd) ? "file://" + kabuk.duvar(m.ekranAd) : ""
         sourceSize.width: 640
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
@@ -54,7 +55,7 @@ Item {
         blurEnabled: true; blur: 1.0; blurMax: 48
         saturation: 0.25; brightness: Tema.koyu ? -0.04 : 0.05
         visible: false
-        layer.enabled: true
+        layer.enabled: !Tema.hafif
     }
 
     // Sürüklerken oturacağı yer
@@ -82,7 +83,7 @@ Item {
             visible: m.duzenleme || !kabuk.wd.gizli(t)      // donanımı yoksa (ör. pilsiz bilgisayarda Piller) gizli
             oge: ({ k: k, t: t, b: b, ic: ic, akilli: akilli })
             hedef: "masaustu"
-            malzeme: "duvar"; duvar: bulanik
+            malzeme: "duvar"; duvar: Tema.hafif ? null : bulanik
             duvarX: yuva.x; duvarY: yuva.y
             duzenleme: m.duzenleme
             gorunur: m.gorunur

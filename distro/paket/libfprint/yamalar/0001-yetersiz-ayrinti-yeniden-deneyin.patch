@@ -1,0 +1,34 @@
+Description: 10'dan az ayrıntı noktası (minutiae) olan görüntü kayda girmez, "yeniden deneyin" verir
+ Bozorth3 eşleştiricisi iki taraftan birinde 10'dan az nokta varsa her zaman 0 puan döndürür. Upstream yalnız
+ "hiç nokta yok" durumunu reddediyor; 1-9 noktalı aşamalar geçti sayılıyor, sonuçta hiçbir parmakla eşleşemeyen
+ kayıt oluşuyordu. Doğrulamada da böyle bir görüntü "tanınmadı" değil "okunamadı"dır.
+Author: AngoraOS
+Forwarded: no
+
+--- a/libfprint/fpi-image-device.c
++++ b/libfprint/fpi-image-device.c
+@@ -19,6 +19,7 @@
+ 
+ #define FP_COMPONENT "image_device"
+ #include "fpi-log.h"
++#include "fp-print-private.h"
+ 
+ #include "fp-image-device-private.h"
+ #include "fp-image-device.h"
+@@ -269,6 +270,16 @@
+ 
+       error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Minutiae detection failed, please retry");
+     }
++  else if (fpi_device_get_current_action (device) != FPI_DEVICE_ACTION_CAPTURE &&
++           fp_image_get_minutiae (image)->len < MIN_COMPUTABLE_BOZORTH_MINUTIAE)
++    {
++      /* The matcher scores prints with fewer minutiae as 0, whatever they are
++       * compared to. Such a scan must not become part of a template, and when
++       * identifying it is a bad scan rather than another finger. */
++      g_message ("Too few minutiae in scan: %u, need at least %d",
++                 fp_image_get_minutiae (image)->len, MIN_COMPUTABLE_BOZORTH_MINUTIAE);
++      error = fpi_device_retry_new_msg (FP_DEVICE_RETRY_GENERAL, "Too few minutiae in scan, please retry");
++    }
+ 
+   action = fpi_device_get_current_action (device);
+ 

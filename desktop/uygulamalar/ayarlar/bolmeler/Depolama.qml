@@ -5,8 +5,25 @@ Kaydirma {
     id: k
     property var veri: ({})
     readonly property var disk: Ayar.kokDisk()      // { bilinen, ad (model/etiket), sifreli }
-    Component.onCompleted: Ayar.depolamaHesapla()
-    Connections { target: Ayar; function onDepolamaHazir(d) { k.veri = d } }
+    property var kalinti: null                       // null: ölçülüyor
+    property bool temizleniyor: false
+    property string temizlikIleti: ""
+    Component.onCompleted: { Ayar.depolamaHesapla(); Ayar.kalintiHesapla() }
+    Connections { target: Ayar
+        function onDepolamaHazir(d) { k.veri = d }
+        function onKalintiHazir(d) { k.kalinti = d }
+        function onTemizlikBitti(ok, ileti) { k.temizleniyor = false; k.temizlikIleti = ileti; Ayar.depolamaHesapla() } }
+    function kalintiAciklama() {
+        var d = k.kalinti
+        if (k.temizleniyor) return "Temizleniyor…"
+        if (!d) return "Hesaplanıyor…"
+        var p = (d.paketler || []).length, c = (d.cekirdekler || []).length, l = []
+        if (p > 0) l.push(p + " gereksiz paket" + (c > 0 ? " (" + c + " eski çekirdek parçası)" : ""))
+        if (d.onbellek > 0) l.push("indirilmiş paket önbelleği")
+        if (d.ayarKalan > 0) l.push(d.ayarKalan + " kaldırılmış paketin ayar kalıntısı")
+        if (l.length === 0) return "Temizlenecek kalıntı yok"
+        return l.join(", ") + (d.toplam > 0 ? " · " + Tema.boyutYazi(d.toplam) + " yer açılır" : "")
+    }
     Column {
         width: parent.width; spacing: 18
         Grup {
@@ -32,9 +49,17 @@ Kaydirma {
             baslik: "Öneriler"
             Satir { simge: Tema.i.cop; simgeRenk: Tema.gri; baslik: "Çöp Sepetini Boşalt"; aciklama: k.veri.cop ? Tema.boyutYazi(k.veri.cop) + " yer açılır" : "Çöp Sepeti boş"
                     Dugme { yazi: "Boşalt"; etkin: k.veri.cop > 0; onTiklandi: { Dosya.copuBosalt(); Qt.callLater(Ayar.depolamaHesapla) } } }
+            Satir { simge: Tema.i.cop; simgeRenk: Tema.turuncu; baslik: "Sistem Kalıntılarını Temizle"; aciklama: k.kalintiAciklama()
+                    Dugme { yazi: k.temizleniyor ? "Temizleniyor…" : "Temizle"
+                            etkin: !k.temizleniyor && k.kalinti !== null && (k.kalinti.toplam > 0 || k.kalinti.ayarKalan > 0 || (k.kalinti.paketler || []).length > 0)
+                            onTiklandi: { k.temizleniyor = true; k.temizlikIleti = ""; Ayar.kalintiTemizle() } } }
             Repeater { model: (k.veri.bolumler || []).filter(function (b) { return b.boyut > 0 && ["Belgeler", "İndirilenler", "Resimler", "Müzik", "Videolar", "Masaüstü"].indexOf(b.ad) >= 0 })
                 Satir { required property var modelData; baslik: modelData.ad; aciklama: Tema.boyutYazi(modelData.boyut); ok: true
                         onTiklandi: Sistem.calistir(["angora-dosyalar", Dosya.ev(modelData.ad)]) } }
         }
+        Text { visible: k.temizlikIleti !== ""; width: parent.width; wrapMode: Text.Wrap; text: k.temizlikIleti
+               color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 12 }
+        Text { width: parent.width; wrapMode: Text.Wrap; color: Tema.metin3; font.family: Tema.yazi; font.pixelSize: 11
+               text: "Temizlik artık gerekmeyen paketleri (eski çekirdekler dahil), indirilmiş paket önbelleğini, kaldırılmış paketlerin ayar kalıntılarını, kullanılmayan Flatpak bileşenlerini ve büyümüş sistem günlüğünü siler. Çalışan çekirdeğe ve kişisel dosyalarınıza dokunulmaz." }
     }
 }

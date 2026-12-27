@@ -3,7 +3,7 @@
 org.angoraos.performans etkin yerel oturumda parola sormaz; açılış ve adaptör tak/çıkar angora-performans.service).
 
   angora-performans profil <otomatik|sessiz|dengeli|performans|turbo>   Güç modu (elle seçim otomatiğin önündedir)
-  angora-performans fan <otomatik|maks>                                 Fanlar (yalnız üretici sürücüsü izin verirse)
+  angora-performans fan <otomatik|maks|elle:30-100>                     Fanlar (yalnız üretici sürücüsü izin verirse)
   angora-performans sarj <80|100>                                       Pili korumak için şarjı %80'de durdur
   angora-performans hizlandirici <otomatik|kapali|lavd|bpfland>         Oyun hızlandırıcı (sched_ext zamanlayıcı)
   angora-performans oto                                                 Kayıtlı seçimleri ve otomatik kuralı uygula
@@ -115,10 +115,20 @@ def scx_uygula(hiz):
         hata("Oyun hızlandırıcı başlatılamadı.\n" + c.strip()[-300:])
 
 
+def fan_elle(deger):
+    """"elle:45" → 45 (güvenli aralıkta), değilse None."""
+    ad, _, y = str(deger).partition(":")
+    return max(pd.FAN_ELLE_EN_AZ, min(100, int(y))) if ad == "elle" and y.isdigit() and len(y) <= 3 else None
+
+
 def fan_uygula(kip):
     yollar = pd.fan_denetim_yollari()
     if not yollar:
         return False
+    yuzde = fan_elle(kip)
+    if yuzde is not None:
+        hizlar = pd.fan_hiz_yollari()
+        return bool(hizlar) and all(yaz(h + "_enable", 1) and yaz(h, -(-yuzde * 255 // 100)) for h in hizlar)
     deger = 0 if kip == "maks" else 2
     return all(yaz(p, deger) for p in yollar)
 
@@ -145,8 +155,8 @@ def oto(durum=None, yalniz=None):
     # Açılış / adaptör: her adım ayrı denenir; biri olmazsa diğerleri yine uygulanır
     adimlar = [lambda: hedef["kart"] and kart_uygula(hedef["kart"], liste), lambda: scx_uygula(hedef["hizlandirici"])]
     # Elle seçilen fan ve şarj sınırı geri yüklenir (bazı sürücüler yeniden başlayınca sıfırlar)
-    if durum.get("fan") == "maks":
-        adimlar.append(lambda: fan_uygula("maks"))
+    if durum.get("fan") == "maks" or fan_elle(durum.get("fan")) is not None:
+        adimlar.append(lambda: fan_uygula(durum["fan"]))
     if durum.get("sarj") in (80, 100):
         adimlar.append(lambda: sarj_uygula(durum["sarj"]))
     for adim in adimlar:
@@ -174,7 +184,7 @@ def main():
         durum["hizlandirici"] = a[1]
         durum_yaz(durum)
         oto(durum, {"hizlandirici"})
-    elif a[0] == "fan" and len(a) == 2 and a[1] in ("otomatik", "maks"):
+    elif a[0] == "fan" and len(a) == 2 and (a[1] in ("otomatik", "maks") or fan_elle(a[1]) is not None):
         if not fan_uygula(a[1]):
             hata("Bu bilgisayarın fanları buradan ayarlanamıyor.")
         durum["fan"] = a[1]
