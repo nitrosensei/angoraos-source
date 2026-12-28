@@ -143,3 +143,13 @@ def test_koyu_gorunumde_ucuncu_taraf_plakasi_koyulasir():
 
 def test_koyu_adres_plakali_her_simgeye_eklenir():
     assert "(plakali || /(^|\\|)angora-" in oku("qml", "Angora", "Tema.qml")
+
+
+def test_yeni_kurulan_uygulamanin_simgesi_dosyadan_bulunur(tmp_path):
+    from angora import yollar
+    for b in ("32x32", "256x256@2"):
+        d = tmp_path / "icons/hicolor" / b / "apps"
+        d.mkdir(parents=True)
+        (d / "ornek.png").write_bytes(b"x")
+    assert yollar.yeni_simge("ornek", [str(tmp_path)]).endswith("256x256@2/apps/ornek.png")
+    assert yollar.yeni_simge("yok", [str(tmp_path)]) == "" and yollar.yeni_simge("../ornek", [str(tmp_path)]) == ""

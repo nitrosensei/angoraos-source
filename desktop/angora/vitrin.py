@@ -8,6 +8,7 @@ SECILMIS = [
     ("org.mozilla.firefox", "Firefox", "WEB", "İnternette izlenmeden gezin.", "#3B1C8C", "#D9480F", 0),
     ("com.spotify.Client", "Spotify", "MÜZİK", "Milyonlarca şarkı ve podcast bir arada.", "#0B3D20", "#14833B", 2),
     ("angora-posta", "Posta", "YENİ", "Bütün e-postalarınız tek pencerede. AngoraOS için yapıldı.", "#1C3F7A", "#2B6CCB", 0),
+    ("Koday", "Koday", "YENİ", "Sorun, yaptırın, konuşun. Türkçe düşünen yapay zekâ.", "#141416", "#4A4A50", 0),
     ("com.valvesoftware.Steam", "Steam", "OYUN", "Windows oyunları da Proton ile burada çalışır.", "#0E1B2E", "#1B5E93", 2),
     ("org.blender.Blender", "Blender", "3B TASARIM", "Modelleyin, canlandırın, film yapın. Ücretsiz.", "#17324F", "#D9650B", 2),
     ("com.obsproject.Studio", "OBS Studio", "YAYIN", "Ekranınızı kaydedin, canlı yayın açın.", "#1B1D3A", "#284CB8", 0),

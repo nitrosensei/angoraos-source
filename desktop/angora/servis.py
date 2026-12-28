@@ -188,6 +188,12 @@ class SimgeSaglayici(QQuickImageProvider):
             if not simge.isNull():
                 break
         if simge.isNull():
+            for y in filter(None, map(yollar.yeni_simge, adlar)):    # bu oturumda kurulan uygulama
+                okuyucu = QImageReader(y)
+                okuyucu.setScaledSize(QSize(en, boy))
+                g = okuyucu.read()
+                if not g.isNull():
+                    return g
             return self._genel(adlar, en, boy, koyu)
         # dpr 1 ile iste: ölçekli ekranda dpr'li görüntü plakada küçük ve köşede kalıyordu
         g = simge.pixmap(QSize(en, boy), 1.0).toImage()

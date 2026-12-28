@@ -29,6 +29,20 @@ UYGULAMALAR = {
                     "açılmadan uyarılır. İletileriniz ve parolanız yalnız bu bilgisayarda durur, bize hiçbir şey gelmez.\n\n"
                     "Outlook.com, Hotmail ve Microsoft 365 hesapları henüz eklenemiyor. Gmail, iCloud ve Yahoo uygulama parolası ister.",
     },
+    # Kimlik .desktop adıyla aynıdır (Koday.desktop): Yüklü sayfasındaki satır ve "Aç" düğmesi onu bulur
+    "Koday": {
+        "paket": "koday", "ad": "Koday", "gelistirici": "NitroByte Labs", "kendi": True,
+        "ozet": "Türkçe yapay zekâ: sor, yaptır, konuş",
+        "kategoriler": ("Office", "Development"), "arama": "koday kuzgun yapay zeka zekâ ai asistan sohbet jarvis kod ses pdf",
+        "lisans": "Sahipli", "site": "https://koday.com.tr",
+        "aciklama": "Koday, NitroByte Labs'ın yapay zekâ uygulaması. İçindeki model Kuzgun Türkçe konuşur: soruları cevaplar, internette "
+                    "araştırır, kod yazar, resim çizer. PDF, metin ve kod dosyalarını okur.\n\n"
+                    "Bilgisayarda da iş yapar: dosya bulur, düzenler, komut çalıştırır. Bir şeyi değiştirmeden önce size sorar. Jarvis "
+                    "kipinde konuşarak iş verirsiniz, cevabı sesli dinlersiniz.\n\n"
+                    "Kullanmak için Koday hesabı ve internet gerekir; beta boyunca ücretsizdir. Yazdıklarınız ve eklediğiniz dosyaların "
+                    "içeriği cevap üretilsin diye Koday sunucularına gider. 13 yaşından küçükler kullanamaz.\n\n"
+                    "Açık kaynak değildir. AngoraOS'la gelen Kuzgun yardımcısından ayrı bir uygulamadır.",
+    },
     "angora-grafik": {
         "paket": "angora-grafik", "ad": "Ekran Kartı", "gelistirici": "NitroByte", "kendi": True,
         "ozet": "AMD ve NVIDIA ekran kartınızı ayarlayın",

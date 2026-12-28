@@ -152,6 +152,8 @@ except ValueError:
         depo="" ;;                # Işıklar: aynı şekilde
       angora-grafik)
         depo="" ;;                # Ekran Kartı: aynı şekilde
+      koday)
+        depo="" ;;                # Koday (NitroByte Labs): bizim depodan
       *) echo "bilinmeyen uygulama" >&2; exit 2 ;;
     esac
     eklendi=""

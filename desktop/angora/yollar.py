@@ -63,3 +63,22 @@ def simge_dizinleri():
     kurulu sistemde bunlar hicolor temasındadır)."""
     d = os.path.join(_MASAUSTU, "simgeler", "scalable", "apps")
     return [d] if os.path.isdir(d) else []
+
+
+# Simge teması önbelleği oturum boyunca eski kalır: yeni kurulan paketin simgesi QIcon.fromTheme ile ancak yeniden
+# girişte bulunur. Bulunamayan ad bir de paketlerin simge koyduğu yerlerde aranır (büyükten küçüğe).
+SIMGE_KOKLERI = [os.path.expanduser("~/.local/share"), os.path.expanduser("~/.local/share/flatpak/exports/share"),
+                 "/var/lib/flatpak/exports/share", "/usr/local/share", "/usr/share"]
+_BOYLAR = ("512x512", "256x256@2", "256x256", "scalable", "192x192", "128x128@2", "128x128", "96x96", "64x64", "48x48", "32x32")
+
+
+def yeni_simge(ad, kokler=None):
+    """Uygulama simgesinin dosya yolu ya da boş metin."""
+    if not ad or "/" in ad or ad.startswith("."):
+        return ""
+    for kok in kokler or SIMGE_KOKLERI:
+        aday = [os.path.join(kok, "icons", "hicolor", b, "apps", ad + (".svg" if b == "scalable" else ".png")) for b in _BOYLAR]
+        for y in aday + [os.path.join(kok, "pixmaps", ad + u) for u in (".png", ".svg")]:
+            if os.path.isfile(y):
+                return y
+    return ""
