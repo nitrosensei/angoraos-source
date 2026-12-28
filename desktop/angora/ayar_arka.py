@@ -21,6 +21,8 @@ GUNCELLEME = "/usr/lib/angora/angora-guncelleme"
 GUNCELLEME_DURUM = "/var/lib/angora/guncelleme/durum.json"
 GUNCELLEME_ILERLEME = "/run/angora-guncelleme/ilerleme.json"
 GUNCELLEME_AYAR = "/etc/angora/guncelleme.conf"
+# Açılışa özgü işaretler (/run: yeniden başlayınca silinir); angora-guncelleme yeniden_gerekli() ile aynı
+GUNCELLEME_YENIDEN = ("/run/angora-guncelleme/yeniden-baslat", "/run/reboot-required")
 
 
 def _oku(yol, varsayilan=""):
@@ -607,6 +609,9 @@ class AyarArka(QObject):
             from angora import mobil_guncelleme
             b["pil"] = mobil_guncelleme.pil()
             b["pilSinir"] = mobil_guncelleme.PIL_SINIR
+        # durum.json kalıcıdır: içindeki "yeniden" önceki açılıştan kalmış olabilir, yeniden başlattıktan sonra da
+        # "Yeniden başlatma gerekiyor" görünürdü. Geçerli bilgi yalnız /run'daki işaretlerdir.
+        b["durum"] = dict(b["durum"] or {}, yeniden=any(os.path.exists(y) for y in GUNCELLEME_YENIDEN))
         return b
 
     def _bilgi_gonder(self, r):

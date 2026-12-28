@@ -114,15 +114,31 @@ def deb_bilgi(yol):
         if s[:1] not in (" ", "\t") and ": " in s:
             ad, deger = s.split(": ", 1)
             a.setdefault(ad, deger.strip())
-    _k, kurulu = calistir(["dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", a.get("Package", "")], zaman=10)
+    paket, surum = a.get("Package", ""), a.get("Version", "")
+    _k, kurulu = calistir(["dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", paket], zaman=10)
     kurulu = kurulu.split()
+    kurulu = kurulu[1] if len(kurulu) == 2 and kurulu[0] == "installed" else ""
+    # Kurulu sürüme göre dosyadaki: "ayni", "yeni" ya da "eski" (kurulu değilse "")
+    durum = ""
+    if kurulu:
+        durum = "ayni" if kurulu == surum else \
+            "yeni" if calistir(["dpkg", "--compare-versions", surum, "gt", kurulu], zaman=10)[0] == 0 else "eski"
     try:
         boyut = int(a.get("Installed-Size", "0")) * 1024
     except ValueError:
         boyut = 0
-    return {"yol": yol, "paket": a.get("Package", ""), "surum": a.get("Version", ""), "mimari": a.get("Architecture", ""),
+    return {"yol": yol, "paket": paket, "surum": surum, "mimari": a.get("Architecture", ""),
             "yapimci": re.sub(r"\s*<[^>]*>", "", a.get("Maintainer", "")), "ozet": a.get("Description", ""),
-            "boyut": boyut, "kurulu_surum": kurulu[1] if len(kurulu) == 2 and kurulu[0] == "installed" else ""}
+            "boyut": boyut, "kurulu_surum": kurulu, "durum": durum, "korumali": bool(_KORUMALI.match(paket))}
+
+
+def deb_argumani(argumanlar):
+    """Komut satırındaki ilk .deb dosyasının tam yolu (file:// adresi de olabilir); yoksa ""."""
+    for a in argumanlar:
+        a = urllib.parse.unquote(a[7:]) if a.startswith("file://") else a
+        if a.lower().endswith(".deb") and os.path.isfile(a):
+            return os.path.abspath(a)
+    return ""
 
 
 API = "https://flathub.org/api/v2"
@@ -285,11 +301,12 @@ class MagazaArka(QObject):
     @Slot(result=str)
     def acilisDosyasi(self):
         """Mağaza bir .deb ile açıldıysa (Dosyalar'da çift tık) o dosyanın yolu."""
-        for a in sys.argv[1:]:
-            a = urllib.parse.unquote(a[7:]) if a.startswith("file://") else a
-            if a.lower().endswith(".deb") and os.path.isfile(a):
-                return os.path.abspath(a)
-        return ""
+        return deb_argumani(sys.argv[1:])
+
+    @Slot("QStringList", result=str)
+    def istenenDosya(self, argumanlar):
+        """Mağaza zaten açıkken Dosyalar'da bir .deb'e çift tıklandıysa o dosyanın yolu."""
+        return deb_argumani(argumanlar)
 
     @Slot(str)
     def debIncele(self, yol):

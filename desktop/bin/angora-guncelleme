@@ -223,7 +223,7 @@ def denetle(listeyi_yenile=True):
     d["yeniden_gerekecek"] = any(YENIDEN_KALIP.match(p["ad"]) for p in paketler)
     d["magaza"] = magaza_bekleyenler()
     d["aygit"] = aygit_bekleyenler()
-    d["yeniden"] = yeniden_gerekli()
+    # "yeniden başlatma gerekiyor" buraya yazılmaz: bu dosya yeniden başlatınca silinmez (geçerli bilgi /run'da)
     try:
         d["surum"] = surum_denetle(indir=listeyi_yenile)
     except Exception as e:      # sürüm listesi okunamasa da paket denetimi yazılsın

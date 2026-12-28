@@ -63,7 +63,7 @@ Pencere {
     Connections { target: Magaza
         function onYukluDegisti() { p.yukluOkundu = true; p.ayrintiCoz() }
         function onSistemDegisti() { p.ayrintiCoz() } }
-    Connections { target: Uyg; function onIstendi(a) { p.argumanlar(a); p.disaridanAc(a) } }
+    Connections { target: Uyg; function onIstendi(a) { p.argumanlar(a); p.disaridanAc(a); var f = Magaza.istenenDosya(a); if (f) Magaza.debIncele(f) } }
     property int yerelYenile: 0
     readonly property var appimageler: (yerelYenile, Magaza.appimageler())
     readonly property var webUyglar: (yerelYenile, Magaza.webUygulamalari())
@@ -88,10 +88,14 @@ Pencere {
         function onIlerleme(id, yuzde, metin) { var x = Object.assign({}, p.ilerlemeler); if (metin || (yuzde > 0 && yuzde < 100)) x[id] = { yuzde: yuzde, metin: metin }; else delete x[id]; p.ilerlemeler = x }
         function onDebHazir(d) {
             if (d.hata) { iletisim.bilgi("Paket açılamadı", d.hata); return }
-            var ust = "“" + d.paket + "” " + d.surum + (d.kurulu_surum ? (d.kurulu_surum === d.surum ? " zaten kurulu; yeniden kurulsun mu?" : " kurulsun mu? (kurulu sürüm: " + d.kurulu_surum + ")") : " kurulsun mu?")
+            var ust = d.durum === "ayni" ? "“" + d.paket + "” " + d.surum + " zaten kurulu"
+                    : "“" + d.paket + "” " + d.surum + " kurulsun mu?" + (d.kurulu_surum ? " (kurulu sürüm: " + d.kurulu_surum + ")" : "")
             var alt = (d.ozet ? d.ozet + "\n\n" : "") + (d.yapimci ? "Hazırlayan: " + d.yapimci + "\n" : "")
                     + "Bu paket Mağaza'dan gelmiyor ve AngoraOS tarafından denetlenmedi. Yalnız güvendiğiniz kaynaklardan aldığınız paketleri kurun."
-            iletisim.soru(ust, alt, "Kur", function () { p.debAdlar[d.yol] = d.paket; Magaza.debKur(d.yol); p.git("kurulum") })
+            // Kuruluysa aynı pencereden kaldırılabilir (AngoraOS'un parçası olan paketler dışında)
+            iletisim.soru(ust, alt, { ayni: "Yeniden Kur", yeni: "Güncelle", eski: "Eski Sürümü Kur" }[d.durum] || "Kur",
+                          function () { p.debAdlar[d.yol] = d.paket; Magaza.debKur(d.yol); p.git("kurulum") },
+                          d.kurulu_surum && !d.korumali ? { ekYazi: "Kaldır", ekFn: function () { p.paketKaldirSor(d.paket, d.paket) } } : {})
         }
         function onBitti(id, islem, basari, ileti) {
             if (islem === "deb-kur" || islem === "paket-kaldir") {
@@ -117,6 +121,10 @@ Pencere {
         if (s === "oyun") oyunSayfa.ac()
         if (s === "yuklu") yerelYenile++
         if (s !== "yuklu") vurguId = ""
+    }
+    function paketKaldirSor(pk, ad) {
+        iletisim.soru("“" + ad + "” kaldırılsın mı?", "Paket (" + pk + ") bu bilgisayardan kaldırılır. Belgeleriniz ve ayarlarınız silinmez.", "Kaldır",
+                      function () { p.debAdlar[pk] = ad; Magaza.paketKaldir(pk); p.git("kurulum") }, { tehlike: true })
     }
     function isAdi(k) {
         var ad = p.debAdlar[k.id] || (k.id === "*" ? "Tüm uygulamalar" : k.id.indexOf("/") >= 0 ? k.id.split("/").pop() : p.adBul(k.id))

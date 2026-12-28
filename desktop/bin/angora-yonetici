@@ -121,8 +121,17 @@ except ValueError:
     ad=$(dpkg-deb -f "$g/paket.deb" Package) || { echo "paket okunamadı" >&2; exit 2; }
     case "$ad" in angora|angora-*|linux-image-*|base-files|systemd|libc6|dpkg|apt)
       echo "korumali: bu paket sistemin parçası, yalnız Yazılım Güncelleme ile değişir" >&2; exit 3 ;; esac
+    # Kullanıcı onay penceresinde seçti: aynı sürüm gerçekten yeniden kurulur (--reinstall olmadan apt hiçbir şey
+    # yapmaz), eski sürüme dönülebilir (-y ile --allow-downgrades olmadan apt reddeder).
+    ek=()
+    kurulu=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$ad" 2>/dev/null || true)
+    if [ "${kurulu%% *}" = installed ]; then
+      yeni=$(dpkg-deb -f "$g/paket.deb" Version)
+      if dpkg --compare-versions "$yeni" eq "${kurulu#* }"; then ek=(--reinstall)
+      elif dpkg --compare-versions "$yeni" lt "${kurulu#* }"; then ek=(--allow-downgrades); fi
+    fi
     # APT::Status-Fd=1: Mağaza ilerleme çubuğu için makine okunur durum satırları (dlstatus/pmstatus)
-    apt-get -y -q -o APT::Status-Fd=1 -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 install "$g/paket.deb" ;;
+    apt-get -y -q -o APT::Status-Fd=1 -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 "${ek[@]}" install "$g/paket.deb" ;;
   resmi-kur)
     # Mağaza: yapımcısının kendi imzalı deposundan kurulan uygulama (angora/resmi.py). Yalnız aşağıdaki sabit liste;
     # adres ve anahtar dışarıdan alınmaz. Dosya adları yapımcının paketinin yazdıklarıyla aynıdır (çift kayıt olmaz).

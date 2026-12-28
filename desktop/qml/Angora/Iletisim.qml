@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic as C
 
 // Pencere içi iletişim kutusu (macOS "sheet" gibi üstten iner).
-// soru(baslik, metin, onayYazisi, onayFn, {alan: true, varsayilan: "", adSec: false, parola: false, tehlike: false})
+// soru(baslik, metin, onayYazisi, onayFn, {alan: true, varsayilan: "", adSec: false, parola: false, tehlike: false,
+//      ekYazi: "Kaldır", ekFn: işlev})   ekYazi: solda ikinci bir (tehlikeli) seçenek
 C.Popup {
     id: d
     property string baslik
@@ -14,6 +15,8 @@ C.Popup {
     property bool tehlike: false
     property bool tekDugme: false
     property var onayFn: null
+    property string ekYazi: ""
+    property var ekFn: null
     property alias alanMetni: alan.text
     modal: true
     dim: true
@@ -27,6 +30,7 @@ C.Popup {
         sec = sec || {}
         baslik = b; metin = m_; onayYazisi = onay || "Tamam"; onayFn = fn
         alanVar = !!sec.alan; parola = !!sec.parola; tehlike = !!sec.tehlike; tekDugme = !!sec.tek
+        ekYazi = sec.ekYazi || ""; ekFn = sec.ekFn || null
         alan.text = sec.varsayilan || ""
         open()
         if (alanVar) {
@@ -40,6 +44,7 @@ C.Popup {
     }
     // Tek düğmeli uyarı (çoğunlukla "… yapılamadı"): macOS gibi uyarı sesi de çalar (Ayarlar → Ses'teki seçim)
     function bilgi(b, m_) { soru(b, m_, "Tamam", null, { tek: true }); if (typeof Sistem !== "undefined" && Sistem) Sistem.sesCal("uyari") }
+    function ekSec() { var f = ekFn; close(); if (f) f() }
     function onayla() { close(); if (onayFn) onayFn(alan.text) }
     C.Overlay.modal: Rectangle { color: "#40000000" }
     enter: Transition { NumberAnimation { property: "y"; from: 20; to: 60; duration: 160; easing.type: Easing.OutCubic }
@@ -56,6 +61,7 @@ C.Popup {
                onAccepted: d.onayla() }
         Row {
             anchors.right: parent.right; spacing: 8
+            Dugme { visible: d.ekYazi !== ""; yazi: d.ekYazi; tehlike: true; onTiklandi: d.ekSec() }
             Dugme { id: iptalDugme; visible: !d.tekDugme; yazi: d.iptalYazisi; onTiklandi: d.close() }
             Dugme { id: onayDugme; yazi: d.onayYazisi; birincil: !d.tehlike; tehlike: d.tehlike; onTiklandi: d.onayla() }
         }
