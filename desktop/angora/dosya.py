@@ -295,6 +295,16 @@ def _gvfs_ad(a):
     return sunucu or a
 
 
+def disk_iletisi(m):
+    """udisksctl çıktısı → kullanıcıya gösterilecek ileti. Parola penceresini kapatan kişiye hata gösterilmez (boş)."""
+    m = (m or "").strip()
+    if "NotAuthorized" in m:
+        return ""
+    if "DeviceBusy" in m or "is busy" in m:
+        return "Diskteki bir dosya ya da klasör kullanımda. Kullanan uygulamayı kapatıp yeniden deneyin."
+    return m
+
+
 class Dosya(QObject):
     degisti = Signal(str)                 # dizin
     islemBitti = Signal(str, bool, str)   # tür, başarı, ileti
@@ -465,14 +475,14 @@ class Dosya(QObject):
         return liste
 
     @Slot(str)
-    def bagla(self, aygit):
-        arka(lambda: calistir(["udisksctl", "mount", "-b", aygit], zaman=30),
-             lambda r: self.islemBitti.emit("bagla", r[0] == 0, r[1].strip()))
+    def bagla(self, aygit):               # süre uzun: dahili diskte parola penceresi beklenir
+        arka(lambda: calistir(["udisksctl", "mount", "-b", aygit], zaman=300),
+             lambda r: self.islemBitti.emit("bagla", r[0] == 0, disk_iletisi(r[1])))
 
     @Slot(str)
     def cikar(self, aygit):
-        arka(lambda: calistir(["udisksctl", "unmount", "-b", aygit], zaman=30),
-             lambda r: self.islemBitti.emit("cikar", r[0] == 0, r[1].strip()))
+        arka(lambda: calistir(["udisksctl", "unmount", "-b", aygit], zaman=300),
+             lambda r: self.islemBitti.emit("cikar", r[0] == 0, disk_iletisi(r[1])))
 
     # ── Açma ────────────────────────────────────────────────────
     @Slot(str)

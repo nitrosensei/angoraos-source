@@ -52,10 +52,11 @@ Pencere {
     // ── İzinler (bildirim, mikrofon, kamera, konum): Türkçe sor, kalıcı hatırla ──
     property var bekleyenIzin: null
     property bool izinVerildi: false
+    property var oturumRed: ({})          // ret yalnız bu oturumda geçerli: uygulama yeniden açılınca bir daha sorulur
     function izinIste(izin, tur) {
         var karar = WebUyg.izinKarari(tur)
         if (karar === "izin") { izin.grant(); return }
-        if (karar === "red") { izin.deny(); return }
+        if (p.oturumRed[tur]) { izin.deny(); return }
         p.goster()
         p.bekleyenIzin = { izin: izin, tur: tur }
         p.izinVerildi = false
@@ -63,23 +64,21 @@ Pencere {
                    ikisi: "mikrofonunuzu ve kameranızı kullanmak", konum: "konumunuzu öğrenmek" }[tur]
         iletisim.iptalYazisi = "İzin Verme"
         iletisim.soru(WebUyg.ad + " " + ne + " istiyor",
-                      "Kararınız hatırlanır; uygulama menüsündeki \"İzinleri Sıfırla\" ile değiştirebilirsiniz.",
+                      "İzin verirseniz hatırlanır; uygulama menüsündeki \"İzinleri Sıfırla\" ile değiştirebilirsiniz.",
                       "İzin Ver", function () {
                           p.izinVerildi = true
-                          WebUyg.izinKaydet(p.bekleyenIzin.tur, "izin")
-                          p.bekleyenIzin.izin.grant()
-                          p.bekleyenIzin = null
+                          WebUyg.izinKaydet(tur, "izin")
+                          izin.grant()
                       })
     }
     Connections {
         target: iletisim
         function onClosed() {
-            if (p.bekleyenIzin && !p.izinVerildi) {
-                WebUyg.izinKaydet(p.bekleyenIzin.tur, "red")
-                p.bekleyenIzin.izin.deny()
-            }
-            p.bekleyenIzin = null
             iletisim.iptalYazisi = "Vazgeç"
+            var b = p.bekleyenIzin
+            p.bekleyenIzin = null
+            // Pencere, "İzin Ver" işlevinden önce kapanır; ret kararı o işlev çalıştıktan sonra verilir
+            if (b) Qt.callLater(function () { if (!p.izinVerildi) { p.oturumRed[b.tur] = true; b.izin.deny() } })
         }
     }
     function izinIstegi(izin) {
@@ -106,7 +105,7 @@ Pencere {
             { yazi: "Bu Sayfayı Tarayıcıda Aç", eylem: function () { WebUyg.disAc(String(w.url)) } },
             { yazi: "Adresi Kopyala", eylem: function () { Sistem.panoyaYaz(String(w.url)) } },
             { ayrac: true },
-            { yazi: "İzinleri Sıfırla", eylem: function () { WebUyg.izinleriSifirla() } },
+            { yazi: "İzinleri Sıfırla", eylem: function () { WebUyg.izinleriSifirla(); p.oturumRed = {} } },
             { yazi: "İndirilenler Klasörünü Aç", eylem: function () { WebUyg.indirmeleriAc() } },
             { ayrac: true },
             { yazi: "Kapat", kisayol: "Ctrl+Q", eylem: function () { WebUyg.cik() } } ] },

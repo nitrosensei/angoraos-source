@@ -27,7 +27,7 @@ Pencere {
         category: "whatsapp"
         property bool arkaPlan: true
         property real yakinlik: 1.0
-        property string izinler: "{}"    // { "mikrofon": "izin" | "red", "kamera": …, "ikisi": … }
+        property string izinler: "{}"    // { "mikrofon": "izin", "kamera": …, "ikisi": … }; eski sürümün yanlış yazdığı "red" okunmaz
     }
     Component.onCompleted: {
         p.temaKur(Tema.koyu)
@@ -87,6 +87,7 @@ Pencere {
     // ── Mikrofon / kamera izni (Türkçe sor, kalıcı hatırla) ──────
     property var bekleyenIzin: null
     property bool izinVerildi: false
+    property var oturumRed: ({})          // ret yalnız bu oturumda geçerli: uygulama yeniden açılınca bir daha sorulur
     function izinKarari(tur) { try { return JSON.parse(tercih.izinler)[tur] || "" } catch (e) { return "" } }
     function izinKaydet(tur, karar) {
         var m = {}
@@ -99,31 +100,29 @@ Pencere {
                 : izin.permissionType === T.MediaVideoCapture ? "kamera" : "ikisi"
         var karar = izinKarari(tur)
         if (karar === "izin") { izin.grant(); return }
-        if (karar === "red") { izin.deny(); return }
+        if (p.oturumRed[tur]) { izin.deny(); return }
         p.goster()
         p.bekleyenIzin = { izin: izin, tur: tur }
         p.izinVerildi = false
         var ne = tur === "mikrofon" ? "mikrofonunuzu" : tur === "kamera" ? "kameranızı" : "mikrofonunuzu ve kameranızı"
         iletisim.iptalYazisi = "İzin Verme"
         iletisim.soru("WhatsApp " + ne + " kullanmak istiyor",
-                      "Sesli ve görüntülü aramalar ile sesli mesajlar için gerekir. Kararınız hatırlanır; "
+                      "Sesli ve görüntülü aramalar ile sesli mesajlar için gerekir. İzin verirseniz hatırlanır; "
                       + "WhatsApp menüsündeki \"İzinleri Sıfırla\" ile değiştirebilirsiniz.",
                       "İzin Ver", function () {
                           p.izinVerildi = true
-                          p.izinKaydet(p.bekleyenIzin.tur, "izin")
-                          p.bekleyenIzin.izin.grant()
-                          p.bekleyenIzin = null
+                          p.izinKaydet(tur, "izin")
+                          izin.grant()
                       })
     }
     Connections {
         target: iletisim
         function onClosed() {
-            if (p.bekleyenIzin && !p.izinVerildi) {
-                p.izinKaydet(p.bekleyenIzin.tur, "red")
-                p.bekleyenIzin.izin.deny()
-            }
-            p.bekleyenIzin = null
             iletisim.iptalYazisi = "Vazgeç"
+            var b = p.bekleyenIzin
+            p.bekleyenIzin = null
+            // Pencere, "İzin Ver" işlevinden önce kapanır; ret kararı o işlev çalıştıktan sonra verilir
+            if (b) Qt.callLater(function () { if (!p.izinVerildi) { p.oturumRed[b.tur] = true; b.izin.deny() } })
         }
     }
 
@@ -134,7 +133,7 @@ Pencere {
             { yazi: "Kapatınca Arka Planda Çalış", tik: tercih.arkaPlan,
               eylem: function () { tercih.arkaPlan = !tercih.arkaPlan; WhatsApp.arkaPlanAyarla(tercih.arkaPlan) } },
             { ayrac: true },
-            { yazi: "Mikrofon ve Kamera İzinlerini Sıfırla", devre: tercih.izinler === "{}", eylem: function () { tercih.izinler = "{}" } },
+            { yazi: "Mikrofon ve Kamera İzinlerini Sıfırla", eylem: function () { tercih.izinler = "{}"; p.oturumRed = {} } },
             { yazi: "İndirilenler Klasörünü Aç", eylem: function () { WhatsApp.indirmeleriAc() } },
             { ayrac: true },
             { yazi: "WhatsApp'tan Çık", kisayol: "Ctrl+Q", eylem: function () { WhatsApp.cik() } }

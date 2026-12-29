@@ -47,6 +47,7 @@ Pencere {
     property string iceBekleyen: ""                // bağlanınca içe aktarma açılacak aygıt
     readonly property var aygit: { for (var i = 0; i < aygitlar.length; i++) if (aygitlar[i].kimlik === aygitKimlik) return aygitlar[i]; return null }
     readonly property var buradakiKonum: konumBul(dizin)
+    property string baglananDisk: ""               // bağlanmakta olan disk bölümü (parola sorulabilir)
     readonly property var tasinabilirler: suruculer.filter(function (d) { return d.tasinabilir })
     readonly property var dahililer: suruculer.filter(function (d) { return !d.tasinabilir })
 
@@ -220,6 +221,11 @@ Pencere {
         function onIslemBitti(tur, basari, ileti) {
             if (tur === "bagla" || tur === "cikar") { p.suruculer = Dosya.suruculer(); p.agKonumlari = Dosya.agKonumlari() }
             if (tur === "cikar" && !Dosya.varMi(p.dizin)) p.git(Dosya.ev(""), true)
+            if (tur === "bagla") {                 // parola girilip disk bağlanınca kendiliğinden açılır
+                var yeni = p.suruculer.filter(function (d) { return d.aygit === p.baglananDisk && d.bagli })[0]
+                p.baglananDisk = ""
+                if (basari && yeni) p.git(yeni.bagli)
+            }
             if (!basari && ileti && tur !== "cop")
                 iletisim.bilgi({ kopya: "Kopyalanamadı", tasi: "Taşınamadı", sil: "Silinemedi", zip: "Sıkıştırılamadı", klasor: "Klasör oluşturulamadı",
                                  belge: "Belge oluşturulamadı", ad: "Yeniden adlandırılamadı", etiket: "Etiket eklenemedi",
@@ -417,7 +423,8 @@ Pencere {
                         hedef: modelData.bagli
                         cikarilabilir: !!modelData.bagli
                         onCikar: Dosya.cikar(modelData.aygit)
-                        MouseArea { anchors.fill: parent; visible: !modelData.bagli; onClicked: Dosya.bagla(modelData.aygit) }
+                        tikla: modelData.bagli ? null : function () { p.diskBagla(modelData.aygit) }
+                        menuFn: function (x, y) { p.diskMenusu(modelData, x, y) }
                     }
                 }
                 KenarBaslik { text: "Konumlar" }
@@ -429,7 +436,8 @@ Pencere {
                         yazi: modelData.ad
                         uyg: (p.tel ? p.tel.simgeDizini + "dahili-disk.svg|" : "") + "drive-harddisk"
                         hedef: modelData.bagli
-                        MouseArea { anchors.fill: parent; visible: !modelData.bagli; onClicked: Dosya.bagla(modelData.aygit) }
+                        tikla: modelData.bagli ? null : function () { p.diskBagla(modelData.aygit) }
+                        menuFn: function (x, y) { p.diskMenusu(modelData, x, y) }
                     }
                 }
                 // Ağ: bağlı sunucu paylaşımları (gvfs) ve Sunucuya Bağlan (Ctrl+K)
@@ -457,6 +465,20 @@ Pencere {
         var l = [{ yazi: "Aç", eylem: function () { p.aygitAc(a.kimlik) } }]
         if (a.durum === "hazir") l.push({ yazi: "Fotoğrafları İçe Aktar…", simge: 0xF02EF, eylem: function () { p.iceAktarAc(a.kimlik) } })
         if ((a.konumlar || []).some(function (k) { return k.bagli })) l.push({ ayrac: true }, { yazi: "Çıkar", simge: 0xF01EA, eylem: function () { p.aygitCikar(a.kimlik) } })
+        menu.goster(x, y, l)
+    }
+    function diskBagla(aygit) {
+        if (p.baglananDisk) return              // parola penceresi zaten açık
+        p.baglananDisk = aygit
+        Dosya.bagla(aygit)
+    }
+    function diskMenusu(d, x, y) {
+        if (!d.bagli) { menu.goster(x, y, [{ yazi: "Diski Bağla", devre: p.baglananDisk !== "", eylem: function () { p.diskBagla(d.aygit) } }]); return }
+        var l = [{ yazi: "Aç", eylem: function () { p.git(d.bagli) } },
+                 { yazi: "Terminalde Aç", simge: Tema.i.terminal, eylem: function () { Dosya.terminaldeAc(d.bagli) } },
+                 { yazi: "Bilgi Al", simge: Tema.i.bilgi, eylem: function () { bilgiPaneli.goster(d.bagli) } }]
+        // Sistemin kendi bağladığı bölümler (fstab: /home gibi) buradan ayrılmaz
+        if (/^\/(run\/)?media\//.test(d.bagli)) l.push({ ayrac: true }, { yazi: "Diski Ayır", simge: 0xF01EA, eylem: function () { Dosya.cikar(d.aygit) } })
         menu.goster(x, y, l)
     }
     function kenarMenusu(ko, x, y) {
