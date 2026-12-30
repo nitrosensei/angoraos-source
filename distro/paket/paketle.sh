@@ -146,7 +146,7 @@ S="$IS/angora-sistem/$K"
 mkdir -p "$S/distro/plymouth" "$S/branding/logo"
 cp -r "$DEPO/distro/sistem" "$S/distro/sistem"
 cp -r "$DEPO/distro/kurtarma" "$S/distro/kurtarma"   # internetten kurtarma (kur-sistem.sh kurar)
-cp -r "$DEPO/distro/plymouth/angora" "$S/distro/plymouth/angora"
+cp -r "$DEPO/distro/plymouth/angora" "$DEPO/distro/plymouth/angora-kurtarma" "$S/distro/plymouth/"
 install -m755 "$DEPO/distro/plymouth/zz-angora-plymouth" "$S/distro/plymouth/zz-angora-plymouth"
 [ -f "$DEPO/branding/logo/angoraos-logo-beyaz.svg" ] && cp "$DEPO/branding/logo/angoraos-logo-beyaz.svg" "$S/branding/logo/"
 # NVIDIA modüllerinin Güvenli Önyükleme imza ekleri (yalnız imza; modül de gizli anahtar da pakette yok). Yayımlanmış
@@ -162,10 +162,16 @@ paket angora-sistem all "systemd-timesyncd, apparmor, earlyoom" \
 # ── angora-masaustu ───────────────────────────────────────────────
 D="$IS/angora-masaustu/$K/desktop"
 mkdir -p "$D/kwin" "$D/memoji3b" "$D/yuz"
-for d in angora qml kabuk uygulamalar bin simgeler branding sesler sddm asistan okul electron; do cp -r "$DEPO/desktop/$d" "$D/$d"; done
+for d in angora qml kabuk uygulamalar bin simgeler branding sesler sddm asistan okul electron gizlilik tema; do cp -r "$DEPO/desktop/$d" "$D/$d"; done
 mkdir -p "$D/veri" && cp "$DEPO/desktop/veri/emoji.json" "$D/veri/"
 cp -r "$DEPO/desktop/kwin/betik" "$D/kwin/betik"
 install -m755 "$DEPO/desktop/kur.sh" "$D/kur.sh"
+install -m755 "$DEPO/desktop/uyum-kur.sh" "$D/uyum-kur.sh"
+# kur.sh'ın çağırdığı parçalar pakette yoksa güncelleme o adımı sessizce atlıyordu (0.10.35'e kadar): yayın dursun
+for f in "$D/gizlilik/kur.sh" "$D/uyum-kur.sh" "$D/tema/adw-gtk3v6.5.tar.xz" "$S/distro/plymouth/angora-kurtarma/angora-kurtarma.plymouth" \
+         "$S/distro/kurtarma/kur.sh" "$S/distro/sistem/kur-sistem.sh" "$S/distro/sistem/grub/theme.txt"; do
+  [ -s "$f" ] || { log "HATA: pakette eksik dosya: ${f#"$IS"/}"; exit 1; }
+done
 rmdir "$D/memoji3b" "$D/yuz"   # angora-memoji'den gelir
 # KWin eklentileri: kur.sh'daki derleme adımlarıyla aynı (kurulu sistemde derleyici yok; postinst hazırını kullanır)
 H="$IS/angora-masaustu/$K/derlenmis"

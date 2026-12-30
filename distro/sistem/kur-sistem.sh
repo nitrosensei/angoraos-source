@@ -473,72 +473,38 @@ send-software-usage-stats=false
 EOF
 ch dconf update >/dev/null 2>&1 || true
 
-# ── Açılış yükleyicisi (GRUB) teması: siyah zemin, Inter, ortada sade liste ──
-# Kurucu (angora-kur) /boot/grub/themes/angora'ya kopyalar (şifreli diskte kök bölümü GRUB okuyamaz).
+# ── Açılış yükleyicisi (GRUB) teması: logo, simgeli liste, geri sayım çubuğu (BIOS ve UEFI) ──
+# Görseller ve yazı tipleri hazır gelir (grub/uret.py). Kurucu (angora-kur) /boot/grub/themes/angora'ya kopyalar
+# (şifreli diskte kök bölümü GRUB okuyamaz); kurulu sistemde güncelleme bu betiğin sonunda kopyalar.
 GT="$R/usr/share/grub/themes/angora"
-INTER="$R/usr/share/fonts/opentype/inter"
-if var grub-mkfont && [ -f "$INTER/Inter-Regular.otf" ]; then
-  mkdir -p "$GT"
-  for s in 16 22; do
-    [ -s "$GT/inter-$s.pf2" ] || ch grub-mkfont -s "$s" -o "/usr/share/grub/themes/angora/inter-$s.pf2" \
-      /usr/share/fonts/opentype/inter/Inter-Regular.otf >/dev/null 2>&1 || true
-  done
-  # Kalın kesimin aile adı da "Inter": ayrı ad verilmezse normal kesimle çakışır ("Inter SemiBold Regular 22" olur)
-  [ -s "$GT/inter-kalin-22.pf2" ] || ch grub-mkfont -n "Inter SemiBold" -s 22 -o /usr/share/grub/themes/angora/inter-kalin-22.pf2 \
-      /usr/share/fonts/opentype/inter/Inter-SemiBold.otf >/dev/null 2>&1 || true
-  cat > "$GT/theme.txt" <<'EOF'
-# AngoraOS açılış menüsü (yalnız Esc'ye basılınca ya da birden çok işletim sistemi varsa görünür)
-title-text: ""
-desktop-color: "#000000"
-terminal-font: "Unifont Regular 16"
-terminal-left: "10%"
-terminal-top: "10%"
-terminal-width: "80%"
-terminal-height: "80%"
-terminal-border: "0"
-
-+ boot_menu {
-  left = 25%
-  top = 32%
-  width = 50%
-  height = 46%
-  item_font = "Inter Regular 22"
-  selected_item_font = "Inter SemiBold Regular 22"
-  item_color = "#8E8E93"
-  selected_item_color = "#FFFFFF"
-  item_height = 40
-  item_spacing = 6
-  item_padding = 0
-  icon_width = 0
-  icon_height = 0
-  item_icon_space = 0
-  scrollbar = false
-}
-
-+ label {
-  id = "__timeout__"
-  left = 0
-  top = 82%
-  width = 100%
-  height = 24
-  align = "center"
-  color = "#8E8E93"
-  font = "Inter Regular 16"
-  text = "%d saniye içinde açılacak"
-}
-
-+ label {
-  left = 0
-  top = 100%-48
-  width = 100%
-  height = 24
-  align = "center"
-  color = "#636366"
-  font = "Inter Regular 16"
-  text = "Yukarı/Aşağı: seç   ·   Enter: aç"
-}
-EOF
+rm -rf "$GT"; mkdir -p "$GT"
+cp -r "$D"/grub/icons "$D"/grub/*.png "$D"/grub/*.pf2 "$D"/grub/theme*.txt "$GT/"
+mkdir -p "$R/etc/default/grub.d"
+cat > "$R/etc/default/grub.d/angora-menu.cfg" <<'EOF'
+# AngoraOS: menü yalnız başka bir işletim sistemi varsa görünür (30_os-prober bulunca açar); tek sistemde gizlidir,
+# açılırken Esc'ye basınca gelir. Kurucunun yazdığı süreler dışında elle verilen ayara ve elle eklenen girdilere dokunulmaz.
+case "${GRUB_TIMEOUT_STYLE:-}/${GRUB_TIMEOUT:-}" in
+  menu/5|hidden/1)
+    if [ "${GRUB_DISABLE_OS_PROBER:-false}" != true ] && grep -q 'AngoraOS: çift sistem' /etc/grub.d/30_os-prober 2>/dev/null &&
+       ! grep -qs '^[[:space:]]*\(menuentry\|submenu\)' /etc/grub.d/40_custom /boot/grub/custom.cfg; then
+      GRUB_TIMEOUT_STYLE=hidden; GRUB_TIMEOUT=1
+    fi ;;
+esac
+# AngoraOS: açılış menüsü ekranın kendi çözünürlüğünde açılsın. GRUB ekranı tanıyamazsa 800x600 seçer ve yazılar
+# dev gibi görünür. 4K ekranlarda 1920x1080 kullanılır (yazılar okunur boyda kalır). Yalnız UEFI: eski BIOS'ta ekranın
+# desteklemediği çözünürlük seçilebileceği için "auto" kalır. /etc/default/grub'da elle verilen değere dokunulmaz.
+if [ "${GRUB_GFXMODE:-auto}" = auto ] && [ -d /sys/firmware/efi ]; then
+  GRUB_GFXMODE=$(for c in /sys/class/drm/card*-*; do
+      [ "$(cat "$c/status" 2>/dev/null)" = connected ] && head -n1 "$c/modes" 2>/dev/null
+    done | awk -Fx '$1+0>=800 && $2+0>=600 { h=$2+0; w=$1+0; if (h>=1800) { w=1920; h=1080 } print w*h, w "x" h }' |
+    sort -rnu | awk '{ printf "%s,", $2 }')auto
+  # Bağlı ekranların hepsi en az 1000 piksel yüksekse iri simgeli boy
+  if [ "${GRUB_THEME:-}" = /boot/grub/themes/angora/theme.txt ] && [ -f /boot/grub/themes/angora/theme-buyuk.txt ] &&
+     echo "$GRUB_GFXMODE" | tr , '\n' | awk -Fx '/x/ { n++; if ($2+0<1000) k=1 } END { exit !(n && !k) }'; then
+    GRUB_THEME=/boot/grub/themes/angora/theme-buyuk.txt
+  fi
 fi
+EOF
 
 # ── Sürüm dosyası os-release ile aynı olsun ──────────────────────
 V=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$R/usr/lib/os-release" 2>/dev/null | head -1)
@@ -567,6 +533,11 @@ if [ -f "$OP" ] && ! grep -q 'AngoraOS: sade ad' "$OP"; then
   case "${LONGNAME}" in "Windows Boot Manager"|Windows*) LONGNAME="Windows" ;; esac' "$OP"
   sed -i 's|"${LONGNAME} $onstr"|"${LONGNAME}"|g' "$OP"
 fi
+# Başka sistem bulununca menü 5 saniye görünsün (tek sistemde gizli: grub.d/angora-menu.cfg)
+if [ -f "$OP" ] && ! grep -q 'AngoraOS: çift sistem' "$OP"; then
+  sed -i 's/^  if \[ "$quick_boot" = 1 \] && \[ "x${found_other_os}" != "x" \]; then$/  if [ "x${found_other_os}" != "x" ]; then  # AngoraOS: çift sistem/
+s/^if \[ "\\${timeout}" = 0 \]; then$/if [ "\\${timeout}" -lt 5 ]; then/; s/^  set timeout=10$/  set timeout=5/' "$OP"
+fi
 # Windows'u GRUB içinden zincirleme açmak BitLocker'a "açılış değişti" dedirtir (kurtarma anahtarı ister).
 # Aynı EFI bölümündeki Windows, angora-windows.efi ile bilgisayarın kendi açılışından başlatılır (bkz. efi/).
 if [ -f "$D/efi/angora-windows.efi" ]; then
@@ -589,11 +560,21 @@ case "${LANG:-}" in\
 esac/' "$L10"
   sed -i 's|gettext_printf "Advanced options for %s" "${OS}"|printf "$A_ILERI" "${OS}"|; s|title="$(gettext_printf "%s, with Linux %s" "${os}" "${version}")"|title="$(printf "$A_SURUM" "${os}" "${version}")"|' "$L10"
 fi
+# "Linux … yükleniyor" satırları açılışta ekrana iri harflerle basılmasın; alt menü ve UEFI girdisi simgeli olsun
+if [ -f "$L10" ]; then
+  sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' "$L10"
+  # GRUB'un kendi yazdığı "`AngoraOS' önyükleniyor" satırı da çekirdek yüklenirken ekranda kalmasın
+  grep -q 'AngoraOS: ekranı temizle' "$L10" ||
+    sed -i "/^      echo \"menuentry '.*gnulinux-simple-/a\\      echo '	clear' | sed \"s/^/\$submenu_indentation/\"  # AngoraOS: ekranı temizle" "$L10"
+  sed -i "/^    echo \"submenu '/{/--class/! s/ \\\\\$menuentry_id_option 'gnulinux-advanced/ --class advanced&/}" "$L10"
+fi
 UF="$R/etc/grub.d/30_uefi-firmware"
 if [ -f "$UF" ] && ! grep -q 'AngoraOS: menü dili' "$UF"; then
   sed -i 's|^LABEL="UEFI Firmware Settings"$|# AngoraOS: menü dili\
 case "${LANG:-}" in tr*) LABEL="UEFI ayarları" ;; *) LABEL="UEFI Firmware Settings" ;; esac|' "$UF"
 fi
+
+[ -f "$UF" ] && sed -i "s/menuentry '\$LABEL' \\\\\$menuentry_id_option/menuentry '\$LABEL' --class efi \\\\\$menuentry_id_option/" "$UF"
 
 # ── İnternetten kurtarma (açılış menüsünde "AngoraOS Kurtarma (İnternet)") ──
 [ -f "$D/../kurtarma/kur.sh" ] && bash "$D/../kurtarma/kur.sh" "$R"
@@ -625,3 +606,16 @@ fi
 [ -f "$R/etc/bluetooth/main.conf" ] && sed -i 's/^#\?JustWorksRepairing *=.*/JustWorksRepairing = confirm/' "$R/etc/bluetooth/main.conf"
 
 echo "AngoraOS sistem ayarları uygulandı: $R"
+
+# ── Açılış menüsü: güncellemede yeni tema ve girdiler hemen uygulansın (yalnız değiştiyse) ──
+if [ "$R" = / ] && [ ! -d /run/live/medium ] && [ -f /boot/grub/themes/angora/theme.txt ] && command -v update-grub >/dev/null; then
+  IZ=$(find "$GT" /etc/default/grub.d/angora-menu.cfg "$L10" "$UF" "$OP" -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1 || true)
+  if [ "$(cat /var/lib/angora/grub-tema.iz 2>/dev/null)" != "$IZ" ]; then
+    # Önce yanına kopyala, sonra yer değiştir: yarıda kalırsa menü temasız kalmasın
+    rm -rf /boot/grub/themes/angora.yeni
+    if cp -r "$GT" /boot/grub/themes/angora.yeni && rm -rf /boot/grub/themes/angora &&
+       mv /boot/grub/themes/angora.yeni /boot/grub/themes/angora && update-grub >/dev/null 2>&1; then
+      mkdir -p /var/lib/angora; echo "$IZ" > /var/lib/angora/grub-tema.iz
+    else echo "UYARI: açılış menüsü yenilenemedi"; fi
+  fi
+fi

@@ -61,7 +61,8 @@ SystemCallArchitectures=native
 WantedBy=multi-user.target
 EOF
 # Etkin değil: angora-gizlilik "tani ac" açar
-rm -f "$R/etc/systemd/system/multi-user.target.wants/angora-tani.service"
+# Güncellemede dokunulmaz: kullanıcı açtıysa açık kalır
+[ "${ANGORA_GUNCELLEME:-0}" = 1 ] || rm -f "$R/etc/systemd/system/multi-user.target.wants/angora-tani.service"
 
 # Rapor kuyruğu ve gönderilen raporlar: hizmet hesabı (angora-tani) yazar, dosyalar 0640, klasörler 0750.
 # Ayarlar'daki listeyi gösterebilmek için yalnız yönetici hesapları (sudo grubu) ACL ile okuyabilir — oturumu

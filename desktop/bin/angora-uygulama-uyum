@@ -358,6 +358,10 @@ def tema_yaz(koyu, vurgu):
     hedef = os.path.join(kok, "gtk-3.0")
     shutil.rmtree(kok, ignore_errors=True)
     shutil.copytree(kaynak, hedef)
+    # Koyu tercih eden uygulama (ya da settings.ini) temanın gtk-dark.css dosyasını yükler. adw-gtk3'te bu her zaman koyu
+    # stildir: açık görünümde bizim açık renklerimizle birleşince düğmeler beyaz üstüne beyaz kalıyordu (Gweled uyarı
+    # kutusu). İki dosya da o anki görünümün stili olsun.
+    shutil.copyfile(os.path.join(hedef, "gtk.css"), os.path.join(hedef, "gtk-dark.css"))
     ek = (f"\n/* AngoraOS renkleri (angora-uygulama-uyum) */\n{_gtk3_renk_css(koyu, vurgu)}\n")
     for f in ("gtk.css", "gtk-dark.css"):
         yol = os.path.join(hedef, f)
@@ -483,7 +487,7 @@ def gsettings_ayarla():
     except OSError as e:
         print(f"angora-uygulama-uyum: electron teması: {e}", file=sys.stderr)
     # GTK 3 teması: aynı görünüm zaten kuruluysa dokunulmaz (her oturum açılışında tema değişmesin)
-    imza = f"{int(koyu)} {vurgu}"
+    imza = f"2 {int(koyu)} {vurgu}"        # baştaki sayı: tema yazımı değişince artırılır, herkeste yenilenir
     simdiki = _gget(i, "gtk-theme")
     try:
         with open(os.path.expanduser(f"~/.local/share/themes/{simdiki}/.angora-imza"), encoding="utf-8") as f:

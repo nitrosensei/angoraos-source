@@ -76,7 +76,7 @@ QTD=$(ls -d "$R"/usr/lib/*/qt6/plugins 2>/dev/null | head -1 || true)
 if [ -n "$QTD" ]; then
   if [ -n "$SO" ] && [ -f "$SO" ]; then
     install -Dm644 "$SO" "$QTD/wayland-decoration-client/libangora.so"
-  elif [ -x "$R/usr/bin/cmake" ] && [ -x "$R/usr/bin/g++" ] && [ -d "$R/usr/include/$(basename "$(dirname "$(dirname "$QTD")")")/qt6/QtWaylandClient" ]; then
+  elif [ -d "$D/qt-dekor" ] && [ -x "$R/usr/bin/cmake" ] && [ -x "$R/usr/bin/g++" ] && [ -d "$R/usr/include/$(basename "$(dirname "$(dirname "$QTD")")")/qt6/QtWaylandClient" ]; then
     rm -rf "$R/tmp/angora-qt-dekor"; cp -r "$D/qt-dekor" "$R/tmp/angora-qt-dekor"
     if chroot "$R" sh -c 'cmake -S /tmp/angora-qt-dekor -B /tmp/angora-qt-dekor/b -DCMAKE_BUILD_TYPE=Release && make -C /tmp/angora-qt-dekor/b' >"$R/tmp/angora-qt-dekor.log" 2>&1; then
       install -Dm644 "$R/tmp/angora-qt-dekor/b/libangora.so" "$QTD/wayland-decoration-client/libangora.so"

@@ -15,12 +15,28 @@ if [ -f /root/iso/anahtar/guvenli-acilis/angora-sb.key ]; then
   BASLIK=$(sed -n 's/^menuentry "\(AngoraOS [0-9.]* (Mark[0-9]*)\)".*/\1/p' "$W/boot/grub/grub.cfg" | head -1)
   BASLIK=${BASLIK:-AngoraOS}
   PARAM="boot=live components quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0 fbcon=nodefer locales=tr_TR.UTF-8 keyboard-layouts=tr"
+  mkdir -p "$W/boot/grub/themes/angora" "$W/boot/grub/fonts"
+  TEMA=/root/iso/repo/distro/sistem/grub
+  cp -r $TEMA/icons $TEMA/*.png $TEMA/*.pf2 $TEMA/theme.txt "$W/boot/grub/themes/angora/"
+  cp /usr/share/grub/unicode.pf2 "$W/boot/grub/fonts/unicode.pf2"
   cat > "$W/boot/grub/grub.cfg" <<EOF
 set timeout_style=hidden
 set timeout=1
 set default=0
 insmod all_video
 set gfxpayload=keep
+# Açılırken Esc'ye basınca görünen menü (kurulu sistemdekiyle aynı tema). Grafik açılamazsa düz yazı menüsü kalır.
+set gfxmode=auto
+set gfxterm_font=unicode
+if loadfont (\$root)/boot/grub/fonts/unicode.pf2; then
+  insmod gfxterm
+  insmod gfxmenu
+  insmod png
+  if terminal_output gfxterm; then
+    for y in regular-15 regular-20 semibold-20; do loadfont (\$root)/boot/grub/themes/angora/inter-\$y.pf2; done
+    set theme=(\$root)/boot/grub/themes/angora/theme.txt
+  fi
+fi
 # Güvenli Önyükleme açık ve AngoraOS anahtarı bu bilgisayarda kayıtlı değilse çekirdeğin imzası tanınmaz: anahtar
 # kayıt ekranı (MokManager) açılır. Bir kez yapılır; Secure Boot, BitLocker ve Windows'a dokunulmaz.
 function guvenli_acilis_anahtari {
@@ -72,21 +88,21 @@ function guvenli_acilis_anahtari {
   chainloader (\$esp)/EFI/BOOT/mmx64.efi
   boot
 }
-menuentry "$BASLIK" {
+menuentry "$BASLIK" --class angoraos {
   if linux /live/vmlinuz $PARAM; then
     initrd /live/initrd.img
   else
     guvenli_acilis_anahtari
   fi
 }
-menuentry "$BASLIK (ayrıntılı açılış)" {
+menuentry "$BASLIK (ayrıntılı açılış)" --class advanced {
   if linux /live/vmlinuz boot=live components; then
     initrd /live/initrd.img
   else
     guvenli_acilis_anahtari
   fi
 }
-menuentry "Güvenli Önyükleme anahtarını kaydet" {
+menuentry "Güvenli Önyükleme anahtarını kaydet" --class efi {
   guvenli_acilis_anahtari
 }
 EOF

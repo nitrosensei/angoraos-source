@@ -1,0 +1,63 @@
+# AngoraOS açılış menüsü. uret.py yazar; elle değiştirmeyin.
+title-text: ""
+desktop-image: "zemin.png"
+desktop-image-scale-method: "stretch"
+desktop-color: "#0a0a0c"
+terminal-font: "Unifont Regular 16"
+terminal-left: "10%"
+terminal-top: "10%"
+terminal-width: "80%"
+terminal-height: "80%"
+terminal-border: "0"
+
++ image {
+  left = 50%-48
+  top = 9%
+  width = 96
+  height = 96
+  file = "logo.png"
+}
+
++ boot_menu {
+  left = 50%-270
+  top = 29%
+  width = 540
+  height = 56%
+  item_font = "Inter Regular 20"
+  selected_item_font = "Inter SemiBold Regular 20"
+  item_color = "#a1a1a8"
+  selected_item_color = "#ffffff"
+  icon_width = 48
+  icon_height = 48
+  item_height = 48
+  item_padding = 10
+  item_icon_space = 16
+  item_spacing = 26
+  item_pixmap_style = "bos_*.png"
+  selected_item_pixmap_style = "secim_*.png"
+  scrollbar = true
+  scrollbar_width = 4
+  scrollbar_thumb = "kaydir_*.png"
+}
+
++ progress_bar {
+  id = "__timeout__"
+  left = 50%-90
+  top = 86%
+  width = 180
+  height = 28
+  show_text = false
+  bar_style = "cubuk_*.png"
+  highlight_style = "dolu_*.png"
+}
+
++ label {
+  left = 0
+  top = 100%-56
+  width = 100%
+  height = 24
+  align = "center"
+  color = "#7c7c84"
+  font = "Inter Regular 15"
+  text = "Yukarı / Aşağı: seç     Enter: aç"
+}
