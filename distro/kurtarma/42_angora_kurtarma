@@ -18,6 +18,13 @@ case "$DIL" in
 tr*) A_AG="AngoraOS Kurtarma (İnternet)"; A_ISO="AngoraOS Kurtarma"; A_GUV="AngoraOS (güvenli açılış)" ;;
 *) A_AG="AngoraOS Recovery (Internet)"; A_ISO="AngoraOS Recovery"; A_GUV="AngoraOS (safe startup)" ;;
 esac
+# Eski BIOS'ta menü düz yazı (bkz. grub.d/angora-menu.cfg): ş, ğ, ı, İ yok; ekran kipi çekirdeğe geçerken seçilir
+KIP=keep
+if [ ! -d /sys/firmware/efi ]; then
+	KIP=auto
+	case "$DIL" in tr*) A_AG="AngoraOS Kurtarma (internet)"; A_GUV="AngoraOS (guvenli acilis)" ;; esac
+	printf 'set menu_color_normal=light-gray/black\nset menu_color_highlight=black/light-gray\n'
+fi
 KLAVYE="keyboard-layouts=$DUZEN"
 [ -n "$CESIT" ] && KLAVYE="$KLAVYE keyboard-variants=$CESIT"
 
@@ -49,7 +56,7 @@ if [ -n "$S" ] && [ -f "/boot/initrd.img-$S" ]; then
 		echo "Found $A_GUV: $S" >&2
 		echo "menuentry '$(echo "$A_GUV" | grub_quote)' --class angoraos --class os --id angora-guvenli {"
 		echo "  load_video"
-		echo "  set gfxpayload=keep"
+		echo "  set gfxpayload=$KIP"
 		echo "  insmod gzio"
 		prepare_grub_to_access_device "$AYGIT" | sed 's/^/  /'
 		echo "  linux $YOL/vmlinuz-$S root=$KOKA ro $ALT ${GRUB_CMDLINE_LINUX:-} nomodeset noresume fbcon=nodefer"
@@ -65,7 +72,7 @@ if [ -f /boot/kurtarma/vmlinuz ] && [ -f /boot/kurtarma/initrd.img ]; then
 	echo "Found $A_AG" >&2
 	echo "menuentry '$(echo "$A_AG" | grub_quote)' --class recovery --class os --id angora-kurtarma {"
 	echo "  load_video"
-	echo "  set gfxpayload=keep"
+	echo "  set gfxpayload=$KIP"
 	echo "  insmod gzio"
 	prepare_grub_to_access_device "$AYGIT" | sed 's/^/  /'
 	echo "  linux $YOL/vmlinuz angora.kurtarma=ag angora.boot=$UUID quiet splash loglevel=3 vt.global_cursor_default=0"
@@ -85,7 +92,7 @@ insmod loopback
 if search --no-floppy --file --set=angora_kiso /kurtarma/angoraos.iso; then
   menuentry '$(echo "$A_ISO" | grub_quote)' --class recovery --class os --id angora-kurtarma-iso {
     load_video
-    set gfxpayload=keep
+    set gfxpayload=$KIP
     loopback angora_loop (\$angora_kiso)/kurtarma/angoraos.iso
     linux (angora_loop)/live/vmlinuz boot=live components findiso=/kurtarma/angoraos.iso angora.kurtarma=1 quiet splash loglevel=3 vt.global_cursor_default=0 locales=$DIL $KLAVYE
     initrd (angora_loop)/live/initrd.img
@@ -98,7 +105,7 @@ cat <<EOF
 if search --no-floppy --label --set=angora_usb ANGORAOS; then
   menuentry '$(echo "$A_ISO" | grub_quote) (USB)' --class recovery --class os --id angora-kurtarma-usb {
     load_video
-    set gfxpayload=keep
+    set gfxpayload=$KIP
     linux (\$angora_usb)/live/vmlinuz boot=live components angora.kurtarma=1 quiet splash loglevel=3 vt.global_cursor_default=0 locales=$DIL $KLAVYE
     initrd (\$angora_usb)/live/initrd.img
   }

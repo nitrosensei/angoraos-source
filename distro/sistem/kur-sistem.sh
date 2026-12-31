@@ -490,9 +490,12 @@ case "${GRUB_TIMEOUT_STYLE:-}/${GRUB_TIMEOUT:-}" in
       GRUB_TIMEOUT_STYLE=hidden; GRUB_TIMEOUT=1
     fi ;;
 esac
-# Menünün çözünürlüğü bilerek burada seçilmez (GRUB_GFXMODE=auto kalır): çekirdek ekranı GRUB'un bıraktığı kipte
-# devralır. 0.10.36-0.10.38 ekranın kendi çözünürlüğünü zorluyordu; 0.10.38'den sonra eski bir bilgisayar menüden
-# sonra siyah ekranda kaldı (forum 65).
+# Eski BIOS'ta menü düz yazıdır: grafik menü (tema, yazı tipleri, simgeler) ve kurtarma girdileri birlikte GRUB'un
+# BIOS sürümünü menüden çıkarken kilitliyor (siyah ekran; hangi girdi seçilirse seçilsin). Forum 65, 0.10.38-0.10.41.
+# Ekran kipi çekirdeğe geçerken seçilir. UEFI'de grafik menü ve GRUB_GFXMODE=auto kalır.
+if [ ! -d /sys/firmware/efi ]; then
+  GRUB_TERMINAL_OUTPUT=console; GRUB_GFXPAYLOAD_LINUX=auto
+fi
 EOF
 
 # ── Sürüm dosyası os-release ile aynı olsun ──────────────────────
@@ -549,6 +552,11 @@ case "${LANG:-}" in\
 esac/' "$L10"
   sed -i 's|gettext_printf "Advanced options for %s" "${OS}"|printf "$A_ILERI" "${OS}"|; s|title="$(gettext_printf "%s, with Linux %s" "${os}" "${version}")"|title="$(printf "$A_SURUM" "${os}" "${version}")"|' "$L10"
 fi
+# Eski BIOS'taki düz yazı menüsünde ş, ğ, ı harfleri yok: başlık bu harfler olmadan yazılır
+if [ -f "$L10" ] && ! grep -q 'AngoraOS: düz yazı' "$L10"; then
+  sed -i '/^  \*) A_ILERI=/{n;s/^esac$/esac\
+case "${LANG:-}" in tr*) [ -d \/sys\/firmware\/efi ] || A_ILERI="%s icin gelismis secenekler" ;; esac  # AngoraOS: düz yazı/}' "$L10"
+fi
 # "Linux … yükleniyor" satırları açılışta ekrana iri harflerle basılmasın; alt menü ve UEFI girdisi simgeli olsun
 if [ -f "$L10" ]; then
   sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' "$L10"
@@ -597,7 +605,8 @@ fi
 echo "AngoraOS sistem ayarları uygulandı: $R"
 
 # ── Açılış menüsü: güncellemede yeni tema ve girdiler hemen uygulansın (yalnız değiştiyse) ──
-if [ "$R" = / ] && [ ! -d /run/live/medium ] && [ -f /boot/grub/themes/angora/theme.txt ] && command -v update-grub >/dev/null; then
+# Kurulum sırasındaki güncellemede de çalışır (hedefin /boot'u hazırdır); canlı oturumda /boot/grub/grub.cfg yoktur.
+if [ "$R" = / ] && [ -f /boot/grub/grub.cfg ] && [ -f /boot/grub/themes/angora/theme.txt ] && command -v update-grub >/dev/null; then
   IZ=$(find "$GT" /etc/default/grub.d/angora-menu.cfg "$L10" "$UF" "$OP" /etc/grub.d/42_angora_kurtarma -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1 || true)
   if [ "$(cat /var/lib/angora/grub-tema.iz 2>/dev/null)" != "$IZ" ]; then
     # Önce yanına kopyala, sonra yer değiştir: yarıda kalırsa menü temasız kalmasın
