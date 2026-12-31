@@ -15,16 +15,12 @@ DIL=$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")
 DUZEN=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBLAYOUT:-tr}")
 CESIT=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBVARIANT:-}")
 case "$DIL" in
-tr*) A_AG="AngoraOS Kurtarma (İnternet)"; A_ISO="AngoraOS Kurtarma"; A_GUV="AngoraOS (güvenli açılış)" ;;
+tr*) A_AG="AngoraOS Kurtarma (internet)"; A_ISO="AngoraOS Kurtarma"; A_GUV="AngoraOS (guvenli acilis)" ;;
 *) A_AG="AngoraOS Recovery (Internet)"; A_ISO="AngoraOS Recovery"; A_GUV="AngoraOS (safe startup)" ;;
 esac
-# Eski BIOS'ta menü düz yazı (bkz. grub.d/angora-menu.cfg): ş, ğ, ı, İ yok; ekran kipi çekirdeğe geçerken seçilir
-KIP=keep
-if [ ! -d /sys/firmware/efi ]; then
-	KIP=auto
-	case "$DIL" in tr*) A_AG="AngoraOS Kurtarma (internet)"; A_GUV="AngoraOS (guvenli acilis)" ;; esac
-	printf 'set menu_color_normal=light-gray/black\nset menu_color_highlight=black/light-gray\n'
-fi
+# Menü düz yazı (bkz. grub.d/angora-menu.cfg): ş, ğ, ı, İ olmayabilir; ekran kipi çekirdeğe geçerken seçilir
+KIP=auto
+printf 'set menu_color_normal=light-gray/black\nset menu_color_highlight=black/light-gray\n'
 KLAVYE="keyboard-layouts=$DUZEN"
 [ -n "$CESIT" ] && KLAVYE="$KLAVYE keyboard-variants=$CESIT"
 

@@ -40,6 +40,48 @@ def _mime_simgesi(yol):
 
 
 # ── İş parçacığından ana iş parçacığına sonuç taşıma ─────────────
+def wifi_kayitlari():
+    """Kayıtlı Wi-Fi ağları: [(ağ adı, uuid)], son kullanılan önce. Kayıt adı ağ adından farklı olabilir ("Ev 1")."""
+    _k, c = calistir(["nmcli", "-t", "-f", "TIMESTAMP,UUID,TYPE", "connection", "show"], zaman=5)
+    l = [s.split(":") for s in c.splitlines() if s.endswith("wireless")]
+    l.sort(key=lambda p: -int(p[0] or 0))
+    sonuc = []
+    for p in l:
+        k, ad = calistir(["nmcli", "-e", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", p[1]], zaman=5)
+        if k == 0 and ad.strip("\n"):
+            sonuc.append((ad.strip("\n"), p[1]))
+    return sonuc
+
+
+def wifi_baglan(ad, parola):
+    """Ağa bağlanır: (kod, ileti). Parola verilmediyse kayıtlı ağ açılır. Parola verildiyse eski kayıtlar ancak yeni
+    bağlantı kurulunca silinir: `nmcli device wifi connect` eksik bir kaydı kullanıp "key-mgmt: property is missing" diyordu."""
+    eski = [u for a, u in wifi_kayitlari() if a == ad]
+    if not parola:
+        if eski:
+            return calistir(["nmcli", "--wait", "40", "connection", "up", "uuid", eski[0]], zaman=45)
+        return calistir(["nmcli", "device", "wifi", "connect", ad], zaman=45)
+    _k, c = calistir(["nmcli", "-t", "-f", "SECURITY,SSID", "device", "wifi", "list", "--rescan", "no"], zaman=10)
+    guv = [g for g, s in (x.partition(":")[::2] for x in c.splitlines()) if s.replace("\\:", ":").replace("\\\\", "\\") == ad]
+    yalniz_wpa3 = bool(guv) and all("WPA3" in g and "WPA2" not in g for g in guv)
+    yeni = str(uuid.uuid4())
+    k, c = calistir(["nmcli", "connection", "add", "type", "wifi", "ifname", "*", "con-name", ad, "ssid", ad,
+                     "connection.uuid", yeni, "wifi-sec.key-mgmt", "sae" if yalniz_wpa3 else "wpa-psk", "wifi-sec.psk", parola], zaman=15)
+    if k == 0:
+        k, c = calistir(["nmcli", "--wait", "40", "connection", "up", "uuid", yeni], zaman=45)
+        # Bağlanamayan (yanlış parolalı) yeni kayıt ya da artık gereksiz eski kayıtlar kalmasın
+        sil = eski if k == 0 else [yeni]
+        if sil:
+            calistir(["nmcli", "connection", "delete", "uuid", *sil], zaman=10)
+    if k != 0:
+        m = c.lower()
+        if "secrets were required" in m or "psk: property is invalid" in m or "802-1x" in m:
+            c = "Parola yanlış. Kontrol edip yeniden deneyin."
+        elif "no suitable device" in m or "not be found" in m or "no network with ssid" in m:
+            c = "Ağ bulunamadı. Modeme yaklaşıp yeniden deneyin."
+    return k, c
+
+
 class _Kopru(QObject):
     sinyal = Signal(object, object)
 
@@ -1657,8 +1699,7 @@ class Sistem(QObject):
                              "--rescan", "yes"], zaman=20)
             goruldu, liste = set(), []
             # Kayıtlı (parolası bilinen) ağlar: dokununca parola sorulmadan bağlanır
-            k2, c2 = calistir(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"], zaman=5)
-            kayitli = {re.split(r"(?<!\\):", x)[0].replace("\\:", ":") for x in c2.splitlines() if "wireless" in x}
+            kayitli = {ad for ad, _u in wifi_kayitlari()}
             for s in c.splitlines():
                 p = [x.replace("\\:", ":") for x in re.split(r"(?<!\\):", s)]
                 if len(p) < 4 or not p[1] or p[1] in goruldu:
@@ -1672,21 +1713,18 @@ class Sistem(QObject):
 
     @Slot(str, str)
     def wifiBaglan(self, ad, parola):
-        komut = ["nmcli", "device", "wifi", "connect", ad] + (["password", parola] if parola else [])
-
         def is_():
-            r = calistir(komut, zaman=45)
-            # Yanlış parolayla oluşan profil silinir: yoksa sonraki denemeler hep o yanlış parolayı kullanır
-            if r[0] != 0 and parola:
-                calistir(["nmcli", "connection", "delete", "id", ad], zaman=10)
-            return r
+            return wifi_baglan(ad, parola)
         arka(is_,
              lambda r: (self.islemBitti.emit("wifi", r[0] == 0, ad if r[0] == 0 else r[1].strip()),
                         self._durum_yenile()))
 
     @Slot(str)
     def wifiUnut(self, ad):
-        arka(lambda: calistir(["nmcli", "connection", "delete", "id", ad]),
+        def is_():
+            uuidler = [u for a, u in wifi_kayitlari() if a == ad]
+            return calistir(["nmcli", "connection", "delete", "uuid", *uuidler]) if uuidler else (1, "")
+        arka(is_,
              lambda r: (self.islemBitti.emit("wifiunut", r[0] == 0, ad), self.wifiTara()))
 
     # ── Bluetooth ──────────────────────────────────────────────

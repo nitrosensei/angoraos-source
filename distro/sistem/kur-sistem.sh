@@ -490,12 +490,10 @@ case "${GRUB_TIMEOUT_STYLE:-}/${GRUB_TIMEOUT:-}" in
       GRUB_TIMEOUT_STYLE=hidden; GRUB_TIMEOUT=1
     fi ;;
 esac
-# Eski BIOS'ta menü düz yazıdır: grafik menü (tema, yazı tipleri, simgeler) ve kurtarma girdileri birlikte GRUB'un
-# BIOS sürümünü menüden çıkarken kilitliyor (siyah ekran; hangi girdi seçilirse seçilsin). Forum 65, 0.10.38-0.10.41.
-# Ekran kipi çekirdeğe geçerken seçilir. UEFI'de grafik menü ve GRUB_GFXMODE=auto kalır.
-if [ ! -d /sys/firmware/efi ]; then
-  GRUB_TERMINAL_OUTPUT=console; GRUB_GFXPAYLOAD_LINUX=auto
-fi
+# Menü düz yazıdır (BIOS ve UEFI): grafik menü (tema, yazı tipleri, simgeler) kurtarma girdileriyle birlikte GRUB'u
+# menüden çıkarken kilitliyor; siyah ekran, hangi girdi (Windows dahil) seçilirse seçilsin. BIOS'ta sanal makinede
+# oluşturuldu, UEFI'de gerçek bilgisayarda görüldü (forum 65, 0.10.38-0.10.43). Ekran kipi çekirdeğe geçerken seçilir.
+GRUB_TERMINAL_OUTPUT=console; GRUB_GFXPAYLOAD_LINUX=auto
 EOF
 
 # ── Sürüm dosyası os-release ile aynı olsun ──────────────────────
@@ -552,11 +550,16 @@ case "${LANG:-}" in\
 esac/' "$L10"
   sed -i 's|gettext_printf "Advanced options for %s" "${OS}"|printf "$A_ILERI" "${OS}"|; s|title="$(gettext_printf "%s, with Linux %s" "${os}" "${version}")"|title="$(printf "$A_SURUM" "${os}" "${version}")"|' "$L10"
 fi
-# Eski BIOS'taki düz yazı menüsünde ş, ğ, ı harfleri yok: başlık bu harfler olmadan yazılır
+# Düz yazı menüsünde ş, ğ, ı harfleri olmayabilir: başlık bu harfler olmadan yazılır
 if [ -f "$L10" ] && ! grep -q 'AngoraOS: düz yazı' "$L10"; then
   sed -i '/^  \*) A_ILERI=/{n;s/^esac$/esac\
-case "${LANG:-}" in tr*) [ -d \/sys\/firmware\/efi ] || A_ILERI="%s icin gelismis secenekler" ;; esac  # AngoraOS: düz yazı/}' "$L10"
+case "${LANG:-}" in tr*) A_ILERI="%s icin gelismis secenekler" ;; esac  # AngoraOS: düz yazı/}' "$L10"
 fi
+[ -f "$L10" ] && sed -i 's/tr\*) \[ -d \/sys\/firmware\/efi \] || A_ILERI=/tr*) A_ILERI=/' "$L10"   # 0.10.42-0.10.43: yalnız BIOS'taydı
+# Dil, güncelleme aracının ortamından değil sistem ayarından okunur (paket kurulurken LANG=C olabiliyor)
+for f in "$L10" "$R/etc/grub.d/30_uefi-firmware"; do
+  [ -f "$f" ] && sed -i 's|^case "${LANG:-}" in|case "$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")" in|' "$f"
+done
 # "Linux … yükleniyor" satırları açılışta ekrana iri harflerle basılmasın; alt menü ve UEFI girdisi simgeli olsun
 if [ -f "$L10" ]; then
   sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' "$L10"
@@ -568,9 +571,10 @@ fi
 UF="$R/etc/grub.d/30_uefi-firmware"
 if [ -f "$UF" ] && ! grep -q 'AngoraOS: menü dili' "$UF"; then
   sed -i 's|^LABEL="UEFI Firmware Settings"$|# AngoraOS: menü dili\
-case "${LANG:-}" in tr*) LABEL="UEFI ayarları" ;; *) LABEL="UEFI Firmware Settings" ;; esac|' "$UF"
+case "$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")" in tr*) LABEL="UEFI ayarlari" ;; *) LABEL="UEFI Firmware Settings" ;; esac|' "$UF"
 fi
 
+[ -f "$UF" ] && sed -i 's/LABEL="UEFI ayarları"/LABEL="UEFI ayarlari"/' "$UF"
 [ -f "$UF" ] && sed -i "s/menuentry '\$LABEL' \\\\\$menuentry_id_option/menuentry '\$LABEL' --class efi \\\\\$menuentry_id_option/" "$UF"
 
 # ── İnternetten kurtarma (açılış menüsünde "AngoraOS Kurtarma (İnternet)") ──

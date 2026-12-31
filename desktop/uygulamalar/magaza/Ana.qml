@@ -53,7 +53,7 @@ Pencere {
     function ayrintiCoz() {
         var id = p.bekleyenAyrinti
         if (!id) return
-        if (Magaza.yukluMu(id)) { p.bekleyenAyrinti = ""; p.uygulamaAc({ id: id, ad: p.adBul(id) }); return }
+        if (Magaza.yukluMu(id) && !Magaza.sistemKarsiligi(id).id) { p.bekleyenAyrinti = ""; p.uygulamaAc({ id: id, ad: p.adBul(id) }); return }
         var s = Magaza.sistemUygulamalari.filter(function (u) { return u.id === id })[0]
         if (s) { p.bekleyenAyrinti = ""; p.vurguId = id; p.sistemHepsi = true; p.git("yuklu"); return }
         // Listeler daha okunmadıysa beklenir; okunduysa ve yine yoksa (AppImage, web uygulaması…) Yüklü sayfası açılır
@@ -486,8 +486,9 @@ Pencere {
                     Item { width: 1; height: 6 }
                     Row { spacing: 10
                         YukleDugmesi { uyg: p.secili }
-                        Dugme { visible: (Magaza.yukluler, Magaza.sistemUygulamalari, Magaza.yukluMu(p.secili.id || "")) && !p.ilerlemeler[p.secili.id]; yazi: "Kaldır"; tehlike: true
-                                onTiklandi: { var id = p.secili.id; iletisim.soru("“" + p.secili.ad + "” kaldırılsın mı?", p.secili.web ? "Bu uygulamadaki oturumunuz ve kayıtlı site verileri de silinir." : "Uygulamanın kaydettiğiniz verileri bu bilgisayarda kalır.", "Kaldır", function () { Magaza.kaldir(id) }, { tehlike: true }) } }
+                        Dugme { readonly property var sis: (Magaza.yukluler, Magaza.sistemUygulamalari, Magaza.sistemKarsiligi(p.secili.id || ""))   // .deb ile kurulu
+                                visible: (Magaza.yukluler, Magaza.sistemUygulamalari, Magaza.yukluMu(p.secili.id || "")) && !sis.korumali && !p.ilerlemeler[p.secili.id]; yazi: "Kaldır"; tehlike: true
+                                onTiklandi: { var id = p.secili.id; iletisim.soru("“" + p.secili.ad + "” kaldırılsın mı?", p.secili.web ? "Bu uygulamadaki oturumunuz ve kayıtlı site verileri de silinir." : sis.paket ? "Paket (" + sis.paket + ") bu bilgisayardan kaldırılır. Belgeleriniz ve ayarlarınız silinmez." : "Uygulamanın kaydettiğiniz verileri bu bilgisayarda kalır.", "Kaldır", function () { Magaza.kaldir(id) }, { tehlike: true }) } }
                         Text { visible: !!p.ilerlemeler[p.secili.id]; anchors.verticalCenter: parent.verticalCenter
                                text: p.ilerlemeler[p.secili.id] ? (p.ilerlemeler[p.secili.id].metin || "") + (p.ilerlemeler[p.secili.id].yuzde > 1 && p.ilerlemeler[p.secili.id].yuzde < 100 ? "  %" + p.ilerlemeler[p.secili.id].yuzde : "") : ""
                                color: Tema.metin2; font.family: Tema.yazi; font.pixelSize: 12 } }

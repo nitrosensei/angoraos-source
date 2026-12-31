@@ -31,13 +31,14 @@ _KORUMALI = re.compile(r"^(angora(-(?!(posta|isik|grafik)$).*)?|linux-image-.*|s
 
 
 def sistem_uygulamalari():
-    """Kurulu sistem uygulamaları (Flatpak dışı): [{id, ad, ozet, paket, surum, korumali}].
+    """Kurulu sistem uygulamaları (Flatpak dışı): [{id, ad, ozet, paket, surum, korumali, yol, gizli}].
+    gizli: listede gösterilmez (NoDisplay ya da aynı paketin aynı adlı ikinci kaydı, ör. Microsoft Edge); yalnız eşleştirmede kullanılır.
 
     .desktop dosyasının sahibi olan paket tek bir dpkg -S çağrısıyla bulunur; paketi olmayan (elle kopyalanmış)
     girdiler listelenir ama kaldırılamaz.
     """
     from . import araclar
-    uyglar = [u for u in araclar.uygulamalar()
+    uyglar = [u for u in araclar.uygulamalar(gizlileri_de=True)
               if "/flatpak/" not in u["yol"] and not u["yol"].startswith(os.path.expanduser("~"))]
     sahip = {}
     yollar = [u["yol"] for u in uyglar]
@@ -55,12 +56,67 @@ def sistem_uygulamalari():
             p = s.split("\t")
             if len(p) == 2:
                 surumler[p[0]] = p[1]
-    l = []
+    l, gorulen = [], set()
     for u in uyglar:
         paket = sahip.get(u["yol"], "")
+        gizli = u["gizli"] or bool(paket and (paket, u["ad"]) in gorulen)
+        if not gizli:
+            gorulen.add((paket, u["ad"]))
         l.append({"id": u["id"], "ad": u["ad"], "ozet": u["aciklama"], "paket": paket,
-                  "surum": surumler.get(paket, ""), "korumali": not paket or bool(_KORUMALI.match(paket))})
+                  "surum": surumler.get(paket, ""), "korumali": not paket or bool(_KORUMALI.match(paket)),
+                  "yol": u["yol"], "gizli": gizli})
     return l
+
+
+# Flathub'daki kimliği .deb paketininkinden farklı olan yaygın uygulamalar (AppStream kaydı da taşımayabilirler)
+_AYNI_UYGULAMA = {
+    "com.anydesk.Anydesk": ("anydesk",), "com.bitwarden.desktop": ("bitwarden",), "com.brave.Browser": ("brave-browser",),
+    "com.discordapp.Discord": ("discord",), "com.google.Chrome": ("google-chrome-stable",),
+    "com.heroicgameslauncher.hgl": ("heroic",), "com.microsoft.Edge": ("microsoft-edge-stable",),
+    "com.mojang.Minecraft": ("minecraft-launcher",), "com.obsproject.Studio": ("obs-studio",),
+    "com.opera.Opera": ("opera-stable",), "com.rustdesk.RustDesk": ("rustdesk",), "com.slack.Slack": ("slack-desktop",),
+    "com.spotify.Client": ("spotify-client",), "com.valvesoftware.Steam": ("steam-launcher", "steam-installer"),
+    "com.visualstudio.code": ("code",), "com.vivaldi.Vivaldi": ("vivaldi-stable",), "com.vscodium.codium": ("codium",),
+    "md.obsidian.Obsidian": ("obsidian",), "org.atheme.audacious": ("audacious",), "org.bleachbit.BleachBit": ("bleachbit",),
+    "org.chromium.Chromium": ("chromium",), "org.gimp.GIMP": ("gimp",), "org.libreoffice.LibreOffice": ("libreoffice-common",),
+    "org.onlyoffice.desktopeditors": ("onlyoffice-desktopeditors",), "org.signal.Signal": ("signal-desktop",),
+    "org.telegram.desktop": ("telegram-desktop",), "org.videolan.VLC": ("vlc",), "us.zoom.Zoom": ("zoom",),
+}
+
+
+def appstream_kayitlari(dizin="/usr/share/metainfo"):
+    """Kurulu paketlerin AppStream kayıtları: {uygulama kimliği (küçük harf): [.desktop kimliği]}."""
+    s = {}
+    try:
+        adlar = os.listdir(dizin)
+    except OSError:
+        return s
+    for ad in adlar:
+        if not ad.endswith(".xml"):
+            continue
+        try:
+            with open(os.path.join(dizin, ad), encoding="utf-8", errors="replace") as f:
+                x = f.read()
+        except OSError:
+            continue
+        kimlik = re.search(r"<id>\s*([^<\s]+)\s*</id>", x)
+        acilan = re.findall(r"<launchable\s+type=[\"']desktop-id[\"']\s*>\s*([^<\s]+?)(?:\.desktop)?\s*</launchable>", x)
+        if kimlik and acilan:
+            s.setdefault(re.sub(r"\.desktop$", "", kimlik.group(1)).lower(), []).extend(acilan)
+    return s
+
+
+def sistemde_bul(kimlik, sistem, appstream):
+    """Flathub kimliğinin bu bilgisayarda .deb ile kurulu karşılığı (sistem_uygulamalari satırı) ya da None.
+    Yalnız kesin eşleşme: aynı .desktop kimliği, paketin AppStream kaydı ya da bilinen paket adı; ada bakılmaz."""
+    k = kimlik.lower()
+    adaylar = [u for u in sistem if u["id"].lower() == k]
+    if not adaylar:
+        acilan = {a.lower() for a in appstream.get(k, ())}
+        adaylar = [u for u in sistem if u["id"].lower() in acilan]
+    if not adaylar:
+        adaylar = [u for u in sistem if u["paket"] and u["paket"] in _AYNI_UYGULAMA.get(kimlik, ())]
+    return min(adaylar, key=lambda u: u["gizli"]) if adaylar else None
 
 
 # Flatpak uygulama kimliği (ör. org.mozilla.firefox): komuta girmeden önce denetlenir
@@ -280,7 +336,8 @@ class MagazaArka(QObject):
     def __init__(self):
         super().__init__()
         self._yuklu = {}
-        self._sistem = []
+        self._sistem = []                           # gizli kayıtlar dahil (bkz. sistem_uygulamalari)
+        self._appstream = {}
         self._resmi = set()                         # kurulu resmî uygulamalar (kimlik)
         self._kuyruk = []
         self._surec = None
@@ -290,13 +347,21 @@ class MagazaArka(QObject):
 
     # ── Sistem uygulamaları ve harici .deb ─────────────────────
     def _sistemi_oku(self):
-        arka(lambda: (sistem_uygulamalari(), resmi.kurulu(calistir)), lambda r: self._sistem_geldi(*(r or ([], set()))))
+        arka(lambda: (sistem_uygulamalari(), resmi.kurulu(calistir), appstream_kayitlari()),
+             lambda r: self._sistem_geldi(*(r or ([], set(), {}))))
 
-    def _sistem_geldi(self, l, resmiler):
-        self._sistem, self._resmi = l, resmiler
+    def _sistem_geldi(self, l, resmiler, appstream):
+        self._sistem, self._resmi, self._appstream = l, resmiler, appstream
         self.sistemDegisti.emit()
 
-    sistemUygulamalari = Property("QVariantList", lambda s: s._sistem, notify=sistemDegisti)
+    sistemUygulamalari = Property("QVariantList", lambda s: [u for u in s._sistem if not u["gizli"]], notify=sistemDegisti)
+
+    @Slot(str, result="QVariantMap")
+    def sistemKarsiligi(self, kimlik):
+        """Mağaza'dan değil .deb ile kurulmuşsa sistemdeki kaydı {id, paket, korumali…}; Mağaza'dan yüklüyse ya da yoksa boş."""
+        if not kimlik or kimlik in self._yuklu or kimlik in resmi.UYGULAMALAR or kimlik.startswith(resmi.WEB):
+            return {}
+        return sistemde_bul(kimlik, self._sistem, self._appstream) or {}
 
     @Slot(result=str)
     def acilisDosyasi(self):
@@ -343,7 +408,7 @@ class MagazaArka(QObject):
     def yukluMu(self, kimlik):
         if kimlik.startswith(resmi.WEB):
             return bool(self._web_kurulu(kimlik))
-        return kimlik in self._yuklu or kimlik in self._resmi
+        return kimlik in self._yuklu or kimlik in self._resmi or bool(self.sistemKarsiligi(kimlik))
 
     def _web_kurulu(self, kimlik):
         """Mağaza'daki web uygulaması eklendiyse kayıtlı kimliği, değilse ""."""
@@ -509,6 +574,8 @@ class MagazaArka(QObject):
         self.kurulumDegisti.emit()
         yer = "--system" if self._yuklu.get(kimlik, {}).get("yer") == "system" else "--user"
         paket = resmi.UYGULAMALAR.get(kimlik, {}).get("paket")
+        if islem == "kaldir" and not paket:
+            paket = self.sistemKarsiligi(kimlik).get("paket")      # .deb ile kurulmuş: paketi kaldırılır
         if paket and islem in ("yukle", "kaldir"):
             komut = ["pkexec", YONETICI, "resmi-kur" if islem == "yukle" else "paket-kaldir", paket]
         elif islem == "yukle":
@@ -613,7 +680,8 @@ class MagazaArka(QObject):
         if kimlik in resmi.UYGULAMALAR and kimlik not in self._yuklu:
             baslat_arka(["gio", "launch", resmi.kisayol(kimlik)])
             return
-        baslat_arka(["flatpak", "run", kimlik])
+        s = self.sistemKarsiligi(kimlik)
+        baslat_arka(["gio", "launch", s["yol"]] if s else ["flatpak", "run", kimlik])
 
     @Slot(str)
     def uygulamaAc(self, masaustu):
