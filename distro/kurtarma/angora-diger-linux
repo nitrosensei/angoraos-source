@@ -1,0 +1,22 @@
+#!/bin/sh
+# Aynı bilgisayardaki diğer Linux'ların açılış menüsü (Pardus, Debian, Ubuntu… → os-prober) AngoraOS'u bulabilsin.
+# os-prober bölümün en üstüne bakar; AngoraOS ise btrfs'te @ alt biriminde durur, bu yüzden görünmüyordu (forum 65).
+# En üste küçük bir tanıtım konur: os-release, /boot'un yeri ve os-prober'ın aradığı boş ld dosyası. Sistemin kendisi
+# bunları kullanmaz. Açılış menüsü her yenilendiğinde 42_angora_kurtarma çağırır; değişiklik yoksa diske yazılmaz.
+[ "$(id -u)" = 0 ] || exit 0
+[ "$(findmnt -n -o FSTYPE / | tail -1)" = btrfs ] || exit 0
+case "$(findmnt -n -o OPTIONS / | tail -1)" in *subvol=/@,*|*subvol=/@) ;; *) exit 0 ;; esac
+[ -f /etc/os-release ] && [ -f /etc/fstab ] || exit 0
+AYGIT=$(findmnt -n -o SOURCE / | tail -1 | sed 's/\[.*//')
+T=$(mktemp -d /run/angora-diger.XXXXXX) || exit 0
+trap 'umount "$T" 2>/dev/null; rmdir "$T" 2>/dev/null' EXIT
+mount -o subvolid=5 "$AYGIT" "$T" 2>/dev/null || exit 0
+[ -d "$T/@" ] || exit 0
+mkdir -p "$T/boot" "$T/etc" "$T/lib"
+[ -e "$T/lib/ld-angora.so" ] || : > "$T/lib/ld-angora.so"
+yaz() { cmp -s "$1" "$2" || cat "$1" > "$2"; }
+yaz /etc/os-release "$T/etc/os-release"
+awk '$1 !~ /^#/ && ($2 == "/" || $2 == "/boot")' /etc/fstab > "$T/etc/.fstab.yeni"
+cmp -s "$T/etc/.fstab.yeni" "$T/etc/fstab" || cat "$T/etc/.fstab.yeni" > "$T/etc/fstab"
+rm -f "$T/etc/.fstab.yeni"
+exit 0

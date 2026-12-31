@@ -11,6 +11,9 @@ exec_prefix="/usr"
 datarootdir="/usr/share"
 . "${pkgdatadir:-/usr/share/grub}/grub-mkconfig_lib"
 
+# Diğer Linux'ların açılış menüsü AngoraOS'u bulabilsin
+[ -x /usr/lib/angora/angora-diger-linux ] && /usr/lib/angora/angora-diger-linux >/dev/null 2>&1 || true
+
 DIL=$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")
 DUZEN=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBLAYOUT:-tr}")
 CESIT=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBVARIANT:-}")
