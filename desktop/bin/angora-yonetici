@@ -132,6 +132,12 @@ except ValueError:
     fi
     # APT::Status-Fd=1: Mağaza ilerleme çubuğu için makine okunur durum satırları (dlstatus/pmstatus)
     apt-get -y -q -o APT::Status-Fd=1 -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 "${ek[@]}" install "$g/paket.deb" ;;
+  onceki-uygulamalar)
+    # Yeniden yüklemeden sonra: seçilen uygulamalar eski sistemden (@onceki) geri kurulur. Araç yalnız kendi bulduğu
+    # eksik uygulamaları kabul eder; listede olmayan ad yok sayılır.
+    shift; [ $# -gt 0 ] || exit 2
+    for a in "$@"; do [[ "$a" =~ ^[a-z0-9][a-z0-9+.-]{1,80}$ ]] || { echo "geçersiz paket adı" >&2; exit 2; }; done
+    exec /usr/lib/angora/angora-uygulama-geri kur "$@" ;;
   resmi-kur)
     # Mağaza: yapımcısının kendi imzalı deposundan kurulan uygulama (angora/resmi.py). Yalnız aşağıdaki sabit liste;
     # adres ve anahtar dışarıdan alınmaz. Dosya adları yapımcının paketinin yazdıklarıyla aynıdır (çift kayıt olmaz).

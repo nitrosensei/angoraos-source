@@ -34,7 +34,7 @@ ADLAR = {"kabuk": "Angora Kabuk", "ayarlar": "Sistem Ayarları", "dosyalar": "Do
          "muzik": "Müzik", "ev": "Ev", "uzak": "Uzak Masaüstü",
          "kisiler": "Kişiler", "mesajlar": "Mesajlar", "anahtar": "Anahtar Zinciri",
          "takvim": "Takvim", "hatirlatici": "Hatırlatıcılar", "notlar": "Notlar",
-         "whatsapp": "WhatsApp", "metin": "Metin Düzenleyici", "sorun": "Sorun Raporu",
+         "whatsapp": "WhatsApp", "metin": "Metin Düzenleyici", "sorun": "Sorun Raporu", "geri": "Uygulamaları Geri Yükle",
          "performans": "Performans", "saat": "Saat", "hesap": "Hesap Makinesi", "kamera": "Kamera",
          "fotograflar": "Fotoğraflar", "kalem": "Angora Kalem", "webuyg": "Web Uygulaması",
          "windows": "Windows Programı", "appimage": "AppImage",
@@ -453,6 +453,9 @@ def main():
     elif ad == "tasi":
         from .tasi_arka import TasiArka            # Windows'tan Taşı (angora/windows_tasi.py)
         ekler.append(("Tasi", TasiArka()))
+    elif ad == "geri":
+        from .geri_arka import GeriArka            # yeniden yüklemeden sonra eksik uygulamalar (bin/angora-uygulama-geri)
+        ekler.append(("Geri", GeriArka()))
     elif ad == "telefon-kurtarma":
         from .telefon_kurtarma_arka import TelefonKurtarmaArka   # telefon teşhisi ve yedeği (angora/telefon_kurtarma.py)
         ekler.append(("Telefon", TelefonKurtarmaArka()))

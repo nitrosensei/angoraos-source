@@ -490,20 +490,9 @@ case "${GRUB_TIMEOUT_STYLE:-}/${GRUB_TIMEOUT:-}" in
       GRUB_TIMEOUT_STYLE=hidden; GRUB_TIMEOUT=1
     fi ;;
 esac
-# AngoraOS: açılış menüsü ekranın kendi çözünürlüğünde açılsın. GRUB ekranı tanıyamazsa 800x600 seçer ve yazılar
-# dev gibi görünür. 4K ekranlarda 1920x1080 kullanılır (yazılar okunur boyda kalır). Yalnız UEFI: eski BIOS'ta ekranın
-# desteklemediği çözünürlük seçilebileceği için "auto" kalır. /etc/default/grub'da elle verilen değere dokunulmaz.
-if [ "${GRUB_GFXMODE:-auto}" = auto ] && [ -d /sys/firmware/efi ]; then
-  GRUB_GFXMODE=$(for c in /sys/class/drm/card*-*; do
-      [ "$(cat "$c/status" 2>/dev/null)" = connected ] && head -n1 "$c/modes" 2>/dev/null
-    done | awk -Fx '$1+0>=800 && $2+0>=600 { h=$2+0; w=$1+0; if (h>=1800) { w=1920; h=1080 } print w*h, w "x" h }' |
-    sort -rnu | awk '{ printf "%s,", $2 }')auto
-  # Bağlı ekranların hepsi en az 1000 piksel yüksekse iri simgeli boy
-  if [ "${GRUB_THEME:-}" = /boot/grub/themes/angora/theme.txt ] && [ -f /boot/grub/themes/angora/theme-buyuk.txt ] &&
-     echo "$GRUB_GFXMODE" | tr , '\n' | awk -Fx '/x/ { n++; if ($2+0<1000) k=1 } END { exit !(n && !k) }'; then
-    GRUB_THEME=/boot/grub/themes/angora/theme-buyuk.txt
-  fi
-fi
+# Menünün çözünürlüğü bilerek burada seçilmez (GRUB_GFXMODE=auto kalır): çekirdek ekranı GRUB'un bıraktığı kipte
+# devralır. 0.10.36-0.10.38 ekranın kendi çözünürlüğünü zorluyordu; 0.10.38'den sonra eski bir bilgisayar menüden
+# sonra siyah ekranda kaldı (forum 65).
 EOF
 
 # ── Sürüm dosyası os-release ile aynı olsun ──────────────────────
@@ -609,7 +598,7 @@ echo "AngoraOS sistem ayarları uygulandı: $R"
 
 # ── Açılış menüsü: güncellemede yeni tema ve girdiler hemen uygulansın (yalnız değiştiyse) ──
 if [ "$R" = / ] && [ ! -d /run/live/medium ] && [ -f /boot/grub/themes/angora/theme.txt ] && command -v update-grub >/dev/null; then
-  IZ=$(find "$GT" /etc/default/grub.d/angora-menu.cfg "$L10" "$UF" "$OP" -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1 || true)
+  IZ=$(find "$GT" /etc/default/grub.d/angora-menu.cfg "$L10" "$UF" "$OP" /etc/grub.d/42_angora_kurtarma -type f 2>/dev/null | LC_ALL=C sort | xargs -r sha256sum | sha256sum | cut -d' ' -f1 || true)
   if [ "$(cat /var/lib/angora/grub-tema.iz 2>/dev/null)" != "$IZ" ]; then
     # Önce yanına kopyala, sonra yer değiştir: yarıda kalırsa menü temasız kalmasın
     rm -rf /boot/grub/themes/angora.yeni

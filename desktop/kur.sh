@@ -99,6 +99,24 @@ WantedBy=multi-user.target
 EOF
 mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
 ln -sf ../angora-donanim.service "$R/etc/systemd/system/multi-user.target.wants/angora-donanim.service"
+# Yeniden yüklemede taşınmayan .deb uygulamalar eski sistemde aranır (pencere: angora-uygulama-geri bildir)
+cat > "$R/etc/systemd/system/angora-uygulama-geri.service" <<'EOF'
+[Unit]
+Description=AngoraOS yeniden yüklemeden sonra eksik uygulamalar
+After=local-fs.target
+ConditionPathExists=!/run/live/medium
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/angora/angora-uygulama-geri tara
+Nice=15
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf ../angora-uygulama-geri.service "$R/etc/systemd/system/multi-user.target.wants/angora-uygulama-geri.service"
 mkdir -p "$R/usr/share/dbus-1/services"
 printf '[D-BUS Service]
 Name=org.freedesktop.Notifications
@@ -163,7 +181,7 @@ Slice=session.slice
 WantedBy=graphical-session.target
 EOF2
 ln -sf ../angora-ses-gur.service "$R/usr/lib/systemd/user/graphical-session.target.wants/angora-ses-gur.service"
-for a in kabuk ayarlar dosyalar magaza kurulum yardimci kilit emoji memoji gorev performans yedek ekran muzik ev uzak kisiler mesajlar anahtar takvim hatirlatici notlar metin whatsapp saat hesap kamera fotograflar kalem webuyg windows appimage tasi gorusme telefon-kurtarma; do
+for a in kabuk ayarlar dosyalar magaza kurulum yardimci kilit emoji memoji gorev performans yedek ekran muzik ev uzak kisiler mesajlar anahtar takvim hatirlatici notlar metin whatsapp saat hesap kamera fotograflar kalem webuyg windows appimage tasi gorusme telefon-kurtarma geri; do
   printf '#!/bin/sh\nexec /usr/bin/python3 -m angora.calistir %s "$@"\n' "$a" > "$R/usr/bin/angora-$a"
   chmod 755 "$R/usr/bin/angora-$a"
 done
@@ -261,6 +279,9 @@ uyg angora-memoji "Memoji Stüdyosu" "Kendi Memoji'nizi oluşturun; çıkartma v
 # Bağlı telefondaki arama (bildirimden açılır; Launchpad'de görünmez)
 uyg angora-gorusme "Görüşme" "Telefon görüşmesi" "call-start" "angora-gorusme" "Network;"
 echo "NoDisplay=true" >> "$R/usr/share/applications/angora-gorusme.desktop"
+# Uygulamaları Geri Yükle: yeniden yüklemeden sonra kendiliğinden açılır (bin/angora-uygulama-geri)
+uyg angora-geri "Uygulamaları Geri Yükle" "Yeniden yüklemeden önceki uygulamaları geri getirir" "angora-magaza" "angora-geri" "System;"
+echo "NoDisplay=true" >> "$R/usr/share/applications/angora-geri.desktop"
 uyg angora-gorev "Görev Yöneticisi" "İşlemleri, performansı, başlangıç uygulamalarını ve hizmetleri yönetin" "angora-gorev" "angora-gorev" "System;Monitor;"
 echo "Keywords=görev;işlem;süreç;performans;cpu;bellek;disk;hizmet;task;manager;process;" >> "$R/usr/share/applications/angora-gorev.desktop"
 uyg angora-performans "Performans" "Sıcaklık, fanlar, güç modu ve oyun hızlandırıcı" "angora-performans" "angora-performans" "System;Monitor;Settings;"
@@ -531,6 +552,8 @@ python3 -m angora.okul esitle >>"$HOME/.cache/angora-okul.log" 2>&1 &
 /usr/lib/angora/angora-telefon >>"$HOME/.cache/angora-telefon.log" 2>&1 &
 # Önceki açılışta çekirdek paniği ya da önceki oturumda KWin çökmesi olduysa, masaüstü açılınca bir kez sade pencere
 /usr/lib/angora/angora-panik bildir >>"$HOME/.cache/angora-panik.log" 2>&1 &
+# Yeniden yüklemeden sonra: önceki sistemde olup yenisinde olmayan uygulamalar için bir kez geri yükleme penceresi
+/usr/lib/angora/angora-uygulama-geri bildir >>"$HOME/.cache/angora-uygulama-geri.log" 2>&1 &
 # Kendi çerçevesini çizen uygulamalar (Chrome ailesi, Flatpak dahil) AngoraOS pencere tasarımına uydurulur
 /usr/lib/angora/angora-uygulama-uyum oturum >>"$HOME/.cache/angora-uyum.log" 2>&1 &
 # Oyun: Steam Play (Proton) tüm oyunlar için açık (bir kez, Steam kapalıyken) ve GE-Proton sürümleri Steam'e bağlı

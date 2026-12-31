@@ -83,7 +83,7 @@ QtObject {
         if (u && u.ad) return u.ad
         // Uygulama kimliği bildirmeyen pencere ("python3", "java"…): yorumlayıcı adı yerine pencere başlığı
         var s = String(etkinPencere.sinif || "")
-        if (!s || /^(python[0-9.]*|java|mono|node|electron|wine|bwrap)$/i.test(s)) return etkinPencere.ad || s || "Uygulama"
+        if (!s || /^(python[0-9.]*|java|mono|node|electron|wine|bwrap|angora-.*)$/i.test(s)) return etkinPencere.ad || s || "Uygulama"
         return s
     }
 

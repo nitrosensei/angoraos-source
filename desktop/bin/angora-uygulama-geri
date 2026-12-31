@@ -1,0 +1,336 @@
+#!/usr/bin/python3 -I
+"""Yeniden yüklemeden sonra eksik kalan uygulamaları eski sistemden geri getirir.
+
+"AngoraOS'u Yeniden Yükle" hesapları, dosyaları ve Flatpak uygulamalarını taşır; elle kurulan .deb uygulamalar ise
+yalnız eski sistemde (btrfs "@onceki" alt birimi) kalır. Bu araç onları orada bulur, paketi eski sistemdeki
+dosyalardan yeniden oluşturur ve bağımlılıklarıyla kurar. Eski sistem salt okunur bağlanır, hiç değiştirilmez.
+
+  tara              (kök, açılışta) eksik uygulamaları /var/lib/angora-geri/liste.json'a yazar
+  kur PAKET…        (kök, angora-yonetici üzerinden) seçilenleri kurar; apt ilerlemesi + "SONUC paket tamam|hata"
+  bildir            (oturumda) yeni bir liste varsa bir kez "Uygulamalarınızı geri yükleyin" penceresini açar
+"""
+import contextlib
+import gzip
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+LISTE = "/var/lib/angora-geri/liste.json"
+EN_ESKI = 30 * 86400        # bundan önce yapılmış yeniden yüklemeler için sorulmaz
+PAKET_ADI = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,80}$")
+# Sistemin parçaları hiçbir zaman eski sistemden getirilmez
+KORUMALI = re.compile(r"^(angora(-(?!(posta|isik|grafik)$).*)?|linux-.*|systemd.*|libc6|dpkg|apt|base-files|live-.*|"
+                      r"network-manager|kwin-.*|grub.*|shim.*|initramfs-tools.*|nvidia-.*|firmware-.*|.*-dkms)$")
+BETIKLER = ("preinst", "postinst", "prerm", "postrm", "config", "templates", "triggers", "shlibs", "symbols", "md5sums")
+
+
+def calis(*k, **s):
+    return subprocess.run(k, capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"), **s)
+
+
+def oku(yol):
+    try:
+        with open(yol, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+# ── Eski sistem ──────────────────────────────────────────────────
+@contextlib.contextmanager
+def eski_sistem():
+    """@onceki'yi salt okunur bağlar; yoksa None verir."""
+    kaynak = calis("findmnt", "-n", "-o", "SOURCE", "/").stdout.strip().split("[")[0]
+    d = tempfile.mkdtemp(prefix="angora-onceki.", dir="/run")
+    try:
+        bagli = calis("mount", "-t", "btrfs", "-o", "ro,subvol=@onceki", kaynak, d).returncode == 0
+        try:
+            yield d if bagli and os.path.isfile(d + "/var/lib/dpkg/status") else None
+        finally:
+            if bagli:
+                if calis("umount", d).returncode != 0:
+                    calis("umount", "-l", d)
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(d)
+
+
+def onceki_kimlik():
+    """(@onceki'nin UUID'si, şimdiki sistemin kurulduğu an) ya da None."""
+    if calis("findmnt", "-n", "-o", "FSTYPE", "/").stdout.strip() != "btrfs":
+        return None
+    m = re.search(r"uuid (\S+) path @onceki$", calis("btrfs", "subvolume", "list", "-u", "/").stdout, re.M)
+    z = re.search(r"Creation time:\s*(\S+ \S+ \S+)", calis("btrfs", "subvolume", "show", "/").stdout)
+    if not m or not z:
+        return None
+    try:
+        an = time.mktime(time.strptime(z.group(1)[:19], "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return None
+    return m.group(1), an
+
+
+# ── Paket veritabanı ─────────────────────────────────────────────
+def paketler(kok):
+    """Kurulu paketler: {ad: {alan: değer}} (çok satırlı alanlar olduğu gibi)."""
+    d = {}
+    for b in re.split(r"\n\n+", oku(kok + "/var/lib/dpkg/status")):
+        a, son = {}, None
+        for s in b.split("\n"):
+            if s[:1] in (" ", "\t") and son:
+                a[son] += "\n" + s
+            elif ":" in s:
+                son, v = s.split(":", 1)
+                a[son] = v.strip()
+        if a.get("Package") and a.get("Status", "").endswith(" installed"):
+            if a["Package"] not in d or a.get("Architecture") in ("amd64", "all"):
+                d[a["Package"]] = a
+    return d
+
+
+def sonradan_kurulan(kok):
+    """Kurulumdan sonra eklenen paketler (dpkg günlüğü ISO'da boş gelir)."""
+    adlar = set()
+    for y in glob.glob(kok + "/var/log/dpkg.log*"):
+        try:
+            with (gzip.open if y.endswith(".gz") else open)(y, "rt", encoding="utf-8", errors="replace") as f:
+                adlar.update(m.group(1) for m in re.finditer(r"^\S+ \S+ install ([^\s:]+)", f.read(), re.M))
+        except OSError:
+            pass
+    return adlar
+
+
+def kendiliginden(kok):
+    """Yalnız bağımlılık olarak gelen paketler."""
+    return {m.group(1) for b in oku(kok + "/var/lib/apt/extended_states").split("\n\n")
+            if "Auto-Installed: 1" in b and (m := re.search(r"^Package: (\S+)", b, re.M))}
+
+
+def dosya_listesi(kok, p):
+    for y in (f"{kok}/var/lib/dpkg/info/{p['Package']}.list",
+              f"{kok}/var/lib/dpkg/info/{p['Package']}:{p.get('Architecture', '')}.list"):
+        if os.path.isfile(y):
+            return [s for s in oku(y).splitlines() if s and s != "/."]
+    return []
+
+
+def uygulama_adi(kok, liste):
+    """Paketin menüde görünen uygulaması: (ad, simge) ya da None."""
+    for y in liste:
+        if not re.fullmatch(r"/usr/(local/)?share/applications/[^/]+\.desktop", y):
+            continue
+        a = {}
+        for s in oku(kok + y).split("[Desktop Entry]", 1)[-1].split("\n[")[0].splitlines():
+            if "=" in s:
+                k, v = s.split("=", 1)
+                a.setdefault(k.strip(), v.strip())
+        if a.get("NoDisplay", "").lower() == "true" or a.get("Type", "Application") != "Application":
+            continue
+        ad = a.get("Name[tr]") or a.get("Name")
+        if ad:
+            return ad, a.get("Icon", "")
+    return None
+
+
+def eksikler(eski, yeni="/"):
+    """Eski sistemde kullanıcının kurduğu, yeni sistemde olmayan uygulamalar."""
+    yeni = yeni.rstrip("/")
+    e, y = paketler(eski), paketler(yeni)
+    adaylar = (sonradan_kurulan(eski) - kendiliginden(eski)) & set(e) - set(y)
+    l = []
+    for ad in sorted(adaylar):
+        if KORUMALI.match(ad) or not PAKET_ADI.match(ad):
+            continue
+        u = uygulama_adi(eski, dosya_listesi(eski, e[ad]))
+        if u:
+            l.append({"paket": ad, "ad": u[0], "simge": u[1], "surum": e[ad].get("Version", "")})
+    return sorted(l, key=lambda u: u["ad"].lower())
+
+
+# ── Paketi eski sistemdeki dosyalardan yeniden oluşturma ─────────
+def yonlendirmeler(kok):
+    s = oku(kok + "/var/lib/dpkg/diversions").splitlines()
+    return {s[i]: (s[i + 1], s[i + 2]) for i in range(0, len(s) - 2, 3)}
+
+
+def paketle(kok, p, hedef):
+    """Kurulu paketten .deb üretir; yolunu döndürür. Ayar dosyaları kullanıcının değiştirdiği hâliyle girer."""
+    ad = p["Package"]
+    kok = os.path.realpath(kok)
+    y = os.path.join(hedef, ad)
+    os.makedirs(y + "/DEBIAN", mode=0o755)
+    os.chmod(y, 0o755)
+    yon = yonlendirmeler(kok)
+    var = set()
+    for d in dosya_listesi(kok, p):
+        kaynak = d
+        if d in yon and yon[d][1] != ad:
+            kaynak = yon[d][0]          # dosyanın aslı başka adla duruyor (dpkg-divert)
+        k, h = kok + kaynak, y + d
+        ust = os.path.realpath(os.path.dirname(k))
+        if ust != kok and not ust.startswith(kok + "/"):
+            continue                    # mutlak bağlantı eski sistemin dışına çıkıyor
+        if not os.path.lexists(k):
+            continue
+        if os.path.isdir(k) and not os.path.islink(k):
+            os.makedirs(h, exist_ok=True)
+            shutil.copystat(k, h)
+            st = os.stat(k)
+            if os.geteuid() == 0:
+                os.chown(h, st.st_uid, st.st_gid)
+        else:
+            os.makedirs(os.path.dirname(h), exist_ok=True)
+            subprocess.run(["cp", "-a", "--reflink=auto", k, h], check=True)
+        var.add(d)
+    for b in BETIKLER:
+        for i in (f"{kok}/var/lib/dpkg/info/{ad}.{b}", f"{kok}/var/lib/dpkg/info/{ad}:{p.get('Architecture', '')}.{b}"):
+            if os.path.isfile(i):
+                shutil.copyfile(i, f"{y}/DEBIAN/{b}")
+                os.chmod(f"{y}/DEBIAN/{b}", 0o755 if b in ("preinst", "postinst", "prerm", "postrm", "config") else 0o644)
+                break
+    ayar = [s.split()[0] for s in p.get("Conffiles", "").splitlines()
+            if s.strip() and "obsolete" not in s.split() and "remove-on-upgrade" not in s.split()]
+    ayar = [a for a in ayar if a in var]
+    if ayar:
+        with open(y + "/DEBIAN/conffiles", "w") as f:
+            f.write("\n".join(ayar) + "\n")
+    with open(y + "/DEBIAN/control", "w", encoding="utf-8") as f:
+        for k, v in p.items():
+            if k not in ("Status", "Conffiles", "Config-Version", "Triggers-Pending", "Triggers-Awaited"):
+                f.write(f"{k}: {v}\n" if not v.startswith("\n") else f"{k}:{v}\n")
+    deb = os.path.join(hedef, ad + ".deb")
+    r = calis("dpkg-deb", "-Zzstd", "-z1", "--build", y, deb)
+    shutil.rmtree(y)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or "paket oluşturulamadı")
+    os.chmod(deb, 0o644)
+    return deb
+
+
+# ── Yapımcının paket deposu (güncellemeler sürsün) ───────────────
+def depolari_tasi(kok, adlar, yeni="/"):
+    """Geri yüklenen paketleri sağlayan üçüncü taraf depo kayıtları ve anahtarları (yeni sistemde yoksa)."""
+    yeni = yeni.rstrip("/")
+    for y in sorted(glob.glob(kok + "/etc/apt/sources.list.d/*")):
+        ad = os.path.basename(y)
+        hedef = f"{yeni}/etc/apt/sources.list.d/{ad}"
+        metin = oku(y)
+        if not ad.endswith((".list", ".sources")) or os.path.lexists(hedef) or os.path.islink(y):
+            continue
+        onekler = {re.sub(r"^\w+://", "", a).rstrip("/").replace("/", "_") for a in re.findall(r"https?://[^\s\]]+", metin)}
+        saglar = any(re.search(rf"^Package: {re.escape(p)}$", oku(l), re.M) for o in onekler
+                     for l in glob.glob(f"{kok}/var/lib/apt/lists/{glob.escape(o)}*_Packages") for p in adlar)
+        if not saglar:
+            continue
+        for a in re.findall(r"(?:signed-by=|Signed-By:\s*)(/[^\s\],]+)", metin):
+            if ".." not in a and os.path.isfile(kok + a) and not os.path.lexists(yeni + a):
+                os.makedirs(os.path.dirname(yeni + a), exist_ok=True)
+                shutil.copyfile(kok + a, yeni + a)
+                os.chmod(yeni + a, 0o644)
+        shutil.copyfile(y, hedef)
+        os.chmod(hedef, 0o644)
+
+
+# ── Komutlar ─────────────────────────────────────────────────────
+def yaz(veri):
+    os.makedirs(os.path.dirname(LISTE), exist_ok=True)
+    with open(LISTE + ".yeni", "w", encoding="utf-8") as f:
+        json.dump(veri, f, ensure_ascii=False, indent=1)
+    os.chmod(LISTE + ".yeni", 0o644)
+    os.replace(LISTE + ".yeni", LISTE)
+
+
+def tara():
+    k = onceki_kimlik()
+    if not k or time.time() - k[1] > EN_ESKI:
+        with contextlib.suppress(OSError):
+            os.remove(LISTE)
+        return 0
+    with eski_sistem() as m:
+        l = eksikler(m) if m else []
+    yaz({"kimlik": k[0], "uygulamalar": l})
+    print(f"angora-uygulama-geri: {len(l)} uygulama eksik")
+    return 0
+
+
+def kur(istenen):
+    if os.geteuid() != 0:
+        return 1
+    with eski_sistem() as m:
+        if not m:
+            print("onceki sistem bulunamadı", file=sys.stderr)
+            return 3
+        izinli = {u["paket"] for u in eksikler(m)}
+        adlar = [a for a in dict.fromkeys(istenen) if a in izinli]
+        if not adlar:
+            return 2
+        e = paketler(m)
+        d = tempfile.mkdtemp(prefix="angora-geri.", dir="/var/tmp")
+        os.chmod(d, 0o755)
+        try:
+            debler = {}
+            for a in adlar:
+                try:
+                    debler[a] = paketle(m, e[a], d)
+                except (OSError, RuntimeError, subprocess.CalledProcessError) as h:
+                    print(f"{a}: {h}", file=sys.stderr, flush=True)
+
+            def apt(yollar):
+                return subprocess.run(["apt-get", "-y", "-q", "-o", "APT::Status-Fd=1", "-o", "Dpkg::Options::=--force-confold",
+                                       "-o", "DPkg::Lock::Timeout=120", "install", *yollar],
+                                      env=dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")).returncode == 0
+            calis("apt-get", "update", "-qq")       # çevrimdışıysa eldeki listelerle sürer
+            tamam = set(debler) if debler and apt(list(debler.values())) else set()
+            if not tamam:                           # biri kurulamıyorsa öbürlerini engellemesin
+                tamam = {a for a, y in debler.items() if apt([y])}
+            if tamam:
+                depolari_tasi(m, tamam)
+            for a in adlar:
+                print(f"\nSONUC {a} {'tamam' if a in tamam else 'hata'}", flush=True)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    tara()
+    return 0 if len(tamam) == len(adlar) else 4
+
+
+def bildir():
+    # Listeyi açılıştaki hizmet yazar; giriş ondan önce olabilir
+    for _ in range(12):
+        if os.path.exists(LISTE):
+            break
+        time.sleep(5)
+    try:
+        v = json.loads(oku(LISTE))
+    except ValueError:
+        return 0
+    if not v.get("uygulamalar") or "sudo" not in calis("id", "-nG").stdout.split():
+        return 0
+    gor = os.path.expanduser("~/.local/state/angora/uygulama-geri")
+    if v["kimlik"] in oku(gor).split():
+        return 0
+    son = time.time() + 90                          # masaüstü hazır olunca
+    while time.time() < son and calis("busctl", "--user", "status", "org.angoraos.Kabuk").returncode != 0:
+        time.sleep(2)
+    time.sleep(3)
+    os.makedirs(os.path.dirname(gor), exist_ok=True)
+    with open(gor, "a", encoding="utf-8") as f:
+        f.write(v["kimlik"] + "\n")
+    return subprocess.call([sys.executable, "-m", "angora.calistir", "geri"])
+
+
+if __name__ == "__main__":
+    i = sys.argv[1] if len(sys.argv) > 1 else ""
+    if i == "tara":
+        sys.exit(tara())
+    if i == "kur" and len(sys.argv) > 2:
+        sys.exit(kur(sys.argv[2:]))
+    if i == "bildir":
+        sys.exit(bildir())
+    print(__doc__)
+    sys.exit(2)

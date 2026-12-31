@@ -2,6 +2,8 @@
 # AngoraOS açılış menüsü: kurtarma girdileri ve "açılmadıysa menüyü göster".
 #  · "AngoraOS Kurtarma (İnternet)": /boot/kurtarma'daki küçük ortam ağa bağlanır, AngoraOS'u indirip doğrular.
 #  · "AngoraOS Kurtarma": indirilen görüntü (/kurtarma/angoraos.iso) diskte varsa ondan açılır.
+#  · "AngoraOS (güvenli açılış)": kurulu sistem, ekran kartı sürücüsü olmadan (nomodeset) ve açılış yazıları görünerek
+#    açılır. Menüden sonra siyah ekranda kalan bilgisayarda masaüstüne ulaşmak için.
 #  · Bir önceki açılış masaüstüne ulaşamadıysa menü gizli olsa da gösterilir (angora-acilis-tamam.service siler).
 set -e
 prefix="/usr"
@@ -13,8 +15,8 @@ DIL=$(. /etc/default/locale 2>/dev/null; echo "${LANG:-tr_TR.UTF-8}")
 DUZEN=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBLAYOUT:-tr}")
 CESIT=$(. /etc/default/keyboard 2>/dev/null; echo "${XKBVARIANT:-}")
 case "$DIL" in
-tr*) A_AG="AngoraOS Kurtarma (İnternet)"; A_ISO="AngoraOS Kurtarma" ;;
-*) A_AG="AngoraOS Recovery (Internet)"; A_ISO="AngoraOS Recovery" ;;
+tr*) A_AG="AngoraOS Kurtarma (İnternet)"; A_ISO="AngoraOS Kurtarma"; A_GUV="AngoraOS (güvenli açılış)" ;;
+*) A_AG="AngoraOS Recovery (Internet)"; A_ISO="AngoraOS Recovery"; A_GUV="AngoraOS (safe startup)" ;;
 esac
 KLAVYE="keyboard-layouts=$DUZEN"
 [ -n "$CESIT" ] && KLAVYE="$KLAVYE keyboard-variants=$CESIT"
@@ -30,6 +32,31 @@ if [ "${have_grubenv}" = "true" ]; then
   save_env angora_acilis
 fi
 EOF
+
+# Güvenli açılış: 10_linux'un ilk girdisiyle aynı çekirdek ve kök; yalnız ekran sürücüsü kapalı
+S=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed 's|^/boot/vmlinuz-||' | sort -V | tail -1)
+if [ -n "$S" ] && [ -f "/boot/initrd.img-$S" ]; then
+	if [ -n "${GRUB_DEVICE_UUID:-}" ] && [ -e "/dev/disk/by-uuid/$GRUB_DEVICE_UUID" ]; then KOKA="UUID=$GRUB_DEVICE_UUID"
+	else KOKA="${GRUB_DEVICE:-}"; fi
+	ALT=
+	if [ "${GRUB_FS:-}" = btrfs ]; then
+		ALT=$(make_system_path_relative_to_its_root / | sed 's|^/*||')
+		ALT="${ALT:+rootflags=subvol=$ALT}"
+	fi
+	if [ -n "$KOKA" ]; then
+		AYGIT=$(${grub_probe} --target=device "/boot/vmlinuz-$S")
+		YOL=$(make_system_path_relative_to_its_root /boot)
+		echo "Found $A_GUV: $S" >&2
+		echo "menuentry '$(echo "$A_GUV" | grub_quote)' --class angoraos --class os --id angora-guvenli {"
+		echo "  load_video"
+		echo "  set gfxpayload=keep"
+		echo "  insmod gzio"
+		prepare_grub_to_access_device "$AYGIT" | sed 's/^/  /'
+		echo "  linux $YOL/vmlinuz-$S root=$KOKA ro $ALT ${GRUB_CMDLINE_LINUX:-} nomodeset noresume fbcon=nodefer"
+		echo "  initrd $YOL/initrd.img-$S"
+		echo "}"
+	fi
+fi
 
 if [ -f /boot/kurtarma/vmlinuz ] && [ -f /boot/kurtarma/initrd.img ]; then
 	AYGIT=$(${grub_probe} --target=device /boot/kurtarma/vmlinuz)
