@@ -7,6 +7,7 @@
 set -euo pipefail
 W="${1:?çalışma dizini}"; ISO="${2:?çıktı ISO}"
 DEPO="$(cd "$(dirname "$0")/../.." && pwd)"
+bash "$(dirname "${BASH_SOURCE[0]}")/../build/acilis-denetim.sh" >&2   # menü kuralı bozuksa derleme durur
 GA="$DEPO/distro/build/lxc/guvenli-acilis.sh"
 BASLIK=${BASLIK:-AngoraOS Server}
 EFI_IMG="$(dirname "$ISO")/efi-sb.img"
@@ -21,7 +22,9 @@ if [ -f /root/iso/anahtar/guvenli-acilis/angora-sb.key ]; then
 fi
 # Seri konsol varsa menü oraya da yazılır; yoksa yalnız ekran
 cat > "$W/boot/grub/grub.cfg" <<EOF
-set timeout=5
+# Menü gizli (Esc açar); bkz. distro/build/acilis-denetim.sh
+set timeout_style=hidden
+set timeout=2
 set default=0
 insmod all_video
 if serial --unit=0 --speed=115200; then

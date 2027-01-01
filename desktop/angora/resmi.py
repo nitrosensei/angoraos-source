@@ -43,6 +43,19 @@ UYGULAMALAR = {
                     "içeriği cevap üretilsin diye Koday sunucularına gider. 13 yaşından küçükler kullanamaz.\n\n"
                     "Açık kaynak değildir. AngoraOS'la gelen Kuzgun yardımcısından ayrı bir uygulamadır.",
     },
+    "angora-torrent": {
+        "paket": "angora-torrent", "ad": "Torrent", "gelistirici": "NitroByte", "kendi": True,
+        "ozet": "Torrent indirin, paylaşın ve oluşturun",
+        "kategoriler": ("Network", "Utility"), "arama": "torrent magnet bittorrent indir indirme paylaş p2p tixati qbittorrent utorrent transmission deluge",
+        "lisans": "Açık kaynak", "site": "https://angora.org.tr",
+        "aciklama": "AngoraOS için yazılmış ayrıntılı torrent istemcisi. Reklam yok, hesap yok, bize hiçbir veri gelmez.\n\n"
+                    "Her torrentin parça haritası, dosyaları, bağlı eşleri, izleyicileri, hız grafiği ve günlüğü elinizin altında. Torrent "
+                    "içinden istediğiniz dosyaları seçin, öncelik verin, sırayla indirin. Magnet bağlantısında dosya listesini indirmeden görün.\n\n"
+                    "Hız ve paylaşım oranı sınırı, saatli yavaş kip, indirme sırası, etiketler, izlenen klasör, IP süzgeci, vekil sunucu ve torrent "
+                    "oluşturma vardır. Bir VPN arabirimi seçerseniz eş trafiği yalnız oradan geçer, VPN koparsa indirme durur.\n\n"
+                    "Pencere kapansa da indirme arka planda sürer. Bağlandığınız eşler IP adresinizi görür; yalnız paylaşma hakkınız olan "
+                    "içerikleri indirin ve paylaşın. RSS aboneliği ve arama motoru yoktur. Aktarımı açık kaynaklı libtorrent kütüphanesi yapar.",
+    },
     "angora-grafik": {
         "paket": "angora-grafik", "ad": "Ekran Kartı", "gelistirici": "NitroByte", "kendi": True,
         "ozet": "AMD ve NVIDIA ekran kartınızı ayarlayın",

@@ -345,11 +345,11 @@ def kur(a):
     open(HEDEF + "/etc/cloud/cloud-init.disabled", "w").close()
     calis("systemctl", "set-default", "multi-user.target", chroot=True, denetle=False)
 
-    # 4) Açılış yükleyicisi: menü kısa, seri konsol da açık (uzaktan yönetilen sunucularda IPMI/SOL)
+    # 4) Açılış yükleyicisi: menü gizli (Esc açar), seri konsol da açık (uzaktan yönetilen sunucularda IPMI/SOL)
     bildir(88, "Açılış yükleyicisi kuruluyor…")
     with open(HEDEF + "/etc/default/grub", "w") as f:
         f.write("# AngoraOS Server açılış yükleyicisi (değiştirince: sudo update-grub)\n"
-                "GRUB_DEFAULT=0\nGRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=3\nGRUB_DISTRIBUTOR=\"AngoraOS\"\n"
+                "GRUB_DEFAULT=0\nGRUB_TIMEOUT_STYLE=hidden\nGRUB_TIMEOUT=2\nGRUB_DISTRIBUTOR=\"AngoraOS\"\n"
                 "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet loglevel=3\"\n"
                 "GRUB_CMDLINE_LINUX=\"console=tty0 console=ttyS0,115200n8\"\n"
                 "GRUB_TERMINAL=\"console serial\"\n"

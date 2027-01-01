@@ -158,6 +158,8 @@ except ValueError:
         depo="" ;;                # Işıklar: aynı şekilde
       angora-grafik)
         depo="" ;;                # Ekran Kartı: aynı şekilde
+      angora-torrent)
+        depo="" ;;                # Torrent: aynı şekilde (libtorrent Debian deposundan gelir)
       koday)
         depo="" ;;                # Koday (NitroByte Labs): bizim depodan
       *) echo "bilinmeyen uygulama" >&2; exit 2 ;;
@@ -245,11 +247,11 @@ ANAHTAR
     dpkg-query -W -f='${db:Status-Status}' "$ad" 2>/dev/null | grep -qx installed || { echo "not installed" >&2; exit 2; }
     oz=$(dpkg-query -W -f='${Essential} ${Priority}' "$ad")
     case "$ad" in
-      angora-posta|angora-isik|angora-grafik) ;; # Mağaza'dan kurulan isteğe bağlı Angora uygulaması: kaldırılabilir
+      angora-posta|angora-isik|angora-grafik|angora-torrent) ;; # Mağaza'dan kurulan isteğe bağlı Angora uygulaması: kaldırılabilir
       angora|angora-*|linux-image-*) oz="yes" ;;
     esac
     case "$oz" in yes*|*required|*important) echo "korumali: bu paket sistemin çalışması için gerekli" >&2; exit 3 ;; esac
-    if apt-get -s -q remove "$ad" | awk '/^Remv /{print $2}' | grep -vxE 'angora-(posta|isik|grafik)' | grep -Eq '^(angora|angora-.*|linux-image-.*|systemd|network-manager|kwin-wayland)$'; then
+    if apt-get -s -q remove "$ad" | awk '/^Remv /{print $2}' | grep -vxE 'angora-(posta|isik|grafik|torrent)' | grep -Eq '^(angora|angora-.*|linux-image-.*|systemd|network-manager|kwin-wayland)$'; then
       echo "korumali: bu paket kaldırılırsa AngoraOS bileşenleri de kaldırılır" >&2; exit 3
     fi
     apt-get -y -q -o APT::Status-Fd=1 -o DPkg::Lock::Timeout=120 remove "$ad" ;;

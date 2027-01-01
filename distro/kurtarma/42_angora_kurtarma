@@ -88,6 +88,16 @@ insmod ntfs
 insmod exfat
 insmod iso9660
 insmod loopback
+# "search" bulamayınca "no such device" yazar ve gizli menüde açılış logosunun üstünde görünür; "[ -f" sessizdir.
+# Önce disklerde dosya var mı diye bakılır, search yalnız varsa çalışır.
+insmod regexp
+set angora_iso_var=
+set angora_usb_var=
+for d in (hd*); do
+  if [ -f "\$d/kurtarma/angoraos.iso" ]; then set angora_iso_var=1; fi
+  if [ -f "\$d/live/vmlinuz" ]; then set angora_usb_var=1; fi
+done
+if [ "\$angora_iso_var" = 1 ]; then
 if search --no-floppy --file --set=angora_kiso /kurtarma/angoraos.iso; then
   menuentry '$(echo "$A_ISO" | grub_quote)' --class recovery --class os --id angora-kurtarma-iso {
     load_video
@@ -97,10 +107,12 @@ if search --no-floppy --file --set=angora_kiso /kurtarma/angoraos.iso; then
     initrd (angora_loop)/live/initrd.img
   }
 fi
+fi
 EOF
 
 # Takılı AngoraOS belleği (kurtarma ekranındaki "Takılı AngoraOS belleğinden" seçeneği buraya yönlendirir)
 cat <<EOF
+if [ "\$angora_usb_var" = 1 ]; then
 if search --no-floppy --label --set=angora_usb ANGORAOS; then
   menuentry '$(echo "$A_ISO" | grub_quote) (USB)' --class recovery --class os --id angora-kurtarma-usb {
     load_video
@@ -108,6 +120,7 @@ if search --no-floppy --label --set=angora_usb ANGORAOS; then
     linux (\$angora_usb)/live/vmlinuz boot=live components angora.kurtarma=1 quiet splash loglevel=3 vt.global_cursor_default=0 locales=$DIL $KLAVYE
     initrd (\$angora_usb)/live/initrd.img
   }
+fi
 fi
 EOF
 

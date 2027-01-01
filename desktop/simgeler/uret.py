@@ -492,6 +492,16 @@ def _(s):
     s.cizgi("M28.5 87 L50 66 M99.5 87 L78 66", 4, ("#A9C8F3", "#22242A"))
 
 
+# ── Torrent: parçalar tek dosyada birleşir ──
+@simge("angora-torrent")
+def _(s):
+    s.zemin("#3FA796", "#1F7A70")
+    for x, y in ((24, 24), (53, 24), (82, 24), (24, 53), (82, 53)):
+        s.dolgu(kutu(x, y, 22, 22, 5), ("#A9DDD3", "#2F6F68"))
+    s.cizgi("M64 46 V88 M44 70 L64 90 L84 70", 9, (BEYAZ, "#5FD0BE"))
+    s.cizgi("M30 104 H98", 7, (BEYAZ, "#5FD0BE"))
+
+
 # ── Ekran Kartı: iki fanlı kart ──
 @simge("angora-grafik")
 def _(s):

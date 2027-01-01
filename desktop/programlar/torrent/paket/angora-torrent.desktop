@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Torrent
+GenericName=Torrent İstemcisi
+Comment=Torrent indirin, paylaşın ve oluşturun
+Exec=angora-torrent %U
+Icon=angora-torrent
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+Keywords=torrent;magnet;indir;bittorrent;tixati;qbittorrent;
+StartupWMClass=angora-torrent
+SingleMainWindow=true

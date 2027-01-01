@@ -1,0 +1,5 @@
+#!/bin/sh
+# Çalışırken oluşan Python önbelleği pakete ait değildir: kaldırınca klasör kalmasın
+set -e
+rm -rf /usr/lib/angora-torrent/angora_torrent/__pycache__
+exit 0

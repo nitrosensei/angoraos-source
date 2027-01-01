@@ -14,6 +14,7 @@
 #   angora-posta            Posta (e-posta uygulaması): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
 #   angora-isik             Işıklar (MSI Mystic Light): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
 #   angora-grafik           Ekran Kartı (AMD/NVIDIA ayarları): isteğe bağlı, yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
+#   angora-torrent          Torrent istemcisi: bağımsız program (/usr/lib/angora-torrent), yalnız Mağaza'dan kurulur, üst pakete bağlanmaz
 #   angora                  üst paket: hepsini çeker (ileride eklenen paketler buraya bağımlılık olarak yazılır)
 #
 # Paketler dosyaları doğrudan sistemdeki yerlerine KOYMAZ: kaynak ağacı /usr/share/angora/kaynak altına gelir ve
@@ -39,6 +40,7 @@ fi
 ANGORA_AKIS="${ANGORA_AKIS:-mark$ANGORA_MARK}"
 ANGORA_DEBIAN="${ANGORA_DEBIAN:-trixie}"
 DEPO="$(cd "$(dirname "$0")/../.." && pwd)"
+bash "$(dirname "${BASH_SOURCE[0]}")/../build/acilis-denetim.sh" >&2   # menü kuralı bozuksa derleme durur
 PD="$DEPO/distro/paket"
 K=usr/share/angora/kaynak
 BAKIM="Angora GNU/Linux <merhaba@angora.org.tr>"
@@ -318,6 +320,20 @@ betik angora-grafik postinst prerm postrm
 paket angora-grafik all "angora-masaustu (>= 0.10.22), python3, pkexec, polkitd, libdrm-common" \
   "Ekran Kartı: AMD ve NVIDIA ekran kartı ayarları" \
   "Ekran kartını izler ve ayarlar: güç sınırı, saat hızı, voltaj, fan eğrisi, oyunlarda FPS sınırı ve gösterge. Mağaza'dan kurulur."
+
+# ── angora-torrent (bağımsız program: eklenti çatısını kullanmaz; isteğe bağlı, Mağaza'dan kurulur, üst pakete BAĞLANMAZ) ──
+P="$IS/angora-torrent"; K="$DEPO/desktop/programlar/torrent"
+mkdir -p "$P/usr/lib/angora-torrent" "$P/usr/bin" "$P/usr/share/applications" "$P/usr/share/icons/hicolor/scalable/apps" "$P/usr/share/angora/koyu"
+cp -r "$K/angora_torrent" "$K/arayuz" "$P/usr/lib/angora-torrent/"
+find "$P" -name __pycache__ -type d -prune -exec rm -rf {} +
+install -m755 "$K/paket/angora-torrent" "$P/usr/bin/"
+install -m644 "$K/paket/angora-torrent.desktop" "$P/usr/share/applications/"
+install -m644 "$DEPO/desktop/simgeler/scalable/apps/angora-torrent.svg" "$P/usr/share/icons/hicolor/scalable/apps/"
+install -m644 "$DEPO/desktop/simgeler/koyu/angora-torrent.svg" "$P/usr/share/angora/koyu/"
+betik angora-torrent prerm
+paket angora-torrent all "angora-masaustu (>= 0.10.45), python3, python3-libtorrent (>= 2.0), ca-certificates, libnotify-bin, xdg-utils" \
+  "Torrent: AngoraOS torrent istemcisi" \
+  "Torrent ve magnet bağlantılarını indirir, paylaşır, torrent oluşturur. Parça haritası, eşler, izleyiciler, hız grafiği, sınırlar ve kuyruk. Aktarımı libtorrent yapar. Mağaza'dan kurulur."
 
 # ── angora (üst paket) ────────────────────────────────────────────
 mkdir -p "$IS/angora"
